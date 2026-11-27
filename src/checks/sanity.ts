@@ -29,7 +29,7 @@ export const sanityCheckPlugin: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: 'Target directory is accessible and CrashTest pipeline is operational.',
-        evidence: `Verified readable directory at "${ctx.targetPath}".`,
+        evidence: `Verified readable directory at "${ctx.targetPath}" (isNextJs=${String(ctx.discovery.isNextJs)}, router=${ctx.discovery.routerType}).`,
         affectedTarget: ctx.targetPath,
         durationMs,
       };

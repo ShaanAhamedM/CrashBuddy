@@ -1,9 +1,10 @@
 import { resolve } from 'node:path';
 import { Command } from 'commander';
 import { sanityCheckPlugin } from './checks/sanity.js';
+import { formatDiscoverySummary } from './core/format-discovery.js';
 import { CheckRegistry } from './core/registry.js';
+import { discoverNextJsProject } from './discovery/nextjs.js';
 import type { CheckContext, CheckResult } from './types/check.js';
-import { createEmptyDiscovery } from './types/discovery.js';
 
 interface RunCommandOptions {
   readonly url?: string;
@@ -31,12 +32,22 @@ export function createCli(): Command {
     .option('-u, --url <url>', 'Optional running local or preview application URL')
     .action(async (target: string, options: RunCommandOptions) => {
       const targetPath = resolve(target);
+      const discovery = await discoverNextJsProject(targetPath);
+      const discoveredRoutes = Array.from(
+        new Set([
+          ...discovery.pageRoutes.map((route) => route.urlPath),
+          ...discovery.apiRoutes.map((route) => route.urlPath),
+        ]),
+      );
+
       const ctx: CheckContext = {
         targetPath,
         ...(options.url !== undefined ? { localUrl: options.url } : {}),
-        discoveredRoutes: [],
-        discovery: createEmptyDiscovery(targetPath),
+        discoveredRoutes,
+        discovery,
       };
+
+      process.stdout.write(`${formatDiscoverySummary(discovery)}\n\n`);
 
       const registry = new CheckRegistry();
       registry.register(sanityCheckPlugin);
