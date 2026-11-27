@@ -3,9 +3,12 @@ dist/
 .env
 .env.*
 !.env.example
+!test-fixtures/victim-app/.env.local
 .DS_Store
 ._*
 .fuse_hidden*
 coverage/
 References/
 *.tsbuildinfo
+test-fixtures/**/.next/
+test-fixtures/**/node_modules/

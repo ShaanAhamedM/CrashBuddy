@@ -3,7 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default [
   {
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'References/**'],
+    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'References/**', 'test-fixtures/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.strict,
