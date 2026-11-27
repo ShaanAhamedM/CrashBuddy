@@ -2,6 +2,11 @@ export type RouterType = 'app' | 'pages' | 'hybrid' | 'none';
 
 export type RouteRouter = 'app' | 'pages';
 
+/** HTTP methods supported by Next.js App Router route handlers. */
+export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
 export interface DiscoveredRoute {
   /** Normalized public URL path (e.g., '/', '/login', '/items/[id]'). */
   readonly urlPath: string;
@@ -21,7 +26,7 @@ export interface DiscoveredApiRoute {
   /** Next.js router that owns this endpoint. */
   readonly router: RouteRouter;
   /** Exported HTTP methods for App Router route files (empty for Pages Router API files). */
-  readonly methods: readonly string[];
+  readonly methods: readonly HttpMethod[];
 }
 
 export interface DiscoveredEnvFile {
@@ -29,6 +34,18 @@ export interface DiscoveredEnvFile {
   readonly filePath: string;
   /** Environment variable key names only; secret values are never stored. */
   readonly keys: readonly string[];
+}
+
+export type DiscoveryOperation = 'stat' | 'readdir' | 'read' | 'realpath' | 'symlink-cycle';
+
+/** A path that discovery could not fully inspect. Never contains file contents. */
+export interface DiscoveryIssue {
+  /** POSIX path relative to the project root (may start with '../' for symlink targets). */
+  readonly path: string;
+  /** Filesystem operation that failed. */
+  readonly operation: DiscoveryOperation;
+  /** Node.js error code such as EACCES, EPERM, ELOOP, or ENOENT. */
+  readonly code: string;
 }
 
 export interface DiscoveredProject {
@@ -54,10 +71,15 @@ export interface DiscoveredProject {
   readonly nextConfigFile?: string;
   /** Discovered .env* files with variable key names only. */
   readonly envFiles: readonly DiscoveredEnvFile[];
+  /** Paths skipped because of permission errors, broken symlinks, or symlink cycles. */
+  readonly issues: readonly DiscoveryIssue[];
 }
 
 /** Creates an empty fallback discovery object for non-Next.js or missing directories. */
-export function createEmptyDiscovery(rootDir: string): DiscoveredProject {
+export function createEmptyDiscovery(
+  rootDir: string,
+  issues: readonly DiscoveryIssue[] = [],
+): DiscoveredProject {
   return {
     rootDir,
     isNextJs: false,
@@ -67,5 +89,6 @@ export function createEmptyDiscovery(rootDir: string): DiscoveredProject {
     apiRoutes: [],
     serverActionFiles: [],
     envFiles: [],
+    issues,
   };
 }

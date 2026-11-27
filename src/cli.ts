@@ -3,7 +3,8 @@ import { Command } from 'commander';
 import { sanityCheckPlugin } from './checks/sanity.js';
 import { formatDiscoverySummary } from './core/format-discovery.js';
 import { CheckRegistry } from './core/registry.js';
-import { discoverNextJsProject } from './discovery/nextjs.js';
+import { runDiscoverySafely } from './core/run-discovery.js';
+import { sanitizeForTerminal } from './core/terminal-text.js';
 import type { CheckContext, CheckResult } from './types/check.js';
 
 interface RunCommandOptions {
@@ -32,7 +33,10 @@ export function createCli(): Command {
     .option('-u, --url <url>', 'Optional running local or preview application URL')
     .action(async (target: string, options: RunCommandOptions) => {
       const targetPath = resolve(target);
-      const discovery = await discoverNextJsProject(targetPath);
+      const { discovery, failure } = await runDiscoverySafely(targetPath);
+      if (failure !== undefined) {
+        process.stderr.write(`${sanitizeForTerminal(failure)}\n`);
+      }
       const discoveredRoutes = Array.from(
         new Set([
           ...discovery.pageRoutes.map((route) => route.urlPath),
@@ -85,4 +89,8 @@ async function main(): Promise<void> {
   await program.parseAsync(process.argv);
 }
 
-void main();
+main().catch((error: unknown) => {
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  process.stderr.write(`crashtest: fatal error: ${sanitizeForTerminal(detail)}\n`);
+  process.exitCode = 1;
+});

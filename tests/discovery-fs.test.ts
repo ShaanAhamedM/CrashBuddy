@@ -1,0 +1,182 @@
+import { chmod, mkdir, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { discoverNextJsProject } from '../src/discovery/nextjs.js';
+import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
+
+const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+const lockedPaths: string[] = [];
+
+afterEach(async () => {
+  while (lockedPaths.length > 0) {
+    const path = lockedPaths.pop();
+    if (path !== undefined) {
+      await chmod(path, 0o755);
+    }
+  }
+  await cleanupTempDirs();
+});
+
+const NEXT_PKG = JSON.stringify({ dependencies: { next: '16.0.0' } });
+
+describe('discoverNextJsProject filesystem robustness', () => {
+  it.skipIf(isRoot)('records unreadable directories and files as issues instead of crashing', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      'app/page.tsx': 'export default function Home() { return null; }\n',
+      'app/secret/page.tsx': 'export default function Secret() { return null; }\n',
+      'app/api/locked/route.ts': 'export function GET() {}\n',
+      '.env.local': 'TOKEN=value\n',
+    });
+    const lockedDir = join(root, 'app/secret');
+    const lockedRoute = join(root, 'app/api/locked/route.ts');
+    const lockedEnv = join(root, '.env.local');
+    for (const path of [lockedDir, lockedRoute, lockedEnv]) {
+      await chmod(path, 0o000);
+      lockedPaths.push(path);
+    }
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.isNextJs).toBe(true);
+    expect(result.pageRoutes.map((r) => r.urlPath)).toEqual(['/']);
+    expect(result.apiRoutes).toEqual([
+      { urlPath: '/api/locked', filePath: 'app/api/locked/route.ts', router: 'app', methods: [] },
+    ]);
+    expect(result.envFiles).toEqual([]);
+    expect(result.issues).toEqual(
+      expect.arrayContaining([
+        { path: '.env.local', operation: 'read', code: 'EACCES' },
+        { path: 'app/api/locked/route.ts', operation: 'read', code: 'EACCES' },
+        { path: 'app/secret', operation: 'readdir', code: 'EACCES' },
+      ]),
+    );
+  });
+
+  it('follows symlinked route folders, files, and .env files', async () => {
+    const root = await createTempDir();
+    const shared = await createTempDir();
+    await writeFixtureFiles(shared, {
+      'dashboard/page.tsx': 'export default function Dash() { return null; }\n',
+      'route.ts': 'export function POST() {}\n',
+      'shared.env': 'SHARED_KEY=value\n',
+    });
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      'app/page.tsx': 'export default function Home() { return null; }\n',
+    });
+    await symlink(join(shared, 'dashboard'), join(root, 'app/dashboard'), 'dir');
+    await mkdir(join(root, 'app/api/hook'), { recursive: true });
+    await symlink(join(shared, 'route.ts'), join(root, 'app/api/hook/route.ts'), 'file');
+    await symlink(join(shared, 'shared.env'), join(root, '.env'), 'file');
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.pageRoutes.map((r) => r.urlPath)).toEqual(['/', '/dashboard']);
+    expect(result.apiRoutes).toEqual([
+      { urlPath: '/api/hook', filePath: 'app/api/hook/route.ts', router: 'app', methods: ['POST'] },
+    ]);
+    expect(result.envFiles).toEqual([{ filePath: '.env', keys: ['SHARED_KEY'] }]);
+  });
+
+  it('breaks symlink cycles and reports dangling symlinks', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      'app/loop/page.tsx': 'export default function Loop() { return null; }\n',
+    });
+    await symlink(join(root, 'app'), join(root, 'app/loop/back'), 'dir');
+    await symlink(join(root, 'missing-target'), join(root, 'app/dangling'), 'dir');
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.pageRoutes.map((r) => r.urlPath)).toEqual(['/loop']);
+    expect(result.issues).toEqual(
+      expect.arrayContaining([
+        { path: 'app/dangling', operation: 'stat', code: 'ENOENT' },
+        { path: 'app/loop/back', operation: 'symlink-cycle', code: 'ELOOP' },
+      ]),
+    );
+  });
+
+  it('keeps routes named like build folders and only skips build folders at the root', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      'app/coverage/page.tsx': 'export default function Coverage() { return null; }\n',
+      'app/dist/route.ts': 'export function GET() {}\n',
+      'src/features/build/actions.ts': "'use server';\nexport async function a() {}\n",
+      'dist/server/actions.js': "'use server';\nexports.a = 1;\n",
+      'public/vendor.js': "'use server';\n",
+      'packages/ui/node_modules/x/a.ts': "'use server';\n",
+      'src/actions.mts': "'use server';\nexport async function b() {}\n",
+    });
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.pageRoutes.map((r) => r.urlPath)).toEqual(['/coverage']);
+    expect(result.apiRoutes.map((r) => r.urlPath)).toEqual(['/dist']);
+    expect(result.serverActionFiles).toEqual(['src/actions.mts', 'src/features/build/actions.ts']);
+  });
+
+  it('detects route.tsx handlers and skips intercepting routes during a full scan', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      'app/photo/[id]/page.tsx': 'export default function Photo() { return null; }\n',
+      'app/@modal/(.)photo/[id]/page.tsx': 'export default function PhotoModal() { return null; }\n',
+      'app/api/og/route.tsx': 'export async function GET() { return new Response(); }\n',
+    });
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.pageRoutes.map((r) => r.filePath)).toEqual(['app/photo/[id]/page.tsx']);
+    expect(result.apiRoutes).toEqual([
+      { urlPath: '/api/og', filePath: 'app/api/og/route.tsx', router: 'app', methods: ['GET'] },
+    ]);
+  });
+
+  it('detects Next.js from next.config.* even when package.json is missing or malformed', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': '{ broken',
+      'next.config.js': 'module.exports = {};\n',
+      'pages/index.tsx': 'export default function Index() { return null; }\n',
+    });
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.isNextJs).toBe(true);
+    expect(result.nextVersion).toBeUndefined();
+    expect(result.nextConfigFile).toBe('next.config.js');
+    expect(result.pageRoutes.map((r) => r.urlPath)).toEqual(['/']);
+  });
+
+  it('ignores .envrc and other non-dotenv files', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      '.envrc': 'export DIRENV_SECRET=1\n',
+      '.env.production': 'PROD_KEY=1\n',
+    });
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.envFiles).toEqual([{ filePath: '.env.production', keys: ['PROD_KEY'] }]);
+  });
+
+  it('sorts routes with locale-independent ordinal ordering', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': NEXT_PKG,
+      'app/alpha/page.tsx': 'export default function Alpha() { return null; }\n',
+      'app/Zeta/page.tsx': 'export default function Zeta() { return null; }\n',
+      'app/beta/page.tsx': 'export default function Beta() { return null; }\n',
+    });
+
+    const result = await discoverNextJsProject(root);
+    // localeCompare would give /alpha, /beta, /Zeta; ordinal order is machine-independent.
+    expect(result.pageRoutes.map((r) => r.urlPath)).toEqual(['/Zeta', '/alpha', '/beta']);
+  });
+});

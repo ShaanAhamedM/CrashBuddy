@@ -1,28 +1,16 @@
 const APP_PAGE_FILE_RE = /^page\.(ts|tsx|js|jsx)$/;
-const APP_ROUTE_FILE_RE = /^route\.(ts|js)$/;
+const APP_ROUTE_FILE_RE = /^route\.(ts|tsx|js|jsx)$/;
 const PAGES_EXT_RE = /\.(ts|tsx|js|jsx)$/;
+const DECLARATION_FILE_RE = /\.d\.(ts|mts|cts)$/;
 const ROUTE_GROUP_RE = /^\([^.)][^)]*\)$/;
+const INTERCEPTING_SEGMENT_RE = /^\(\.{1,3}\)/;
+const ENCODED_UNDERSCORE_RE = /^%5F/i;
 const DYNAMIC_SEGMENT_RE = /\[.+?\]/;
 const IGNORED_PAGES_BASENAMES = new Set(['_app', '_document', '_error']);
-const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 
-const COMMENT_OR_STRING_RE =
-  /`(?:\\[\s\S]|[^\\`])*`|'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"|\/\*[\s\S]*?\*\/|\/\/.*$/gm;
-
-const USE_SERVER_DIRECTIVE_RE =
-  /(?:^|[;{])\s*(?:'use server'|"use server")\s*(?:;|$|\r?\n)/m;
-
-/** Strips JavaScript/TypeScript comments while preserving string literals. */
-export function stripComments(source: string): string {
-  return source.replace(COMMENT_OR_STRING_RE, (match) => {
-    if (match.startsWith('/*')) {
-      return ' ';
-    }
-    if (match.startsWith('//')) {
-      return '';
-    }
-    return match;
-  });
+/** Splits a relative path on both POSIX and Windows separators, dropping empty segments. */
+function splitPathSegments(relPath: string): string[] {
+  return relPath.split(/[\\/]+/).filter((segment) => segment.length > 0 && segment !== '.');
 }
 
 /** Returns true when a URL path contains dynamic Next.js route parameters. */
@@ -35,51 +23,42 @@ export function isAppPageFile(fileName: string): boolean {
   return APP_PAGE_FILE_RE.test(fileName);
 }
 
-/** Returns true when a filename is an App Router API route handler file. */
+/** Returns true when a filename is an App Router route handler file (route.ts/tsx/js/jsx). */
 export function isAppRouteFile(fileName: string): boolean {
   return APP_ROUTE_FILE_RE.test(fileName);
 }
 
+/** Returns true when a filename is a TypeScript declaration file. */
+export function isDeclarationFile(fileName: string): boolean {
+  return DECLARATION_FILE_RE.test(fileName);
+}
+
 /**
  * Normalizes an App Router file path (relative to app/ or src/app/) into a URL path.
- * Returns undefined if the file resides inside a private folder starting with _.
+ * Returns undefined for files inside private `_folders` and for intercepting routes
+ * (`(.)x`, `(..)x`, `(...)x`), which never own a URL of their own.
+ * Route groups `(group)` and parallel slots `@slot` are removed; `%5F` decodes to `_`.
  */
 export function normalizeAppRouterSegments(relPathInsideAppDir: string): string | undefined {
-  const segments = relPathInsideAppDir.split('/').filter((segment) => segment.length > 0);
+  const segments = splitPathSegments(relPathInsideAppDir);
   if (segments.length === 0) {
     return undefined;
   }
 
   const dirSegments = segments.slice(0, -1);
-  if (dirSegments.some((segment) => segment.startsWith('_'))) {
+  if (
+    dirSegments.some(
+      (segment) => segment.startsWith('_') || INTERCEPTING_SEGMENT_RE.test(segment),
+    )
+  ) {
     return undefined;
   }
 
-  const publicSegments = dirSegments.filter(
-    (segment) => !ROUTE_GROUP_RE.test(segment) && !segment.startsWith('@'),
-  );
+  const publicSegments = dirSegments
+    .filter((segment) => !ROUTE_GROUP_RE.test(segment) && !segment.startsWith('@'))
+    .map((segment) => segment.replace(ENCODED_UNDERSCORE_RE, '_'));
 
   return publicSegments.length === 0 ? '/' : `/${publicSegments.join('/')}`;
-}
-
-/** Extracts exported HTTP method names from an App Router route.ts/route.js file. */
-export function extractRouteMethods(source: string): string[] {
-  const cleaned = stripComments(source);
-  const methods: string[] = [];
-
-  for (const method of HTTP_METHODS) {
-    const fnExport = new RegExp(`\\bexport\\s+(?:async\\s+)?function\\s+${method}\\b`);
-    const varExport = new RegExp(`\\bexport\\s+(?:const|let|var)\\s+${method}\\b`);
-    const namedExport = new RegExp(
-      `\\bexport\\s*\\{[^}]*(?:\\bas\\s+${method}\\b|\\b${method}\\b(?!\\s+as\\b))[^}]*\\}`,
-    );
-
-    if (fnExport.test(cleaned) || varExport.test(cleaned) || namedExport.test(cleaned)) {
-      methods.push(method);
-    }
-  }
-
-  return methods;
 }
 
 export interface ClassifiedPagesFile {
@@ -94,12 +73,12 @@ export interface ClassifiedPagesFile {
 export function classifyPagesFile(
   relPathInsidePagesDir: string,
 ): ClassifiedPagesFile | undefined {
-  if (relPathInsidePagesDir.endsWith('.d.ts') || !PAGES_EXT_RE.test(relPathInsidePagesDir)) {
+  if (isDeclarationFile(relPathInsidePagesDir) || !PAGES_EXT_RE.test(relPathInsidePagesDir)) {
     return undefined;
   }
 
   const withoutExt = relPathInsidePagesDir.replace(PAGES_EXT_RE, '');
-  const segments = withoutExt.split('/').filter((segment) => segment.length > 0);
+  const segments = splitPathSegments(withoutExt);
   const firstSegment = segments[0];
   const lastSegment = segments[segments.length - 1];
 
@@ -119,10 +98,4 @@ export function classifyPagesFile(
     kind: isApi ? 'api' : 'page',
     urlPath,
   };
-}
-
-/** Returns true when a source file contains a 'use server' or "use server" directive. */
-export function hasUseServerDirective(source: string): boolean {
-  const cleaned = stripComments(source);
-  return USE_SERVER_DIRECTIVE_RE.test(cleaned);
 }

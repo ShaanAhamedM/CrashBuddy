@@ -4,25 +4,28 @@ import {
   type DiscoveredApiRoute,
   type DiscoveredProject,
   type DiscoveredRoute,
+  type DiscoveryIssue,
   type RouterType,
 } from '../types/discovery.js';
 import { scanEnvFiles } from './env-parser.js';
 import {
+  compareOrdinal,
   directoryExists,
   fileExists,
-  readTextFileSafe,
+  readTextFile,
   toPosixRelative,
   walkFiles,
+  type IssueSink,
 } from './fs-utils.js';
 import {
   classifyPagesFile,
-  extractRouteMethods,
-  hasUseServerDirective,
   isAppPageFile,
   isAppRouteFile,
+  isDeclarationFile,
   isDynamicUrl,
   normalizeAppRouterSegments,
 } from './route-parser.js';
+import { extractRouteMethods, hasUseServerDirective } from './source-analyzer.js';
 
 const NEXT_CONFIG_CANDIDATES = [
   'next.config.ts',
@@ -42,7 +45,25 @@ const PROXY_FILE_CANDIDATES = [
   'src/middleware.js',
 ] as const;
 
-const SOURCE_FILE_EXT_RE = /\.(ts|tsx|js|jsx)$/;
+const SOURCE_FILE_EXT_RE = /\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/;
+
+/** Dependency, VCS, and framework cache folders that never contain project source. */
+const SKIPPED_DIRS_ANYWHERE: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.next',
+  '.git',
+  '.turbo',
+  '.vercel',
+]);
+
+/** Build output folders, only skipped at the project root so routes like /coverage still scan. */
+const SKIPPED_DIRS_AT_ROOT: ReadonlySet<string> = new Set([
+  'dist',
+  'build',
+  'out',
+  'coverage',
+  'public',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -59,10 +80,11 @@ function extractNextVersion(pkg: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-async function readPackageJsonSafe(
+async function readPackageJson(
   rootDir: string,
+  issues: IssueSink,
 ): Promise<Record<string, unknown> | undefined> {
-  const raw = await readTextFileSafe(join(rootDir, 'package.json'));
+  const raw = await readTextFile(join(rootDir, 'package.json'), issues);
   if (raw === undefined) {
     return undefined;
   }
@@ -74,16 +96,19 @@ async function readPackageJsonSafe(
     if (error instanceof SyntaxError) {
       return undefined;
     }
-    throw error;
+    throw new Error(`Unexpected failure while parsing "${join(rootDir, 'package.json')}"`, {
+      cause: error,
+    });
   }
 }
 
 async function findFirstExistingFile(
   rootDir: string,
   candidates: readonly string[],
+  issues: IssueSink,
 ): Promise<string | undefined> {
   for (const candidate of candidates) {
-    if (await fileExists(join(rootDir, candidate))) {
+    if (await fileExists(join(rootDir, candidate), issues)) {
       return candidate;
     }
   }
@@ -93,9 +118,10 @@ async function findFirstExistingFile(
 async function resolveRouterDir(
   rootDir: string,
   candidates: readonly string[],
+  issues: IssueSink,
 ): Promise<string | undefined> {
   for (const candidate of candidates) {
-    if (await directoryExists(join(rootDir, candidate))) {
+    if (await directoryExists(join(rootDir, candidate), issues)) {
       return candidate;
     }
   }
@@ -123,36 +149,36 @@ async function scanAppRouter(
   appDirRel: string,
   pageRoutes: DiscoveredRoute[],
   apiRoutes: DiscoveredApiRoute[],
+  issues: IssueSink,
 ): Promise<void> {
   const appRoot = join(rootDir, appDirRel);
-  const files = await walkFiles(appRoot, { skipUnderscoreDirs: true });
+  const files = await walkFiles(appRoot, issues, { skipUnderscoreDirs: true });
 
   for (const fullPath of files) {
-    const relInApp = toPosixRelative(appRoot, fullPath);
     const fileName = basename(fullPath);
-
-    if (isAppPageFile(fileName)) {
-      const urlPath = normalizeAppRouterSegments(relInApp);
-      if (urlPath !== undefined) {
-        pageRoutes.push({
-          urlPath,
-          filePath: toPosixRelative(rootDir, fullPath),
-          router: 'app',
-          isDynamic: isDynamicUrl(urlPath),
-        });
-      }
-    } else if (isAppRouteFile(fileName)) {
-      const urlPath = normalizeAppRouterSegments(relInApp);
-      if (urlPath !== undefined) {
-        const source = (await readTextFileSafe(fullPath)) ?? '';
-        apiRoutes.push({
-          urlPath,
-          filePath: toPosixRelative(rootDir, fullPath),
-          router: 'app',
-          methods: extractRouteMethods(source),
-        });
-      }
+    const isPage = isAppPageFile(fileName);
+    if (!isPage && !isAppRouteFile(fileName)) {
+      continue;
     }
+
+    const urlPath = normalizeAppRouterSegments(toPosixRelative(appRoot, fullPath));
+    if (urlPath === undefined) {
+      continue;
+    }
+
+    const filePath = toPosixRelative(rootDir, fullPath);
+    if (isPage) {
+      pageRoutes.push({ urlPath, filePath, router: 'app', isDynamic: isDynamicUrl(urlPath) });
+      continue;
+    }
+
+    const source = await readTextFile(fullPath, issues, true);
+    apiRoutes.push({
+      urlPath,
+      filePath,
+      router: 'app',
+      methods: source === undefined ? [] : extractRouteMethods(source),
+    });
   }
 }
 
@@ -161,25 +187,20 @@ async function scanPagesRouter(
   pagesDirRel: string,
   pageRoutes: DiscoveredRoute[],
   apiRoutes: DiscoveredApiRoute[],
+  issues: IssueSink,
 ): Promise<void> {
   const pagesRoot = join(rootDir, pagesDirRel);
-  const files = await walkFiles(pagesRoot);
+  const files = await walkFiles(pagesRoot, issues);
 
   for (const fullPath of files) {
-    const relInPages = toPosixRelative(pagesRoot, fullPath);
-    const classified = classifyPagesFile(relInPages);
+    const classified = classifyPagesFile(toPosixRelative(pagesRoot, fullPath));
     if (classified === undefined) {
       continue;
     }
 
     const filePath = toPosixRelative(rootDir, fullPath);
     if (classified.kind === 'api') {
-      apiRoutes.push({
-        urlPath: classified.urlPath,
-        filePath,
-        router: 'pages',
-        methods: [],
-      });
+      apiRoutes.push({ urlPath: classified.urlPath, filePath, router: 'pages', methods: [] });
     } else {
       pageRoutes.push({
         urlPath: classified.urlPath,
@@ -191,22 +212,25 @@ async function scanPagesRouter(
   }
 }
 
-async function scanServerActionFiles(rootDir: string): Promise<string[]> {
-  const allFiles = await walkFiles(rootDir);
+async function scanServerActionFiles(rootDir: string, issues: IssueSink): Promise<string[]> {
+  const allFiles = await walkFiles(rootDir, issues, {
+    skipDirsAnywhere: SKIPPED_DIRS_ANYWHERE,
+    skipDirsAtRoot: SKIPPED_DIRS_AT_ROOT,
+  });
   const serverActionFiles: string[] = [];
 
   for (const fullPath of allFiles) {
-    if (fullPath.endsWith('.d.ts') || !SOURCE_FILE_EXT_RE.test(fullPath)) {
+    if (isDeclarationFile(fullPath) || !SOURCE_FILE_EXT_RE.test(fullPath)) {
       continue;
     }
 
-    const source = await readTextFileSafe(fullPath);
+    const source = await readTextFile(fullPath, issues, true);
     if (source !== undefined && hasUseServerDirective(source)) {
       serverActionFiles.push(toPosixRelative(rootDir, fullPath));
     }
   }
 
-  serverActionFiles.sort((a, b) => a.localeCompare(b));
+  serverActionFiles.sort(compareOrdinal);
   return serverActionFiles;
 }
 
@@ -214,48 +238,62 @@ function sortRoutesByUrl<T extends { readonly urlPath: string; readonly filePath
   routes: T[],
 ): T[] {
   return routes.sort(
-    (a, b) => a.urlPath.localeCompare(b.urlPath) || a.filePath.localeCompare(b.filePath),
+    (a, b) => compareOrdinal(a.urlPath, b.urlPath) || compareOrdinal(a.filePath, b.filePath),
   );
 }
 
-/** Statically discovers routes, Server Actions, proxy/middleware, and .env* keys in a Next.js repo. */
+function finalizeIssues(rootDir: string, issues: IssueSink): DiscoveryIssue[] {
+  const seen = new Set<string>();
+  const finalized: DiscoveryIssue[] = [];
+  for (const issue of issues) {
+    const path = toPosixRelative(rootDir, issue.path) || '.';
+    const key = `${issue.operation}\u0000${issue.code}\u0000${path}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      finalized.push({ path, operation: issue.operation, code: issue.code });
+    }
+  }
+  return finalized.sort((a, b) => compareOrdinal(a.path, b.path));
+}
+
+/**
+ * Statically discovers routes, Server Actions, proxy/middleware, and .env* keys in a Next.js repo.
+ * Filesystem problems (permissions, broken symlinks, symlink cycles) never reject; they are
+ * reported in `issues`.
+ */
 export async function discoverNextJsProject(rootDir: string): Promise<DiscoveredProject> {
   const resolvedRoot = resolve(rootDir);
-  if (!(await directoryExists(resolvedRoot))) {
-    return createEmptyDiscovery(resolvedRoot);
+  const issues: IssueSink = [];
+
+  if (!(await directoryExists(resolvedRoot, issues))) {
+    return createEmptyDiscovery(resolvedRoot, finalizeIssues(resolvedRoot, issues));
   }
 
-  const pkg = await readPackageJsonSafe(resolvedRoot);
-  if (pkg === undefined) {
-    return createEmptyDiscovery(resolvedRoot);
-  }
-
-  const nextVersion = extractNextVersion(pkg);
-  const nextConfigFile = await findFirstExistingFile(resolvedRoot, NEXT_CONFIG_CANDIDATES);
+  const pkg = await readPackageJson(resolvedRoot, issues);
+  const nextVersion = pkg === undefined ? undefined : extractNextVersion(pkg);
+  const nextConfigFile = await findFirstExistingFile(resolvedRoot, NEXT_CONFIG_CANDIDATES, issues);
   if (nextVersion === undefined && nextConfigFile === undefined) {
-    return createEmptyDiscovery(resolvedRoot);
+    return createEmptyDiscovery(resolvedRoot, finalizeIssues(resolvedRoot, issues));
   }
 
-  const hasSrcDir = await directoryExists(join(resolvedRoot, 'src'));
-  const proxyFile = await findFirstExistingFile(resolvedRoot, PROXY_FILE_CANDIDATES);
-  const appDirRel = await resolveRouterDir(resolvedRoot, ['app', 'src/app']);
-  const pagesDirRel = await resolveRouterDir(resolvedRoot, ['pages', 'src/pages']);
+  const hasSrcDir = await directoryExists(join(resolvedRoot, 'src'), issues);
+  const proxyFile = await findFirstExistingFile(resolvedRoot, PROXY_FILE_CANDIDATES, issues);
+  const appDirRel = await resolveRouterDir(resolvedRoot, ['app', 'src/app'], issues);
+  const pagesDirRel = await resolveRouterDir(resolvedRoot, ['pages', 'src/pages'], issues);
   const routerType = determineRouterType(appDirRel, pagesDirRel);
 
   const pageRoutes: DiscoveredRoute[] = [];
   const apiRoutes: DiscoveredApiRoute[] = [];
 
   if (appDirRel !== undefined) {
-    await scanAppRouter(resolvedRoot, appDirRel, pageRoutes, apiRoutes);
+    await scanAppRouter(resolvedRoot, appDirRel, pageRoutes, apiRoutes, issues);
   }
   if (pagesDirRel !== undefined) {
-    await scanPagesRouter(resolvedRoot, pagesDirRel, pageRoutes, apiRoutes);
+    await scanPagesRouter(resolvedRoot, pagesDirRel, pageRoutes, apiRoutes, issues);
   }
 
-  const [serverActionFiles, envFiles] = await Promise.all([
-    scanServerActionFiles(resolvedRoot),
-    scanEnvFiles(resolvedRoot),
-  ]);
+  const serverActionFiles = await scanServerActionFiles(resolvedRoot, issues);
+  const envFiles = await scanEnvFiles(resolvedRoot, issues);
 
   return {
     rootDir: resolvedRoot,
@@ -269,5 +307,6 @@ export async function discoverNextJsProject(rootDir: string): Promise<Discovered
     ...(proxyFile !== undefined ? { proxyFile } : {}),
     ...(nextConfigFile !== undefined ? { nextConfigFile } : {}),
     envFiles,
+    issues: finalizeIssues(resolvedRoot, issues),
   };
 }
