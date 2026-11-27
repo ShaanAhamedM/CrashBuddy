@@ -9,7 +9,9 @@ export interface ServerLogEntry {
 }
 
 export const DEFAULT_MAX_LOG_LINES = 2000;
-const MAX_PENDING_CHARS = 64 * 1024;
+export const DEFAULT_MAX_LINE_LENGTH = 16 * 1024;
+
+const TRUNCATION_SUFFIX = '... [truncated]';
 
 const ESC = '\u001b';
 const BEL = '\u0007';
@@ -19,7 +21,7 @@ const ANSI_ESCAPE_RE = new RegExp(
 );
 
 const CRASH_INDICATOR_RE =
-  /UnhandledPromiseRejection|unhandledRejection|\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|AggregateError)\b|\bError:|^\s*at\s+\S+/;
+  /UnhandledPromiseRejection|unhandledRejection|uncaughtException|ERR_UNHANDLED_REJECTION|FATAL ERROR|\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|AggregateError)\b|\bError:|^\s+at\s+(?:.+:\d+:\d+\)?$|\S+\s+\((?:<anonymous>|native)\)$)/;
 
 function stripAnsi(text: string): string {
   return text.replace(ANSI_ESCAPE_RE, '');
@@ -28,9 +30,11 @@ function stripAnsi(text: string): string {
 /**
  * Bounded in-memory ring buffer capturing timestamped stdout and stderr lines
  * from a running Next.js server without growing unbounded under load.
+ * Both entry count and per-line length are strictly capped.
  */
 export class ServerLogSpy {
   private readonly maxLines: number;
+  private readonly maxLineLength: number;
   private readonly entries: Array<ServerLogEntry | undefined>;
   private head = 0;
   private count = 0;
@@ -40,42 +44,50 @@ export class ServerLogSpy {
     stderr: '',
   };
 
+  private readonly pendingTruncated: Record<LogStream, boolean> = {
+    stdout: false,
+    stderr: false,
+  };
+
   private readonly decoders: Record<LogStream, StringDecoder> = {
     stdout: new StringDecoder('utf8'),
     stderr: new StringDecoder('utf8'),
   };
 
-  public constructor(maxLines: number = DEFAULT_MAX_LOG_LINES) {
-    if (!Number.isInteger(maxLines) || maxLines < 1) {
+  public constructor(
+    maxLines: number = DEFAULT_MAX_LOG_LINES,
+    maxLineLength: number = DEFAULT_MAX_LINE_LENGTH,
+  ) {
+    if (!Number.isSafeInteger(maxLines) || maxLines < 1) {
       throw new RangeError(`maxLines must be a positive integer, received ${String(maxLines)}.`);
     }
+    if (!Number.isSafeInteger(maxLineLength) || maxLineLength < 1) {
+      throw new RangeError(
+        `maxLineLength must be a positive integer, received ${String(maxLineLength)}.`,
+      );
+    }
     this.maxLines = maxLines;
+    this.maxLineLength = maxLineLength;
     this.entries = new Array<ServerLogEntry | undefined>(maxLines);
   }
 
   /** Appends a raw stdout/stderr chunk and splits complete lines into the ring buffer. */
   public push(stream: LogStream, chunk: string | Buffer): void {
-    const decoded = typeof chunk === 'string' ? chunk : this.decoders[stream].write(chunk);
+    let decoded: string;
+    if (typeof chunk === 'string') {
+      // Flush any incomplete trailing UTF-8 bytes from prior Buffer chunks first so they
+      // cannot leak out of order into a later Buffer chunk.
+      const pendingBytes = this.decoders[stream].end();
+      decoded = pendingBytes.length > 0 ? pendingBytes + chunk : chunk;
+    } else {
+      decoded = this.decoders[stream].write(chunk);
+    }
+
     if (decoded.length === 0) {
       return;
     }
 
-    const combined = this.pending[stream] + decoded;
-    const parts = combined.split('\n');
-    const trailing = parts.pop() ?? '';
-
-    for (const part of parts) {
-      const normalized = part.endsWith('\r') ? part.slice(0, -1) : part;
-      this.appendLine(stream, normalized);
-    }
-
-    if (trailing.length > MAX_PENDING_CHARS) {
-      const normalized = trailing.endsWith('\r') ? trailing.slice(0, -1) : trailing;
-      this.appendLine(stream, normalized);
-      this.pending[stream] = '';
-    } else {
-      this.pending[stream] = trailing;
-    }
+    this.consumeText(stream, decoded);
   }
 
   /** Flushes any remaining decoder bytes and partial buffered lines into the ring buffer. */
@@ -83,14 +95,14 @@ export class ServerLogSpy {
     const targets: readonly LogStream[] = stream !== undefined ? [stream] : ['stdout', 'stderr'];
     for (const target of targets) {
       const remainder = this.decoders[target].end();
-      const combined = this.pending[target] + remainder;
-      this.pending[target] = '';
-      if (combined.length > 0) {
-        for (const part of combined.split('\n')) {
-          const normalized = part.endsWith('\r') ? part.slice(0, -1) : part;
-          if (normalized.length > 0) {
-            this.appendLine(target, normalized);
-          }
+      if (remainder.length > 0) {
+        this.consumeText(target, remainder);
+      }
+
+      if (this.pending[target].length > 0 || this.pendingTruncated[target]) {
+        const line = this.finalizePending(target);
+        if (line.length > 0) {
+          this.appendLine(target, line);
         }
       }
     }
@@ -127,8 +139,69 @@ export class ServerLogSpy {
     this.count = 0;
     this.pending.stdout = '';
     this.pending.stderr = '';
+    this.pendingTruncated.stdout = false;
+    this.pendingTruncated.stderr = false;
     this.decoders.stdout = new StringDecoder('utf8');
     this.decoders.stderr = new StringDecoder('utf8');
+  }
+
+  private consumeText(stream: LogStream, text: string): void {
+    let start = 0;
+    for (;;) {
+      const newlineIdx = text.indexOf('\n', start);
+      if (newlineIdx === -1) {
+        this.appendToPending(stream, text.slice(start));
+        return;
+      }
+
+      this.appendToPending(stream, text.slice(start, newlineIdx));
+      const line = this.finalizePending(stream);
+      this.appendLine(stream, line);
+      start = newlineIdx + 1;
+    }
+  }
+
+  private appendToPending(stream: LogStream, segment: string): void {
+    if (segment.length === 0 || this.pendingTruncated[stream]) {
+      return;
+    }
+
+    // Reserve one extra character slot so a trailing '\r' in a split '\r\n' at the
+    // exact maxLineLength boundary does not falsely trigger truncation.
+    const bufferLimit = this.maxLineLength + 1;
+    const remaining = bufferLimit - this.pending[stream].length;
+    if (segment.length <= remaining) {
+      this.pending[stream] += segment;
+      return;
+    }
+
+    this.pending[stream] += segment.slice(0, remaining);
+    this.pendingTruncated[stream] = true;
+  }
+
+  private finalizePending(stream: LogStream): string {
+    const raw = this.pending[stream];
+    const wasTruncated = this.pendingTruncated[stream];
+    this.pending[stream] = '';
+    this.pendingTruncated[stream] = false;
+
+    if (!wasTruncated) {
+      const normalized = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      if (normalized.length <= this.maxLineLength) {
+        return normalized;
+      }
+      return this.formatTruncated(normalized);
+    }
+
+    return this.formatTruncated(raw);
+  }
+
+  private formatTruncated(text: string): string {
+    if (this.maxLineLength <= TRUNCATION_SUFFIX.length) {
+      return text.slice(0, this.maxLineLength);
+    }
+    const prefixLength = this.maxLineLength - TRUNCATION_SUFFIX.length;
+    return `${text.slice(0, prefixLength)}${TRUNCATION_SUFFIX}`;
   }
 
   private appendLine(stream: LogStream, line: string): void {

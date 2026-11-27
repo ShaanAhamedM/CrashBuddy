@@ -1,16 +1,33 @@
-import { spawn } from 'node:child_process';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import type { ServerLogSpy } from './log-spy.js';
+import { spawnManagedProcess, waitWithTimeout } from './process-tree.js';
 
 const BUSY_RM_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM']);
+const DEFAULT_BUILD_TIMEOUT_MS = 5 * 60_000;
+const BUILD_STDIO_DRAIN_WAIT_MS = 2_000;
+
+export interface NextCommand {
+  /** Executable launched directly with `shell: false` (typically `process.execPath`). */
+  readonly command: string;
+  /** Arguments prepended before the Next.js subcommand (e.g., path to Next.js CLI JS entry). */
+  readonly baseArgs: readonly string[];
+  /** Resolved Next.js CLI entrypoint path, used for diagnostics. */
+  readonly entryPath: string;
+}
 
 export interface EnsureNextBuildOptions {
   readonly rootDir: string;
-  readonly nextBin: string;
+  readonly nextCommand: NextCommand;
   readonly forceBuild: boolean;
   readonly logs: ServerLogSpy;
+  readonly buildTimeoutMs?: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 async function regularFileExists(filePath: string): Promise<boolean> {
@@ -25,18 +42,100 @@ async function regularFileExists(filePath: string): Promise<boolean> {
   }
 }
 
-/** Resolves the target project's local Next.js CLI binary, throwing a clear error if missing. */
-export async function resolveNextBinary(rootDir: string): Promise<string> {
-  const binName = process.platform === 'win32' ? 'next.cmd' : 'next';
-  const binPath = join(rootDir, 'node_modules', '.bin', binName);
+function isPathInsideDir(baseDir: string, candidatePath: string): boolean {
+  const rel = relative(baseDir, candidatePath);
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel);
+}
 
-  if (!(await regularFileExists(binPath))) {
-    throw new Error(
-      `Next.js binary not found at "${binPath}". Run "npm install" in "${rootDir}" before starting the CrashTest harness.`,
-    );
+async function readNextPackageBinPath(nextPkgDir: string): Promise<string | undefined> {
+  const pkgJsonPath = join(nextPkgDir, 'package.json');
+  let raw: string;
+  try {
+    raw = await readFile(pkgJsonPath, 'utf8');
+  } catch (error: unknown) {
+    if (isFsMissingError(error)) {
+      return undefined;
+    }
+    throw error;
   }
 
-  return binPath;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error: unknown) {
+    if (error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw new Error(`Unexpected failure while parsing "${pkgJsonPath}"`, { cause: error });
+  }
+
+  if (!isRecord(parsed)) {
+    return undefined;
+  }
+
+  const binField = parsed['bin'];
+  let binRel: string | undefined;
+  if (typeof binField === 'string') {
+    binRel = binField;
+  } else if (isRecord(binField) && typeof binField['next'] === 'string') {
+    binRel = binField['next'];
+  }
+
+  if (binRel === undefined) {
+    return undefined;
+  }
+
+  const resolvedEntry = resolve(nextPkgDir, binRel);
+  if (!isPathInsideDir(nextPkgDir, resolvedEntry)) {
+    return undefined;
+  }
+
+  return (await regularFileExists(resolvedEntry)) ? resolvedEntry : undefined;
+}
+
+/**
+ * Resolves the target project's local Next.js CLI entrypoint so it can be launched
+ * directly with `shell: false` on every OS (avoiding `cmd.exe` command injection and
+ * spaces-in-path breakage on Windows).
+ */
+export async function resolveNextCommand(rootDir: string): Promise<NextCommand> {
+  const resolvedRoot = resolve(rootDir);
+  const nextPkgDir = join(resolvedRoot, 'node_modules', 'next');
+
+  const pkgBinEntry = await readNextPackageBinPath(nextPkgDir);
+  if (pkgBinEntry !== undefined) {
+    return {
+      command: process.execPath,
+      baseArgs: [pkgBinEntry],
+      entryPath: pkgBinEntry,
+    };
+  }
+
+  const defaultJsEntry = join(nextPkgDir, 'dist', 'bin', 'next');
+  if (await regularFileExists(defaultJsEntry)) {
+    return {
+      command: process.execPath,
+      baseArgs: [defaultJsEntry],
+      entryPath: defaultJsEntry,
+    };
+  }
+
+  // Fallback for synthetic POSIX fixtures that place an executable directly in node_modules/.bin/next.
+  // Never invoke `.cmd` wrappers via a shell on Windows.
+  if (process.platform !== 'win32') {
+    const posixBin = join(resolvedRoot, 'node_modules', '.bin', 'next');
+    if (await regularFileExists(posixBin)) {
+      return {
+        command: posixBin,
+        baseArgs: [],
+        entryPath: posixBin,
+      };
+    }
+  }
+
+  throw new Error(
+    `Next.js CLI not found under "${join(resolvedRoot, 'node_modules')}". Run "npm install" in "${resolvedRoot}" before starting the CrashTest harness.`,
+  );
 }
 
 function formatRecentStderr(logs: ServerLogSpy, limit: number = 15): string {
@@ -50,7 +149,7 @@ function formatRecentStderr(logs: ServerLogSpy, limit: number = 15): string {
 async function cleanDotNextDirectory(rootDir: string): Promise<void> {
   const dotNextPath = join(rootDir, '.next');
   try {
-    await rm(dotNextPath, { recursive: true, force: true });
+    await rm(dotNextPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   } catch (error: unknown) {
     const code = getFsErrorCode(error);
     if (code === undefined || !BUSY_RM_CODES.has(code)) {
@@ -59,12 +158,19 @@ async function cleanDotNextDirectory(rootDir: string): Promise<void> {
 
     const cacheDir = join(rootDir, 'node_modules', '.cache');
     await mkdir(cacheDir, { recursive: true });
-    await rename(dotNextPath, join(cacheDir, `crashtest-stale-next-${Date.now()}`));
+    await rename(dotNextPath, join(cacheDir, `crashtest-stale-next-${Date.now()}-${randomUUID()}`));
   }
 }
 
 /** Runs `next build` when `.next/BUILD_ID` is absent or `forceBuild` is requested. */
 export async function ensureNextProductionBuild(options: EnsureNextBuildOptions): Promise<void> {
+  const buildTimeoutMs = options.buildTimeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS;
+  if (!Number.isFinite(buildTimeoutMs) || buildTimeoutMs <= 0) {
+    throw new RangeError(
+      `buildTimeoutMs must be a positive finite number, received ${String(buildTimeoutMs)}.`,
+    );
+  }
+
   const buildIdPath = join(options.rootDir, '.next', 'BUILD_ID');
   if (!options.forceBuild && (await regularFileExists(buildIdPath))) {
     return;
@@ -72,44 +178,56 @@ export async function ensureNextProductionBuild(options: EnsureNextBuildOptions)
 
   await cleanDotNextDirectory(options.rootDir);
 
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(options.nextBin, ['build'], {
+  const managed = spawnManagedProcess(
+    options.nextCommand.command,
+    [...options.nextCommand.baseArgs, 'build'],
+    {
       cwd: options.rootDir,
-      shell: process.platform === 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
         NODE_ENV: 'production',
         NEXT_TELEMETRY_DISABLED: '1',
       },
-    });
+      onStdout: (chunk) => {
+        options.logs.push('stdout', chunk);
+      },
+      onStderr: (chunk) => {
+        options.logs.push('stderr', chunk);
+      },
+      onWarning: (message) => {
+        options.logs.push('stderr', `${message}\n`);
+      },
+    },
+  );
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      options.logs.push('stdout', chunk);
-    });
-
-    child.stderr?.on('data', (chunk: Buffer) => {
-      options.logs.push('stderr', chunk);
-    });
-
-    child.once('error', (error: Error) => {
+  try {
+    const exitedInTime = await waitWithTimeout(managed.exitPromise, buildTimeoutMs);
+    if (!exitedInTime) {
+      await managed.stop();
       options.logs.flush();
-      reject(new Error(`Failed to execute "next build": ${error.message}`, { cause: error }));
-    });
-
-    child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      options.logs.flush();
-      if (code === 0) {
-        resolve();
-        return;
-      }
-
       const detail = formatRecentStderr(options.logs);
-      reject(
-        new Error(
-          `"next build" failed (code=${String(code)}, signal=${String(signal)}).\nRecent stderr:\n${detail}`,
-        ),
+      throw new Error(
+        `"next build" timed out after ${buildTimeoutMs}ms.\nRecent stderr:\n${detail}`,
       );
+    }
+
+    // Give stdout/stderr a short window to finish draining before stopping any lingering build workers.
+    await waitWithTimeout(managed.closePromise, BUILD_STDIO_DRAIN_WAIT_MS);
+  } finally {
+    await managed.stop();
+    options.logs.flush();
+  }
+
+  if (managed.state.error !== undefined) {
+    throw new Error(`Failed to execute "next build": ${managed.state.error.message}`, {
+      cause: managed.state.error,
     });
-  });
+  }
+
+  if (managed.state.code !== 0) {
+    const detail = formatRecentStderr(options.logs);
+    throw new Error(
+      `"next build" failed (code=${String(managed.state.code)}, signal=${String(managed.state.signal)}).\nRecent stderr:\n${detail}`,
+    );
+  }
 }

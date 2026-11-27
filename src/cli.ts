@@ -116,8 +116,16 @@ export function createCli(): Command {
         }
       } finally {
         if (serverHandle !== undefined) {
-          await serverHandle.stop();
-          process.stdout.write('Local Next.js server stopped.\n');
+          try {
+            await serverHandle.stop();
+            process.stdout.write('Local Next.js server stopped.\n');
+          } catch (stopError: unknown) {
+            const detail = stopError instanceof Error ? stopError.message : String(stopError);
+            process.stderr.write(
+              `Warning: failed to stop local Next.js server cleanly: ${sanitizeForTerminal(detail)}\n`,
+            );
+            process.exitCode = 1;
+          }
         }
       }
     });

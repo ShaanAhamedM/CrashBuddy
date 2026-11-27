@@ -1,20 +1,26 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { request as httpRequest } from 'node:http';
 import { resolve } from 'node:path';
 import { ServerLogSpy } from './log-spy.js';
-import { ensureNextProductionBuild, resolveNextBinary } from './next-build.js';
-import { findFreePort } from './port.js';
+import { ensureNextProductionBuild, resolveNextCommand, type NextCommand } from './next-build.js';
+import { assertPortAvailable, findFreePort, validatePort } from './port.js';
+import {
+  spawnManagedProcess,
+  waitWithTimeout,
+  type ManagedProcess,
+} from './process-tree.js';
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
-const STOP_GRACE_PERIOD_MS = 5_000;
-const FORCE_KILL_WAIT_MS = 2_000;
 const POLL_INTERVAL_MS = 150;
 const HEALTH_REQUEST_TIMEOUT_MS = 1_500;
+const MAX_EPHEMERAL_PORT_ATTEMPTS = 3;
+const ADDR_IN_USE_RE = /\bEADDRINUSE\b|address already in use/i;
 
 export interface NextJsServerOptions {
   readonly rootDir: string;
   readonly port?: number;
   readonly forceBuild?: boolean;
   readonly startupTimeoutMs?: number;
+  readonly buildTimeoutMs?: number;
   readonly maxLogLines?: number;
 }
 
@@ -25,58 +31,6 @@ export interface NextJsServerHandle {
   stop(): Promise<void>;
 }
 
-interface ChildExitState {
-  exited: boolean;
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  error?: Error;
-}
-
-function isErrnoWithCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
-}
-
-function killChildTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (process.platform !== 'win32' && child.pid !== undefined) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch (error: unknown) {
-      if (isErrnoWithCode(error, 'ESRCH')) {
-        return;
-      }
-      throw error;
-    }
-  }
-
-  try {
-    child.kill(signal);
-  } catch (error: unknown) {
-    if (!isErrnoWithCode(error, 'ESRCH')) {
-      throw error;
-    }
-  }
-}
-
-async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const timedOut = await Promise.race([
-      promise.then(() => false),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
-          resolve(true);
-        }, timeoutMs);
-      }),
-    ]);
-    return !timedOut;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
-
 function formatRecentStderr(logs: ServerLogSpy, limit: number = 15): string {
   const stderr = logs.getStderr().slice(-limit);
   if (stderr.length === 0) {
@@ -85,218 +39,306 @@ function formatRecentStderr(logs: ServerLogSpy, limit: number = 15): string {
   return stderr.map((entry) => entry.line).join('\n');
 }
 
+function stderrIndicatesPortInUse(logs: ServerLogSpy): boolean {
+  return logs.getStderr().some((entry) => ADDR_IN_USE_RE.test(entry.line));
+}
+
+/**
+ * Performs a single non-keep-alive HTTP readiness probe that aborts immediately if
+ * the timeout expires or the server process exits, leaving zero pooled sockets or
+ * active timers behind.
+ */
+async function probeHttpReady(options: {
+  readonly host: string;
+  readonly port: number;
+  readonly timeoutMs: number;
+  readonly exitSignal: AbortSignal;
+}): Promise<void> {
+  if (options.exitSignal.aborted) {
+    throw new Error('Server exited before readiness probe started.');
+  }
+
+  return new Promise<void>((resolveProbe, rejectProbe) => {
+    let settled = false;
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      options.exitSignal.removeEventListener('abort', onExitAbort);
+    };
+
+    const fail = (error: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      req.destroy();
+      rejectProbe(error);
+    };
+
+    const onExitAbort = (): void => {
+      fail(new Error('Server exited during readiness probe.'));
+    };
+
+    const req = httpRequest(
+      {
+        host: options.host,
+        port: options.port,
+        path: '/',
+        method: 'GET',
+        agent: false,
+        headers: {
+          connection: 'close',
+        },
+      },
+      (res) => {
+        res.destroy();
+        req.destroy();
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolveProbe();
+      },
+    );
+
+    const timer = setTimeout(() => {
+      fail(new Error(`Readiness probe timed out after ${Math.ceil(options.timeoutMs)}ms.`));
+    }, Math.max(1, options.timeoutMs));
+    timer.unref();
+
+    req.once('error', (error: Error) => {
+      fail(error);
+    });
+
+    options.exitSignal.addEventListener('abort', onExitAbort, { once: true });
+    req.end();
+  });
+}
+
 async function waitForServerReady(options: {
+  readonly host: string;
+  readonly port: number;
   readonly url: string;
   readonly startupTimeoutMs: number;
   readonly logs: ServerLogSpy;
-  readonly state: ChildExitState;
-  readonly exitPromise: Promise<ChildExitState>;
+  readonly managed: ManagedProcess;
 }): Promise<void> {
-  const deadline = Date.now() + options.startupTimeoutMs;
+  const deadline = performance.now() + options.startupTimeoutMs;
+  const exitAbort = new AbortController();
+  if (options.managed.state.exited) {
+    exitAbort.abort();
+  } else {
+    void options.managed.exitPromise.then(() => {
+      exitAbort.abort();
+    });
+  }
 
-  while (Date.now() < deadline) {
-    if (options.state.exited) {
+  let lastError: unknown;
+
+  while (performance.now() < deadline) {
+    if (options.managed.state.exited) {
+      break;
+    }
+
+    const remainingBeforeProbe = deadline - performance.now();
+    if (remainingBeforeProbe <= 0) {
       break;
     }
 
     try {
-      const response = await fetch(`${options.url}/`, {
-        redirect: 'manual',
-        signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS),
+      await probeHttpReady({
+        host: options.host,
+        port: options.port,
+        timeoutMs: Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingBeforeProbe),
+        exitSignal: exitAbort.signal,
       });
-      try {
-        await response.body?.cancel();
-      } catch (cancelError: unknown) {
-        options.logs.push('stderr', `Health check response cleanup error: ${String(cancelError)}\n`);
+
+      if (options.managed.state.exited) {
+        break;
       }
       return;
     } catch (pollError: unknown) {
-      if (options.state.exited) {
+      lastError = pollError;
+      if (options.managed.state.exited) {
         break;
       }
-      if (Date.now() >= deadline) {
-        const reason = pollError instanceof Error ? pollError.message : String(pollError);
-        throw new Error(
-          `Timed out after ${options.startupTimeoutMs}ms waiting for Next.js at ${options.url} (${reason}).\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
-          { cause: pollError },
-        );
+
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        break;
       }
 
-      const remaining = deadline - Date.now();
-      const sleepMs = Math.min(POLL_INTERVAL_MS, Math.max(10, remaining));
-      await waitWithTimeout(options.exitPromise, sleepMs);
+      const sleepMs = Math.min(POLL_INTERVAL_MS, remaining);
+      await waitWithTimeout(options.managed.exitPromise, sleepMs);
     }
   }
 
-  if (options.state.exited) {
+  if (options.managed.state.exited) {
     const errorMsg =
-      options.state.error !== undefined ? ` error="${options.state.error.message}"` : '';
+      options.managed.state.error !== undefined
+        ? ` error="${options.managed.state.error.message}"`
+        : '';
     throw new Error(
-      `Next.js server exited early before becoming ready (code=${String(options.state.code)}, signal=${String(options.state.signal)}${errorMsg}).\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
+      `Next.js server exited early before becoming ready (code=${String(options.managed.state.code)}, signal=${String(options.managed.state.signal)}${errorMsg}).\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
     );
   }
 
+  const reason =
+    lastError instanceof Error ? ` (${lastError.message})` : lastError !== undefined ? ` (${String(lastError)})` : '';
   throw new Error(
-    `Timed out after ${options.startupTimeoutMs}ms waiting for Next.js at ${options.url}.\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
+    `Timed out after ${options.startupTimeoutMs}ms waiting for Next.js at ${options.url}${reason}.\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
+    lastError !== undefined ? { cause: lastError } : undefined,
   );
+}
+
+async function launchServerAttempt(options: {
+  readonly rootDir: string;
+  readonly nextCommand: NextCommand;
+  readonly host: string;
+  readonly port: number;
+  readonly startupTimeoutMs: number;
+  readonly maxLogLines?: number;
+}): Promise<{ readonly handle: NextJsServerHandle } | { readonly retryablePortConflict: true; readonly error: Error }> {
+  const url = `http://${options.host}:${options.port}`;
+  const logs = new ServerLogSpy(options.maxLogLines);
+
+  const managed = spawnManagedProcess(
+    options.nextCommand.command,
+    [...options.nextCommand.baseArgs, 'start', '-H', options.host, '-p', String(options.port)],
+    {
+      cwd: options.rootDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        NEXT_TELEMETRY_DISABLED: '1',
+      },
+      onStdout: (chunk) => {
+        logs.push('stdout', chunk);
+      },
+      onStderr: (chunk) => {
+        logs.push('stderr', chunk);
+      },
+      onWarning: (message) => {
+        logs.push('stderr', `${message}\n`);
+      },
+    },
+  );
+
+  let stopPromise: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    if (stopPromise !== undefined) {
+      return stopPromise;
+    }
+    stopPromise = managed.stop().then(() => {
+      logs.flush();
+    });
+    return stopPromise;
+  };
+
+  try {
+    await waitForServerReady({
+      host: options.host,
+      port: options.port,
+      url,
+      startupTimeoutMs: options.startupTimeoutMs,
+      logs,
+      managed,
+    });
+  } catch (error: unknown) {
+    await stop();
+    const err = error instanceof Error ? error : new Error(String(error), { cause: error });
+    if (managed.state.exited && stderrIndicatesPortInUse(logs)) {
+      return { retryablePortConflict: true, error: err };
+    }
+    throw err;
+  }
+
+  return {
+    handle: {
+      url,
+      port: options.port,
+      logs,
+      stop,
+    },
+  };
 }
 
 /**
  * Starts a target Next.js app in production mode on 127.0.0.1, builds it if needed,
- * captures stdout/stderr logs in a ServerLogSpy, and exposes an idempotent stop() handle.
+ * captures runtime stdout/stderr logs in a ServerLogSpy, and exposes an idempotent stop() handle.
  */
 export async function startNextJsServer(
   options: NextJsServerOptions,
 ): Promise<NextJsServerHandle> {
   const resolvedRoot = resolve(options.rootDir);
+  const host = '127.0.0.1';
   const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
-  const logs = new ServerLogSpy(options.maxLogLines);
 
-  const nextBin = await resolveNextBinary(resolvedRoot);
-  await ensureNextProductionBuild({
-    rootDir: resolvedRoot,
-    nextBin,
-    forceBuild: options.forceBuild === true,
-    logs,
-  });
-
-  const port = options.port ?? (await findFreePort('127.0.0.1'));
-  const url = `http://127.0.0.1:${port}`;
-
-  const child = spawn(nextBin, ['start', '-H', '127.0.0.1', '-p', String(port)], {
-    cwd: resolvedRoot,
-    shell: process.platform === 'win32',
-    detached: process.platform !== 'win32',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      NODE_ENV: 'production',
-      NEXT_TELEMETRY_DISABLED: '1',
-    },
-  });
-
-  const state: ChildExitState = {
-    exited: false,
-    code: null,
-    signal: null,
-  };
-
-  let resolveExit: (exitState: ChildExitState) => void = () => {
-    // Assigned synchronously inside the Promise executor below.
-  };
-  const exitPromise = new Promise<ChildExitState>((resolvePromise) => {
-    resolveExit = resolvePromise;
-  });
-
-  const settleExit = (
-    code: number | null,
-    signal: NodeJS.Signals | null,
-    error?: Error,
-  ): void => {
-    if (state.exited) {
-      return;
-    }
-    state.exited = true;
-    state.code = code;
-    state.signal = signal;
-    if (error !== undefined) {
-      state.error = error;
-    }
-    logs.flush();
-    resolveExit(state);
-  };
-
-  child.stdout?.on('data', (chunk: Buffer) => {
-    logs.push('stdout', chunk);
-  });
-
-  child.stderr?.on('data', (chunk: Buffer) => {
-    logs.push('stderr', chunk);
-  });
-
-  child.once('error', (error: Error) => {
-    logs.push('stderr', `Process error: ${error.message}\n`);
-    settleExit(null, null, error);
-  });
-
-  child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
-    settleExit(code, signal);
-  });
-
-  let stopPromise: Promise<void> | undefined;
-
-  const onSigInt = (): void => {
-    void stop().finally(() => {
-      process.kill(process.pid, 'SIGINT');
-    });
-  };
-
-  const onSigTerm = (): void => {
-    void stop().finally(() => {
-      process.kill(process.pid, 'SIGTERM');
-    });
-  };
-
-  const onParentExit = (): void => {
-    if (!state.exited) {
-      try {
-        killChildTree(child, 'SIGKILL');
-      } catch (error: unknown) {
-        logs.push('stderr', `Exit cleanup warning: ${String(error)}\n`);
-      }
-    }
-  };
-
-  const removeSignalHandlers = (): void => {
-    process.off('SIGINT', onSigInt);
-    process.off('SIGTERM', onSigTerm);
-    process.off('exit', onParentExit);
-  };
-
-  const stop = (): Promise<void> => {
-    if (stopPromise !== undefined) {
-      return stopPromise;
-    }
-
-    stopPromise = (async () => {
-      removeSignalHandlers();
-
-      if (!state.exited) {
-        killChildTree(child, 'SIGTERM');
-        const exitedGracefully = await waitWithTimeout(exitPromise, STOP_GRACE_PERIOD_MS);
-        if (!exitedGracefully && !state.exited) {
-          killChildTree(child, 'SIGKILL');
-          await waitWithTimeout(exitPromise, FORCE_KILL_WAIT_MS);
-        }
-      }
-
-      logs.flush();
-    })();
-
-    return stopPromise;
-  };
-
-  process.on('SIGINT', onSigInt);
-  process.on('SIGTERM', onSigTerm);
-  process.on('exit', onParentExit);
-
-  try {
-    await waitForServerReady({
-      url,
-      startupTimeoutMs,
-      logs,
-      state,
-      exitPromise,
-    });
-  } catch (error: unknown) {
-    await stop();
-    throw error;
+  if (!Number.isFinite(startupTimeoutMs) || startupTimeoutMs <= 0) {
+    throw new RangeError(
+      `startupTimeoutMs must be a positive finite number, received ${String(startupTimeoutMs)}.`,
+    );
+  }
+  if (options.port !== undefined) {
+    validatePort(options.port);
+  }
+  // Validate maxLogLines upfront before building so callers get immediate feedback.
+  if (options.maxLogLines !== undefined) {
+    new ServerLogSpy(options.maxLogLines);
   }
 
-  return {
-    url,
-    port,
-    logs,
-    stop,
-  };
+  const nextCommand = await resolveNextCommand(resolvedRoot);
+
+  // Use a dedicated log buffer for `next build` so build warnings/output never
+  // contaminate runtime server crash indicators in `handle.logs`.
+  const buildLogs = new ServerLogSpy();
+  await ensureNextProductionBuild({
+    rootDir: resolvedRoot,
+    nextCommand,
+    forceBuild: options.forceBuild === true,
+    logs: buildLogs,
+    ...(options.buildTimeoutMs !== undefined ? { buildTimeoutMs: options.buildTimeoutMs } : {}),
+  });
+
+  if (options.port !== undefined) {
+    await assertPortAvailable(options.port, host);
+    const attempt = await launchServerAttempt({
+      rootDir: resolvedRoot,
+      nextCommand,
+      host,
+      port: options.port,
+      startupTimeoutMs,
+      ...(options.maxLogLines !== undefined ? { maxLogLines: options.maxLogLines } : {}),
+    });
+    if ('handle' in attempt) {
+      return attempt.handle;
+    }
+    throw attempt.error;
+  }
+
+  // Ephemeral port allocation has an inherent OS-level TOCTOU window before `next start`
+  // binds the socket; retry with a fresh port if another process grabs it in between.
+  let lastConflictError: Error | undefined;
+  for (let attemptIndex = 0; attemptIndex < MAX_EPHEMERAL_PORT_ATTEMPTS; attemptIndex += 1) {
+    const port = await findFreePort(host);
+    const attempt = await launchServerAttempt({
+      rootDir: resolvedRoot,
+      nextCommand,
+      host,
+      port,
+      startupTimeoutMs,
+      ...(options.maxLogLines !== undefined ? { maxLogLines: options.maxLogLines } : {}),
+    });
+    if ('handle' in attempt) {
+      return attempt.handle;
+    }
+    lastConflictError = attempt.error;
+  }
+
+  throw (
+    lastConflictError ??
+    new Error(`Failed to bind an ephemeral port after ${MAX_EPHEMERAL_PORT_ATTEMPTS} attempts.`)
+  );
 }
