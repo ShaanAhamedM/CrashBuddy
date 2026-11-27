@@ -1,0 +1,44 @@
+export type CheckCategory =
+  | 'auth'
+  | 'concurrency'
+  | 'chaos'
+  | 'config'
+  | 'observability'
+  | 'browser';
+
+export type CheckSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export interface CheckContext {
+  /** Absolute path to the target repository being audited. */
+  readonly targetPath: string;
+  /** Optional running local or preview URL for active checks. */
+  readonly localUrl?: string;
+  /** Discovered application routes (e.g., ['/api/auth', '/dashboard']). */
+  readonly discoveredRoutes: readonly string[];
+}
+
+export interface CheckResult {
+  /** Unique identifier matching the executing CheckPlugin. */
+  readonly id: string;
+  /** True when the check passed without detecting an issue. */
+  readonly passed: boolean;
+  /** Impact level of the check finding. */
+  readonly severity: CheckSeverity;
+  /** Concise human-readable summary of the outcome. */
+  readonly summary: string;
+  /** Concrete proof or diagnostic output backing the result. */
+  readonly evidence: string;
+  /** Specific file path or route affected by the finding, if applicable. */
+  readonly affectedTarget?: string;
+  /** Actionable remediation guidance when a check fails. */
+  readonly fixHint?: string;
+  /** Execution wall-clock time in milliseconds. */
+  readonly durationMs: number;
+}
+
+export interface CheckPlugin {
+  readonly id: string;
+  readonly name: string;
+  readonly category: CheckCategory;
+  run(ctx: CheckContext): Promise<CheckResult>;
+}
