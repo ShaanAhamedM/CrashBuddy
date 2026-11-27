@@ -1,3 +1,5 @@
+import type { DiscoveredProject } from './discovery.js';
+
 export type CheckCategory =
   | 'auth'
   | 'concurrency'
@@ -15,6 +17,8 @@ export interface CheckContext {
   readonly localUrl?: string;
   /** Discovered application routes (e.g., ['/api/auth', '/dashboard']). */
   readonly discoveredRoutes: readonly string[];
+  /** Static Next.js project discovery metadata. */
+  readonly discovery: DiscoveredProject;
 }
 
 export interface CheckResult {

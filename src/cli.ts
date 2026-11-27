@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import { sanityCheckPlugin } from './checks/sanity.js';
 import { CheckRegistry } from './core/registry.js';
 import type { CheckContext, CheckResult } from './types/check.js';
+import { createEmptyDiscovery } from './types/discovery.js';
 
 interface RunCommandOptions {
   readonly url?: string;
@@ -34,6 +35,7 @@ export function createCli(): Command {
         targetPath,
         ...(options.url !== undefined ? { localUrl: options.url } : {}),
         discoveredRoutes: [],
+        discovery: createEmptyDiscovery(targetPath),
       };
 
       const registry = new CheckRegistry();

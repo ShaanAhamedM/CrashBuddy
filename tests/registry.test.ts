@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { CheckRegistry } from '../src/core/registry.js';
 import type { CheckContext, CheckPlugin } from '../src/types/check.js';
+import { createEmptyDiscovery } from '../src/types/discovery.js';
 
 const sampleContext: CheckContext = {
   targetPath: '/tmp/example-nextjs-app',
   localUrl: 'http://localhost:3000',
   discoveredRoutes: ['/', '/api/health'],
+  discovery: createEmptyDiscovery('/tmp/example-nextjs-app'),
 };
 
 describe('CheckRegistry', () => {

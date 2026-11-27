@@ -1,0 +1,71 @@
+export type RouterType = 'app' | 'pages' | 'hybrid' | 'none';
+
+export type RouteRouter = 'app' | 'pages';
+
+export interface DiscoveredRoute {
+  /** Normalized public URL path (e.g., '/', '/login', '/items/[id]'). */
+  readonly urlPath: string;
+  /** POSIX-normalized file path relative to the project root. */
+  readonly filePath: string;
+  /** Next.js router that owns this route. */
+  readonly router: RouteRouter;
+  /** True when any URL segment contains dynamic parameters such as [id] or [...slug]. */
+  readonly isDynamic: boolean;
+}
+
+export interface DiscoveredApiRoute {
+  /** Normalized API endpoint path (e.g., '/api/users', '/api/items/[id]'). */
+  readonly urlPath: string;
+  /** POSIX-normalized file path relative to the project root. */
+  readonly filePath: string;
+  /** Next.js router that owns this endpoint. */
+  readonly router: RouteRouter;
+  /** Exported HTTP methods for App Router route files (empty for Pages Router API files). */
+  readonly methods: readonly string[];
+}
+
+export interface DiscoveredEnvFile {
+  /** POSIX-normalized file path relative to the project root (e.g., '.env.local'). */
+  readonly filePath: string;
+  /** Environment variable key names only; secret values are never stored. */
+  readonly keys: readonly string[];
+}
+
+export interface DiscoveredProject {
+  /** Resolved absolute path to the scanned repository root. */
+  readonly rootDir: string;
+  /** True when Next.js is detected via package.json or next.config.*. */
+  readonly isNextJs: boolean;
+  /** Declared Next.js version string from package.json, if present. */
+  readonly nextVersion?: string;
+  /** Detected Next.js router layout. */
+  readonly routerType: RouterType;
+  /** True when a top-level src/ directory exists. */
+  readonly hasSrcDir: boolean;
+  /** Discovered page routes across App and Pages routers. */
+  readonly pageRoutes: readonly DiscoveredRoute[];
+  /** Discovered API routes across App and Pages routers. */
+  readonly apiRoutes: readonly DiscoveredApiRoute[];
+  /** Relative POSIX paths of files containing a 'use server' directive. */
+  readonly serverActionFiles: readonly string[];
+  /** Relative POSIX path to proxy.{ts,js} or legacy middleware.{ts,js}, if present. */
+  readonly proxyFile?: string;
+  /** Relative POSIX path to next.config.{ts,mjs,js,cjs}, if present. */
+  readonly nextConfigFile?: string;
+  /** Discovered .env* files with variable key names only. */
+  readonly envFiles: readonly DiscoveredEnvFile[];
+}
+
+/** Creates an empty fallback discovery object for non-Next.js or missing directories. */
+export function createEmptyDiscovery(rootDir: string): DiscoveredProject {
+  return {
+    rootDir,
+    isNextJs: false,
+    routerType: 'none',
+    hasSrcDir: false,
+    pageRoutes: [],
+    apiRoutes: [],
+    serverActionFiles: [],
+    envFiles: [],
+  };
+}
