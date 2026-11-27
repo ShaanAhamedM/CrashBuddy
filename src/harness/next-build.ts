@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
-import { stat } from 'node:fs/promises';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isFsMissingError } from '../discovery/fs-utils.js';
+import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import type { ServerLogSpy } from './log-spy.js';
+
+const BUSY_RM_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM']);
 
 export interface EnsureNextBuildOptions {
   readonly rootDir: string;
@@ -45,12 +47,30 @@ function formatRecentStderr(logs: ServerLogSpy, limit: number = 15): string {
   return recent.map((entry) => entry.line).join('\n');
 }
 
+async function cleanDotNextDirectory(rootDir: string): Promise<void> {
+  const dotNextPath = join(rootDir, '.next');
+  try {
+    await rm(dotNextPath, { recursive: true, force: true });
+  } catch (error: unknown) {
+    const code = getFsErrorCode(error);
+    if (code === undefined || !BUSY_RM_CODES.has(code)) {
+      throw error;
+    }
+
+    const cacheDir = join(rootDir, 'node_modules', '.cache');
+    await mkdir(cacheDir, { recursive: true });
+    await rename(dotNextPath, join(cacheDir, `crashtest-stale-next-${Date.now()}`));
+  }
+}
+
 /** Runs `next build` when `.next/BUILD_ID` is absent or `forceBuild` is requested. */
 export async function ensureNextProductionBuild(options: EnsureNextBuildOptions): Promise<void> {
   const buildIdPath = join(options.rootDir, '.next', 'BUILD_ID');
   if (!options.forceBuild && (await regularFileExists(buildIdPath))) {
     return;
   }
+
+  await cleanDotNextDirectory(options.rootDir);
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(options.nextBin, ['build'], {
