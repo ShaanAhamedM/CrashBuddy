@@ -1,0 +1,53 @@
+import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
+
+function formatThrownError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.stack ?? `${error.name}: ${error.message}`;
+  }
+  return `Non-Error value thrown: ${String(error)}`;
+}
+
+export class CheckRegistry {
+  private readonly plugins = new Map<string, CheckPlugin>();
+
+  public register(plugin: CheckPlugin): void {
+    if (this.plugins.has(plugin.id)) {
+      throw new Error(`Duplicate check plugin id "${plugin.id}" cannot be registered.`);
+    }
+    this.plugins.set(plugin.id, plugin);
+  }
+
+  public getPlugins(): readonly CheckPlugin[] {
+    return Array.from(this.plugins.values());
+  }
+
+  public async runAll(ctx: CheckContext): Promise<CheckResult[]> {
+    const results: CheckResult[] = [];
+    for (const plugin of this.plugins.values()) {
+      const result = await this.executeIsolated(plugin, ctx);
+      results.push(result);
+    }
+    return results;
+  }
+
+  private async executeIsolated(
+    plugin: CheckPlugin,
+    ctx: CheckContext,
+  ): Promise<CheckResult> {
+    const startedAt = performance.now();
+    try {
+      return await plugin.run(ctx);
+    } catch (error: unknown) {
+      const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+      return {
+        id: plugin.id,
+        passed: false,
+        severity: 'critical',
+        summary: `Check "${plugin.name}" crashed with an unhandled exception.`,
+        evidence: formatThrownError(error),
+        fixHint: 'Inspect the check plugin implementation and handle unexpected runtime errors.',
+        durationMs,
+      };
+    }
+  }
+}
