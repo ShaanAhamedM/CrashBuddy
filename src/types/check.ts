@@ -1,3 +1,4 @@
+import type { ServerLogSpy } from '../harness/log-spy.js';
 import type { DiscoveredProject } from './discovery.js';
 
 export type CheckCategory =
@@ -15,6 +16,8 @@ export interface CheckContext {
   readonly targetPath: string;
   /** Optional running local or preview URL for active checks. */
   readonly localUrl?: string;
+  /** Captured stdout/stderr log buffer when CrashTest manages a local server. */
+  readonly serverLogs?: ServerLogSpy;
   /** Discovered application routes (e.g., ['/api/auth', '/dashboard']). */
   readonly discoveredRoutes: readonly string[];
   /** Static Next.js project discovery metadata. */
