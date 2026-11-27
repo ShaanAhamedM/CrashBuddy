@@ -16,6 +16,7 @@ export async function POST(request: NextRequest) {
       count: store.feedbacks.length,
     });
   } catch (error: unknown) {
+    console.error('Unhandled feedback error:', error);
     const message = error instanceof Error ? error.message : String(error);
     const stack = error instanceof Error ? error.stack : undefined;
     return NextResponse.json({ error: message, stack }, { status: 500 });
