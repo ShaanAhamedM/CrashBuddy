@@ -1,4 +1,5 @@
 import type { BrowserSession } from '../checks/browser/launcher.js';
+import type { CageController } from '../harness/cage-controller.js';
 import type { ServerLogSpy } from '../harness/log-spy.js';
 import type { AuthConfig } from './auth.js';
 import type { DiscoveredProject } from './discovery.js';
@@ -9,7 +10,8 @@ export type CheckCategory =
   | 'chaos'
   | 'config'
   | 'observability'
-  | 'browser';
+  | 'browser'
+  | 'cage';
 
 export type CheckSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
@@ -20,6 +22,10 @@ export interface CheckContext {
   readonly localUrl?: string;
   /** Captured stdout/stderr log buffer when CrashTest manages a local server. */
   readonly serverLogs?: ServerLogSpy;
+  /** Optional active Production Cage controller attached to the local Next.js server. */
+  readonly cage?: CageController;
+  /** Configured V8 memory limit in MB when the Production Cage is enabled. */
+  readonly cageMemoryLimitMb?: number;
   /** Discovered application routes (e.g., ['/api/auth', '/dashboard']). */
   readonly discoveredRoutes: readonly string[];
   /** Optional route paths or trailing-wildcard prefixes (e.g., '/api/reset', '/api/internal/*') excluded from runtime probes. */

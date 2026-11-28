@@ -13,6 +13,12 @@ import {
 } from './core/format-dossier.js';
 import { formatAuditReport } from './core/format-report.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
+import {
+  DEFAULT_CAGE_MEMORY_MB,
+  MAX_CAGE_MEMORY_MB,
+  MIN_CAGE_MEMORY_MB,
+  validateCageMemoryLimitMb,
+} from './harness/cage-controller.js';
 import { runStdioMcpServer } from './mcp/server.js';
 import type { AuthConfig } from './types/auth.js';
 
@@ -20,6 +26,8 @@ interface RunCommandOptions {
   readonly url?: string;
   readonly server: boolean;
   readonly browser: boolean;
+  readonly cage: boolean;
+  readonly cageMemoryMb?: number;
   readonly forceBuild?: boolean;
   readonly port?: number;
   readonly ignoreRoutes: readonly string[];
@@ -31,6 +39,22 @@ interface RunCommandOptions {
   readonly userAHeader: readonly string[];
   readonly userBHeader: readonly string[];
   readonly ownedRoute: readonly string[];
+}
+
+function parseCageMemoryMbOption(value: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new InvalidArgumentError(
+      `--cage-memory-mb must be an integer between ${MIN_CAGE_MEMORY_MB} and ${MAX_CAGE_MEMORY_MB}.`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < MIN_CAGE_MEMORY_MB || parsed > MAX_CAGE_MEMORY_MB) {
+    throw new InvalidArgumentError(
+      `--cage-memory-mb must be an integer between ${MIN_CAGE_MEMORY_MB} and ${MAX_CAGE_MEMORY_MB}.`,
+    );
+  }
+  return validateCageMemoryLimitMb(parsed);
 }
 
 function parsePortOption(value: string): number {
@@ -187,6 +211,12 @@ export function createCli(): Command {
       'Allow load, concurrency, and large-payload checks against non-loopback URLs',
     )
     .option('--no-browser', 'Skip headless Chromium browser and frontend chaos checks')
+    .option('--no-cage', 'Disable the Serverless Production Cage preload agent and V8 heap limit')
+    .option(
+      '--cage-memory-mb <mb>',
+      `Set V8 heap limit in MB for the Production Cage (${MIN_CAGE_MEMORY_MB}..${MAX_CAGE_MEMORY_MB}, default: ${DEFAULT_CAGE_MEMORY_MB})`,
+      parseCageMemoryMbOption,
+    )
     .option('--json', 'Output a deterministic machine-readable JSON audit report to stdout')
     .option(
       '--dossier <filePath>',
@@ -230,6 +260,8 @@ export function createCli(): Command {
           ...(options.url !== undefined ? { url: options.url } : {}),
           server: options.server,
           browser: options.browser,
+          noCage: !options.cage,
+          ...(options.cageMemoryMb !== undefined ? { cageMemoryMb: options.cageMemoryMb } : {}),
           ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
           ...(options.port !== undefined ? { port: options.port } : {}),
           ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),

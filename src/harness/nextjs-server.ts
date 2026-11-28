@@ -1,5 +1,12 @@
+import { existsSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  CageController,
+  DEFAULT_CAGE_MEMORY_MB,
+  validateCageMemoryLimitMb,
+} from './cage-controller.js';
 import { ServerLogSpy } from './log-spy.js';
 import { ensureNextProductionBuild, resolveNextCommand, type NextCommand } from './next-build.js';
 import { assertPortAvailable, findFreePort, validatePort } from './port.js';
@@ -16,6 +23,11 @@ const HEALTH_REQUEST_TIMEOUT_MS = 1_500;
 const MAX_EPHEMERAL_PORT_ATTEMPTS = 3;
 const ADDR_IN_USE_RE = /\bEADDRINUSE\b|address already in use/i;
 
+export interface CageServerOptions {
+  readonly enabled?: boolean;
+  readonly memoryLimitMb?: number;
+}
+
 export interface NextJsServerOptions {
   readonly rootDir: string;
   readonly port?: number;
@@ -24,13 +36,30 @@ export interface NextJsServerOptions {
   readonly buildTimeoutMs?: number;
   readonly maxLogLines?: number;
   readonly signal?: AbortSignal;
+  readonly cage?: CageServerOptions;
 }
 
 export interface NextJsServerHandle {
   readonly url: string;
   readonly port: number;
   readonly logs: ServerLogSpy;
+  readonly cage?: CageController;
   stop(options?: StopProcessOptions): Promise<void>;
+}
+
+function resolveCageAgentPath(): string {
+  const candidates = [
+    join(import.meta.dirname, 'cage-agent.mjs'),
+    resolve(import.meta.dirname, '..', '..', 'dist', 'cage-agent.mjs'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `CrashTest Production Cage preload agent not found (${candidates[1]}). Run "npm run build" to generate dist/cage-agent.mjs.`,
+  );
 }
 
 function createServerAbortError(signal: AbortSignal): Error {
@@ -261,21 +290,48 @@ async function launchServerAttempt(options: {
   readonly startupTimeoutMs: number;
   readonly maxLogLines?: number;
   readonly signal?: AbortSignal;
+  readonly cageEnabled: boolean;
+  readonly cageMemoryLimitMb: number;
 }): Promise<{ readonly handle: NextJsServerHandle } | { readonly retryablePortConflict: true; readonly error: Error }> {
   throwIfServerAborted(options.signal);
 
   const url = `http://${options.host}:${options.port}`;
   const logs = new ServerLogSpy(options.maxLogLines);
+  const useNodePreloadCage = options.cageEnabled && options.nextCommand.command === process.execPath;
 
-  const managed = spawnManagedProcess(
-    options.nextCommand.command,
-    [...options.nextCommand.baseArgs, 'start', '-H', options.host, '-p', String(options.port)],
-    {
+  let cageController: CageController | undefined;
+  let spawnArgs: string[] = [
+    ...options.nextCommand.baseArgs,
+    'start',
+    '-H',
+    options.host,
+    '-p',
+    String(options.port),
+  ];
+
+  if (useNodePreloadCage) {
+    const cageAgentPath = resolveCageAgentPath();
+    cageController = await CageController.create({
+      rootDir: options.rootDir,
+      memoryLimitMb: options.cageMemoryLimitMb,
+    });
+    spawnArgs = [
+      `--max-old-space-size=${String(options.cageMemoryLimitMb)}`,
+      '--import',
+      pathToFileURL(cageAgentPath).href,
+      ...spawnArgs,
+    ];
+  }
+
+  let managed: ManagedProcess;
+  try {
+    managed = spawnManagedProcess(options.nextCommand.command, spawnArgs, {
       cwd: options.rootDir,
       env: {
         ...process.env,
         NODE_ENV: 'production',
         NEXT_TELEMETRY_DISABLED: '1',
+        ...(cageController !== undefined ? cageController.getEnvVars() : {}),
       },
       onStdout: (chunk) => {
         logs.push('stdout', chunk);
@@ -286,16 +342,24 @@ async function launchServerAttempt(options: {
       onWarning: (message) => {
         logs.push('stderr', `${message}\n`);
       },
-    },
-  );
+    });
+  } catch (spawnError: unknown) {
+    if (cageController !== undefined) {
+      await cageController.cleanup();
+    }
+    throw spawnError;
+  }
 
   let stopPromise: Promise<void> | undefined;
   const stop = (stopOptions?: StopProcessOptions): Promise<void> => {
     if (stopPromise !== undefined) {
       return stopPromise;
     }
-    stopPromise = managed.stop(stopOptions).then(() => {
+    stopPromise = managed.stop(stopOptions).finally(async () => {
       logs.flush();
+      if (cageController !== undefined) {
+        await cageController.cleanup();
+      }
     });
     return stopPromise;
   };
@@ -325,6 +389,7 @@ async function launchServerAttempt(options: {
       url,
       port: options.port,
       logs,
+      ...(cageController !== undefined ? { cage: cageController } : {}),
       stop,
     },
   };
@@ -332,7 +397,8 @@ async function launchServerAttempt(options: {
 
 /**
  * Starts a target Next.js app in production mode on 127.0.0.1, builds it if needed,
- * captures runtime stdout/stderr logs in a ServerLogSpy, and exposes an idempotent stop() handle.
+ * captures runtime stdout/stderr logs in a ServerLogSpy, wraps execution inside the Serverless
+ * Production Cage by default, and exposes an idempotent stop() handle.
  */
 export async function startNextJsServer(
   options: NextJsServerOptions,
@@ -340,6 +406,10 @@ export async function startNextJsServer(
   const resolvedRoot = resolve(options.rootDir);
   const host = '127.0.0.1';
   const startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
+  const cageEnabled = options.cage?.enabled !== false;
+  const cageMemoryLimitMb = validateCageMemoryLimitMb(
+    options.cage?.memoryLimitMb ?? DEFAULT_CAGE_MEMORY_MB,
+  );
 
   if (!Number.isFinite(startupTimeoutMs) || startupTimeoutMs <= 0) {
     throw new RangeError(
@@ -382,6 +452,8 @@ export async function startNextJsServer(
       startupTimeoutMs,
       ...(options.maxLogLines !== undefined ? { maxLogLines: options.maxLogLines } : {}),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      cageEnabled,
+      cageMemoryLimitMb,
     });
     if ('handle' in attempt) {
       return attempt.handle;
@@ -403,6 +475,8 @@ export async function startNextJsServer(
       startupTimeoutMs,
       ...(options.maxLogLines !== undefined ? { maxLogLines: options.maxLogLines } : {}),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      cageEnabled,
+      cageMemoryLimitMb,
     });
     if ('handle' in attempt) {
       return attempt.handle;

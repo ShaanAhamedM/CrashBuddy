@@ -6,8 +6,13 @@ import { parseHttpBaseUrl } from '../checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
 import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
 import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
+import {
+  DEFAULT_CAGE_MEMORY_MB,
+  validateCageMemoryLimitMb,
+} from '../harness/cage-controller.js';
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
 import type { AuthConfig } from '../types/auth.js';
+import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import { redactAuthSecretsFromText, redactHeaderSummary } from './auth-config.js';
@@ -22,6 +27,8 @@ export interface AuditRunOptions {
   readonly url?: string;
   readonly server?: boolean;
   readonly browser?: boolean;
+  readonly noCage?: boolean;
+  readonly cageMemoryMb?: number;
   readonly forceBuild?: boolean;
   readonly port?: number;
   readonly ignoreRoutes?: readonly string[];
@@ -40,6 +47,7 @@ export interface AuditRunResult {
   readonly discovery: DiscoveredProject;
   readonly discoveryFailure?: string;
   readonly results: readonly CheckResult[];
+  readonly cageTelemetry?: CageTelemetrySummary;
   readonly launchGatePassed: boolean;
   readonly cleanupFailed: boolean;
   readonly durationMs: number;
@@ -223,6 +231,12 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     parseHttpBaseUrl(options.url.trim());
   }
 
+  const cageEnabled = options.noCage !== true;
+  const cageMemoryLimitMb =
+    options.cageMemoryMb !== undefined
+      ? validateCageMemoryLimitMb(options.cageMemoryMb)
+      : DEFAULT_CAGE_MEMORY_MB;
+
   const normalizedIgnoreRoutes =
     options.ignoreRoutes !== undefined ? parseIgnoreRoutesOption(options.ignoreRoutes) : [];
 
@@ -305,15 +319,24 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         ...(options.port !== undefined ? { port: options.port } : {}),
         ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
         ...(signal !== undefined ? { signal } : {}),
+        cage: {
+          enabled: cageEnabled,
+          memoryLimitMb: cageMemoryLimitMb,
+        },
       });
       effectiveUrl = serverHandle.url;
-      log?.(`Local Server: ${sanitizeForTerminal(serverHandle.url)}\n\n`);
+      log?.(`Local Server:     ${sanitizeForTerminal(serverHandle.url)}\n`);
+      if (serverHandle.cage !== undefined) {
+        log?.(`Production Cage:  enabled (${String(serverHandle.cage.memoryLimitMb)} MB heap cap)\n\n`);
+      } else {
+        log?.('Production Cage:  disabled (--no-cage)\n\n');
+      }
     } else if (discovery.isNextJs && options.server === false) {
-      log?.('Local Server: skipped (--no-server)\n\n');
+      log?.('Local Server:     skipped (--no-server)\n\n');
     }
 
     if (!browserEnabled) {
-      log?.('Browser Checks: skipped (--no-browser)\n\n');
+      log?.('Browser Checks:   skipped (--no-browser)\n\n');
     }
 
     throwIfAuditAborted(signal);
@@ -326,6 +349,12 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       targetPath,
       ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
       ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
+      ...(serverHandle?.cage !== undefined
+        ? {
+            cage: serverHandle.cage,
+            cageMemoryLimitMb: serverHandle.cage.memoryLimitMb,
+          }
+        : {}),
       ...(normalizedIgnoreRoutes.length > 0 ? { ignoredRoutes: normalizedIgnoreRoutes } : {}),
       ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
       ...(!browserEnabled ? { skipBrowser: true } : {}),
@@ -370,12 +399,15 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     }
   }
 
+  const cageTelemetry = serverHandle?.cage?.getSummary();
+
   return {
     targetPath,
     ...(effectiveUrl !== undefined ? { effectiveUrl } : {}),
     discovery,
     ...(discoveryFailure !== undefined ? { discoveryFailure } : {}),
     results: scrubbedResults,
+    ...(cageTelemetry !== undefined ? { cageTelemetry } : {}),
     launchGatePassed: !shouldFailCiGate(scrubbedResults),
     cleanupFailed,
     durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
