@@ -7,6 +7,7 @@ import type { CheckResult, CheckSeverity } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
+import { computeLaunchSurvivalVerdict } from './survival-score.js';
 import { sanitizeForTerminal } from './terminal-text.js';
 
 const SEVERITY_ORDER: readonly CheckSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
@@ -16,6 +17,8 @@ export interface FixDossierRerunContext {
   readonly targetInput: string;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
+  readonly noCage?: boolean;
+  readonly cageMemoryMb?: number;
   readonly ignoreRoutes?: readonly string[];
   readonly authConfigPath?: string;
   readonly auth?: AuthConfig;
@@ -165,6 +168,8 @@ export function formatTargetedRerunCommand(options: {
   readonly checkId: string;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
+  readonly noCage?: boolean;
+  readonly cageMemoryMb?: number;
   readonly ignoreRoutes?: readonly string[];
   readonly authConfigPath?: string;
   readonly auth?: AuthConfig;
@@ -184,6 +189,12 @@ export function formatTargetedRerunCommand(options: {
   }
   if (options.noBrowser === true) {
     parts.push('--no-browser');
+  }
+  if (options.noCage === true) {
+    parts.push('--no-cage');
+  }
+  if (options.cageMemoryMb !== undefined) {
+    parts.push('--cage-memory-mb', String(options.cageMemoryMb));
   }
   if (options.ignoreRoutes !== undefined && options.ignoreRoutes.length > 0) {
     const cleanRoutes = options.ignoreRoutes
@@ -207,6 +218,7 @@ export function formatTargetedRerunCommand(options: {
 export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig): string {
   const scrubbedResults = audit.results.map((result) => scrubCheckResult(result, auth));
   const scorecard = computeScorecard(scrubbedResults);
+  const survival = computeLaunchSurvivalVerdict(scrubbedResults);
   const safeEffectiveUrl =
     audit.effectiveUrl !== undefined ? scrubReportText(audit.effectiveUrl, auth) : undefined;
   const safeDiscoveryFailure =
@@ -219,9 +231,12 @@ export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig):
     ...(safeEffectiveUrl !== undefined ? { effectiveUrl: safeEffectiveUrl } : {}),
     ...(safeDiscoveryFailure !== undefined ? { discoveryFailure: safeDiscoveryFailure } : {}),
     launchGate: audit.launchGatePassed ? 'PASS' : 'FAIL',
+    survivalScore: survival.survivalScore,
+    verdict: survival.verdict,
     cleanupFailed: audit.cleanupFailed,
     durationMs: audit.durationMs,
     scorecard,
+    ...(audit.cageTelemetry !== undefined ? { cageTelemetry: audit.cageTelemetry } : {}),
     discovery: sanitizeDiscoveryForReport(audit.discovery, auth),
     results: scrubbedResults,
   };
@@ -238,6 +253,7 @@ export function formatFixDossier(
 ): string {
   const scrubbedResults = audit.results.map((result) => scrubCheckResult(result, rerunContext.auth));
   const scorecard = computeScorecard(scrubbedResults);
+  const survival = computeLaunchSurvivalVerdict(scrubbedResults);
   const safeTargetPath = scrubReportText(audit.targetPath, rerunContext.auth);
   const gateStatus = audit.launchGatePassed ? 'PASS' : 'FAIL';
 
@@ -246,6 +262,12 @@ export function formatFixDossier(
     '',
     `- **Target**: ${formatInlineCode(safeTargetPath)}`,
     `- **Launch Gate**: ${gateStatus}`,
+    `- **Survival Score**: ${String(survival.survivalScore)}/100 (${survival.verdict})`,
+    ...(audit.cageTelemetry !== undefined && audit.cageTelemetry.sampleCount > 0
+      ? [
+          `- **Cage Telemetry**: Peak Heap ${audit.cageTelemetry.peakHeapMb.toFixed(1)} MB / ${String(audit.cageTelemetry.memoryLimitMb)} MB | Max Event-Loop p99 Lag ${audit.cageTelemetry.maxEventLoopP99Ms.toFixed(1)} ms`,
+        ]
+      : []),
     `- **Scorecard**: ${String(scorecard.passed)} passed, ${String(scorecard.failed)} failed, ${String(scorecard.skipped)} skipped (critical=${String(scorecard.severities.critical)}, high=${String(scorecard.severities.high)}, medium=${String(scorecard.severities.medium)}, low=${String(scorecard.severities.low)})`,
   ];
 
@@ -279,6 +301,10 @@ export function formatFixDossier(
         checkId: item.id,
         ...(rerunContext.noServer !== undefined ? { noServer: rerunContext.noServer } : {}),
         ...(rerunContext.noBrowser !== undefined ? { noBrowser: rerunContext.noBrowser } : {}),
+        ...(rerunContext.noCage === true ? { noCage: true } : {}),
+        ...(rerunContext.cageMemoryMb !== undefined
+          ? { cageMemoryMb: rerunContext.cageMemoryMb }
+          : {}),
         ...(rerunContext.ignoreRoutes !== undefined
           ? { ignoreRoutes: rerunContext.ignoreRoutes }
           : {}),

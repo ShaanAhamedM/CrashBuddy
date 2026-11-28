@@ -289,6 +289,8 @@ export function createCli(): Command {
             targetInput: target,
             noServer: !options.server,
             noBrowser: !options.browser,
+            noCage: !options.cage,
+            ...(options.cageMemoryMb !== undefined ? { cageMemoryMb: options.cageMemoryMb } : {}),
             ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
             ...(options.authConfig !== undefined ? { authConfigPath: options.authConfig } : {}),
             ...(auth !== undefined ? { auth } : {}),
@@ -302,7 +304,11 @@ export function createCli(): Command {
         if (jsonMode) {
           process.stdout.write(formatJsonAuditReport(audit, auth));
         } else {
-          process.stdout.write(`${formatAuditReport(audit.results)}\n\n`);
+          process.stdout.write(
+            `${formatAuditReport(audit.results, {
+              ...(audit.cageTelemetry !== undefined ? { cageTelemetry: audit.cageTelemetry } : {}),
+            })}\n\n`,
+          );
         }
 
         if (!audit.launchGatePassed || audit.cleanupFailed) {

@@ -1,6 +1,12 @@
 import { compareOrdinal } from '../discovery/fs-utils.js';
+import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckResult, CheckSeverity } from '../types/check.js';
+import { computeLaunchSurvivalVerdict } from './survival-score.js';
 import { sanitizeForTerminal } from './terminal-text.js';
+
+export interface FormatAuditReportOptions {
+  readonly cageTelemetry?: CageTelemetrySummary;
+}
 
 const SEVERITY_ORDER: readonly CheckSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
 
@@ -57,8 +63,11 @@ function formatSummaryLine(tag: 'PASS' | 'SKIP', result: CheckResult): string {
   return `  [${tag}] [${result.severity.toUpperCase()}] ${sanitizeForTerminal(result.id)} — ${sanitizeForTerminal(result.summary)} (${result.durationMs}ms)`;
 }
 
-/** Formats grouped PASS/FAIL/SKIP check results and a final CI scorecard for terminal output. */
-export function formatAuditReport(results: readonly CheckResult[]): string {
+/** Formats grouped PASS/FAIL/SKIP check results, CI scorecard, and Launch-Day Verdict banner. */
+export function formatAuditReport(
+  results: readonly CheckResult[],
+  options?: FormatAuditReportOptions,
+): string {
   const failed = results
     .filter((result) => !result.passed)
     .sort(
@@ -101,5 +110,33 @@ export function formatAuditReport(results: readonly CheckResult[]): string {
   ].join('\n');
 
   sections.push(scorecard);
+
+  const survival = computeLaunchSurvivalVerdict(results);
+  const verdictLines = [
+    'CRASHTEST LAUNCH-DAY VERDICT:',
+    `  Survival Score: ${survival.survivalScore}/100  [${survival.verdict}]`,
+  ];
+
+  const telemetry = options?.cageTelemetry;
+  if (telemetry !== undefined && telemetry.sampleCount > 0) {
+    verdictLines.push(
+      `  Cage Telemetry: Peak Heap ${telemetry.peakHeapMb.toFixed(1)} MB / ${telemetry.memoryLimitMb} MB | Max Event-Loop p99 Lag ${telemetry.maxEventLoopP99Ms.toFixed(1)} ms`,
+    );
+  }
+
+  if (survival.topKillers.length > 0) {
+    verdictLines.push('  What kills you first in production:');
+    for (const killer of survival.topKillers) {
+      const targetTag =
+        killer.affectedTarget !== undefined ? ` (${sanitizeForTerminal(killer.affectedTarget)})` : '';
+      verdictLines.push(
+        `    - [${killer.severity.toUpperCase()}] ${sanitizeForTerminal(killer.id)}${targetTag}: ${sanitizeForTerminal(killer.summary)}`,
+      );
+    }
+  } else {
+    verdictLines.push('  What kills you first in production: None — all executed checks passed.');
+  }
+
+  sections.push(verdictLines.join('\n'));
   return sections.join('\n\n');
 }
