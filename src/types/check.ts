@@ -24,6 +24,8 @@ export interface CheckContext {
   readonly ignoredRoutes?: readonly string[];
   /** Allows load, concurrency, and large-payload checks against non-loopback hosts. */
   readonly allowRemoteLoad?: boolean;
+  /** Skips headless Chromium browser and frontend chaos checks when true. */
+  readonly skipBrowser?: boolean;
   /** Static Next.js project discovery metadata. */
   readonly discovery: DiscoveredProject;
 }

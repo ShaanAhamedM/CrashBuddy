@@ -14,6 +14,7 @@ import type { CheckContext } from './types/check.js';
 interface RunCommandOptions {
   readonly url?: string;
   readonly server: boolean;
+  readonly browser: boolean;
   readonly forceBuild?: boolean;
   readonly port?: number;
   readonly ignoreRoutes: readonly string[];
@@ -79,6 +80,7 @@ export function createCli(): Command {
       '--allow-remote-load',
       'Allow load, concurrency, and large-payload checks against non-loopback URLs',
     )
+    .option('--no-browser', 'Skip headless Chromium browser and frontend chaos checks')
     .action(async (target: string, options: RunCommandOptions) => {
       const targetPath = resolve(target);
       const { discovery, failure } = await runDiscoverySafely(targetPath);
@@ -107,6 +109,9 @@ export function createCli(): Command {
         } else if (discovery.isNextJs && !options.server) {
           process.stdout.write('Local Server: skipped (--no-server)\n\n');
         }
+        if (!options.browser) {
+          process.stdout.write('Browser Checks: skipped (--no-browser)\n\n');
+        }
 
         const effectiveUrl = options.url ?? serverHandle?.url;
         const ctx: CheckContext = {
@@ -115,6 +120,7 @@ export function createCli(): Command {
           ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
           ...(options.ignoreRoutes.length > 0 ? { ignoredRoutes: options.ignoreRoutes } : {}),
           ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+          ...(!options.browser ? { skipBrowser: true } : {}),
           discoveredRoutes,
           discovery,
         };

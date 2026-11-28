@@ -21,7 +21,8 @@
   },
   "dependencies": {
     "autocannon": "^9.0.0",
-    "commander": "^15.1.0"
+    "commander": "^15.1.0",
+    "playwright": "^1.65.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
