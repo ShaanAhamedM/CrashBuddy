@@ -61,5 +61,6 @@ export interface CheckPlugin {
   readonly id: string;
   readonly name: string;
   readonly category: CheckCategory;
+  readonly description?: string;
   run(ctx: CheckContext): Promise<CheckResult>;
 }

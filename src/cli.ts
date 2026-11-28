@@ -1,18 +1,12 @@
-import { resolve } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
-import { createBrowserSession, type BrowserSession } from './checks/browser/launcher.js';
+import { formatCheckCatalog, getRegisteredCheckCatalog } from './checks/catalog.js';
 import { parseHttpBaseUrl } from './checks/http-probe.js';
-import { registerDefaultChecks } from './checks/index.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
-import { loadAndMergeAuthConfig, redactHeaderSummary } from './core/auth-config.js';
-import { formatDiscoverySummary } from './core/format-discovery.js';
-import { formatAuditReport, shouldFailCiGate } from './core/format-report.js';
-import { CheckRegistry } from './core/registry.js';
-import { runDiscoverySafely } from './core/run-discovery.js';
+import { parseOnlyCheckIds, runAudit } from './core/audit-runner.js';
+import { loadAndMergeAuthConfig } from './core/auth-config.js';
+import { formatAuditReport } from './core/format-report.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
-import { startNextJsServer, type NextJsServerHandle } from './harness/nextjs-server.js';
 import type { AuthConfig } from './types/auth.js';
-import type { CheckContext } from './types/check.js';
 
 interface RunCommandOptions {
   readonly url?: string;
@@ -21,6 +15,7 @@ interface RunCommandOptions {
   readonly forceBuild?: boolean;
   readonly port?: number;
   readonly ignoreRoutes: readonly string[];
+  readonly only: readonly string[];
   readonly allowRemoteLoad?: boolean;
   readonly authConfig?: string;
   readonly userAHeader: readonly string[];
@@ -55,6 +50,15 @@ function collectIgnoreRoutes(value: string, previous: readonly string[]): readon
   return parseIgnoreRoutesOption([...previous, value]);
 }
 
+function collectOnlyChecks(value: string, previous: readonly string[]): readonly string[] {
+  try {
+    return parseOnlyCheckIds([...previous, value]);
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new InvalidArgumentError(detail);
+  }
+}
+
 function collectRepeatedOption(value: string, previous: readonly string[]): readonly string[] {
   return [...previous, value];
 }
@@ -68,6 +72,13 @@ export function createCli(): Command {
       'Production-readiness auditing, load-testing, and browser chaos CLI for Vercel/Next.js apps',
     )
     .version('0.1.0');
+
+  program
+    .command('list')
+    .description('List all registered CrashTest check IDs, categories, and descriptions')
+    .action(() => {
+      process.stdout.write(`${formatCheckCatalog(getRegisteredCheckCatalog())}\n`);
+    });
 
   program
     .command('run')
@@ -85,6 +96,12 @@ export function createCli(): Command {
       '--ignore-routes <paths>',
       'Comma-separated route paths or trailing prefixes (e.g., /api/reset,/api/internal/*) excluded from runtime probes',
       collectIgnoreRoutes,
+      [],
+    )
+    .option(
+      '--only <check-ids>',
+      'Comma-separated or repeatable check IDs to run (e.g., auth/idor-cross-account,chaos/malformed-json-stack-leak)',
+      collectOnlyChecks,
       [],
     )
     .option(
@@ -119,103 +136,26 @@ export function createCli(): Command {
         ownedRoutes: options.ownedRoute,
       });
 
-      const targetPath = resolve(target);
-      const { discovery, failure } = await runDiscoverySafely(targetPath);
-      if (failure !== undefined) {
-        process.stderr.write(`${sanitizeForTerminal(failure)}\n`);
-      }
-      const discoveredRoutes = Array.from(
-        new Set([
-          ...discovery.pageRoutes.map((route) => route.urlPath),
-          ...discovery.apiRoutes.map((route) => route.urlPath),
-        ]),
-      );
+      const audit = await runAudit({
+        targetDir: target,
+        ...(options.url !== undefined ? { url: options.url } : {}),
+        server: options.server,
+        browser: options.browser,
+        ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
+        ...(options.port !== undefined ? { port: options.port } : {}),
+        ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
+        ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
+        ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+        ...(auth !== undefined ? { auth } : {}),
+        onLog: (message: string) => {
+          process.stdout.write(message);
+        },
+      });
 
-      process.stdout.write(`${formatDiscoverySummary(discovery)}\n\n`);
+      process.stdout.write(`${formatAuditReport(audit.results)}\n\n`);
 
-      if (auth !== undefined) {
-        const authParts: string[] = [];
-        if (auth.userA !== undefined) {
-          const ownedCount = auth.userA.ownedRoutes?.length ?? 0;
-          authParts.push(
-            `userA headers=[${redactHeaderSummary(auth.userA.headers)}] ownedRoutes=${String(ownedCount)}`,
-          );
-        }
-        if (auth.userB !== undefined) {
-          authParts.push(`userB headers=[${redactHeaderSummary(auth.userB.headers)}]`);
-        }
-        process.stdout.write(`Auth Context:     ${authParts.join(' | ')}\n\n`);
-      }
-
-      let serverHandle: NextJsServerHandle | undefined;
-      let browserSession: BrowserSession | undefined;
-      try {
-        if (discovery.isNextJs && options.server && options.url === undefined) {
-          process.stdout.write('Starting local Next.js production server...\n');
-          serverHandle = await startNextJsServer({
-            rootDir: targetPath,
-            ...(options.port !== undefined ? { port: options.port } : {}),
-            ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
-          });
-          process.stdout.write(`Local Server: ${sanitizeForTerminal(serverHandle.url)}\n\n`);
-        } else if (discovery.isNextJs && !options.server) {
-          process.stdout.write('Local Server: skipped (--no-server)\n\n');
-        }
-        if (!options.browser) {
-          process.stdout.write('Browser Checks: skipped (--no-browser)\n\n');
-        }
-
-        const effectiveUrl = options.url ?? serverHandle?.url;
-        if (options.browser && effectiveUrl !== undefined) {
-          browserSession = createBrowserSession();
-        }
-
-        const ctx: CheckContext = {
-          targetPath,
-          ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
-          ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
-          ...(options.ignoreRoutes.length > 0 ? { ignoredRoutes: options.ignoreRoutes } : {}),
-          ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
-          ...(!options.browser ? { skipBrowser: true } : {}),
-          ...(browserSession !== undefined ? { browserSession } : {}),
-          ...(auth !== undefined ? { auth } : {}),
-          discoveredRoutes,
-          discovery,
-        };
-
-        const registry = new CheckRegistry();
-        registerDefaultChecks(registry);
-
-        const results = await registry.runAll(ctx);
-        process.stdout.write(`${formatAuditReport(results)}\n\n`);
-
-        if (shouldFailCiGate(results)) {
-          process.exitCode = 1;
-        }
-      } finally {
-        if (browserSession !== undefined) {
-          try {
-            await browserSession.close();
-          } catch (browserError: unknown) {
-            const detail = browserError instanceof Error ? browserError.message : String(browserError);
-            process.stderr.write(
-              `Warning: failed to stop Chromium cleanly: ${sanitizeForTerminal(detail)}\n`,
-            );
-            process.exitCode = 1;
-          }
-        }
-        if (serverHandle !== undefined) {
-          try {
-            await serverHandle.stop();
-            process.stdout.write('Local Next.js server stopped.\n');
-          } catch (stopError: unknown) {
-            const detail = stopError instanceof Error ? stopError.message : String(stopError);
-            process.stderr.write(
-              `Warning: failed to stop local Next.js server cleanly: ${sanitizeForTerminal(detail)}\n`,
-            );
-            process.exitCode = 1;
-          }
-        }
+      if (!audit.launchGatePassed || audit.cleanupFailed) {
+        process.exitCode = 1;
       }
     });
 
