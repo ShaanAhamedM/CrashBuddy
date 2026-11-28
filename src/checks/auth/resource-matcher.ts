@@ -16,6 +16,9 @@ const EMPTY_COLLECTION_META_KEYS = new Set([
   'offset',
   'hasmore',
   'nextcursor',
+  'meta',
+  'pagination',
+  'cursor',
 ]);
 const VOLATILE_TOP_LEVEL_KEYS = new Set([
   'requestedby',

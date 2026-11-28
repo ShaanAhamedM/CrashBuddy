@@ -141,7 +141,7 @@ export const privateCacheHeadersCheck: CheckPlugin = {
     const highIssues: string[] = [];
     const mediumIssues: string[] = [];
     const affectedRoutes = new Set<string>();
-    let accessibleRoutes = 0;
+    const verifiedRoutes: string[] = [];
 
     for (const route of candidateRoutes) {
       const resp = await probeHttp({
@@ -154,7 +154,7 @@ export const privateCacheHeadersCheck: CheckPlugin = {
       if (resp.status < 200 || resp.status >= 300) {
         continue;
       }
-      accessibleRoutes += 1;
+      verifiedRoutes.push(route);
 
       const rawCacheControl = resp.headers['cache-control'];
       const rawVary = resp.headers['vary'];
@@ -212,12 +212,12 @@ export const privateCacheHeadersCheck: CheckPlugin = {
         evidence: combined.slice(0, 20).join('\n'),
         affectedTarget: Array.from(affectedRoutes).join(', '),
         fixHint:
-          'Return "Cache-Control: private, no-store, max-age=0" on authenticated API responses (or set `export const dynamic = "force-dynamic"` in Next.js App Router) and include auth headers such as Authorization or Cookie in Vary when caching applies.',
+          'Explicitly set "Cache-Control: private, no-store, max-age=0" on authenticated API responses (e.g., NextResponse.json(body, { headers: { "Cache-Control": "private, no-store" } }) or next.config headers) and list auth headers such as Authorization or Cookie in Vary when caching applies.',
         durationMs: elapsedMs(startedAt),
       };
     }
 
-    if (accessibleRoutes === 0) {
+    if (verifiedRoutes.length === 0) {
       return {
         id: 'auth/private-cache-headers',
         passed: true,
@@ -233,8 +233,8 @@ export const privateCacheHeadersCheck: CheckPlugin = {
       id: 'auth/private-cache-headers',
       passed: true,
       severity: 'info',
-      summary: `Verified ${String(accessibleRoutes)} authenticated GET route(s) enforce non-shared private/no-store Cache-Control headers.`,
-      evidence: `Verified routes (userA [${headerSummaryA}]): ${candidateRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}`,
+      summary: `Verified ${String(verifiedRoutes.length)} authenticated GET route(s) enforce non-shared private/no-store Cache-Control headers.`,
+      evidence: `Verified routes (userA [${headerSummaryA}]): ${verifiedRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}`,
       durationMs: elapsedMs(startedAt),
     };
   },
