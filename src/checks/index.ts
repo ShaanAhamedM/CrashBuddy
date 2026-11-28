@@ -1,5 +1,9 @@
 import type { CheckRegistry } from '../core/registry.js';
 import type { CheckPlugin } from '../types/check.js';
+import { apiLoadStabilityCheck } from './load/api-load-stability.js';
+import { doubleSpendRaceCheck } from './load/double-spend-race.js';
+import { missingRateLimitCheck } from './load/missing-rate-limit.js';
+import { unboundedPayloadSizeCheck } from './load/unbounded-payload-size.js';
 import { corsAndHeadersCheck } from './runtime/cors-and-headers.js';
 import { failOpenProxyBypassCheck } from './runtime/fail-open-proxy-bypass.js';
 import { malformedJsonStackLeakCheck } from './runtime/malformed-json-stack-leak.js';
@@ -16,8 +20,13 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   openAdminRoutesCheck,
   unverifiedWebhooksCheck,
   failOpenProxyBypassCheck,
-  malformedJsonStackLeakCheck,
+  // Stateful concurrency checks run before malformed-JSON chaos fuzzing so wallet/resource state is intact.
+  doubleSpendRaceCheck,
+  missingRateLimitCheck,
   corsAndHeadersCheck,
+  malformedJsonStackLeakCheck,
+  unboundedPayloadSizeCheck,
+  apiLoadStabilityCheck,
 ];
 
 /** Registers all built-in CrashTest check plugins on the given registry. */
