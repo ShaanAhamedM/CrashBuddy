@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
+import { createBrowserSession, type BrowserSession } from './checks/browser/launcher.js';
 import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { registerDefaultChecks } from './checks/index.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
@@ -97,6 +98,7 @@ export function createCli(): Command {
       process.stdout.write(`${formatDiscoverySummary(discovery)}\n\n`);
 
       let serverHandle: NextJsServerHandle | undefined;
+      let browserSession: BrowserSession | undefined;
       try {
         if (discovery.isNextJs && options.server && options.url === undefined) {
           process.stdout.write('Starting local Next.js production server...\n');
@@ -114,6 +116,10 @@ export function createCli(): Command {
         }
 
         const effectiveUrl = options.url ?? serverHandle?.url;
+        if (options.browser && effectiveUrl !== undefined) {
+          browserSession = createBrowserSession();
+        }
+
         const ctx: CheckContext = {
           targetPath,
           ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
@@ -121,6 +127,7 @@ export function createCli(): Command {
           ...(options.ignoreRoutes.length > 0 ? { ignoredRoutes: options.ignoreRoutes } : {}),
           ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
           ...(!options.browser ? { skipBrowser: true } : {}),
+          ...(browserSession !== undefined ? { browserSession } : {}),
           discoveredRoutes,
           discovery,
         };
@@ -135,6 +142,17 @@ export function createCli(): Command {
           process.exitCode = 1;
         }
       } finally {
+        if (browserSession !== undefined) {
+          try {
+            await browserSession.close();
+          } catch (browserError: unknown) {
+            const detail = browserError instanceof Error ? browserError.message : String(browserError);
+            process.stderr.write(
+              `Warning: failed to stop Chromium cleanly: ${sanitizeForTerminal(detail)}\n`,
+            );
+            process.exitCode = 1;
+          }
+        }
         if (serverHandle !== undefined) {
           try {
             await serverHandle.stop();

@@ -1,5 +1,9 @@
 import type { CheckRegistry } from '../core/registry.js';
 import type { CheckPlugin } from '../types/check.js';
+import { clientBundleLeaksCheck } from './browser/client-bundle-leaks.js';
+import { interactiveUiChaosCheck } from './browser/interactive-ui-chaos.js';
+import { mobileAndNetworkChaosCheck } from './browser/mobile-and-network-chaos.js';
+import { pageHealthAndHydrationCheck } from './browser/page-health-and-hydration.js';
 import { apiLoadStabilityCheck } from './load/api-load-stability.js';
 import { doubleSpendRaceCheck } from './load/double-spend-race.js';
 import { missingRateLimitCheck } from './load/missing-rate-limit.js';
@@ -27,6 +31,10 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   malformedJsonStackLeakCheck,
   unboundedPayloadSizeCheck,
   apiLoadStabilityCheck,
+  pageHealthAndHydrationCheck,
+  clientBundleLeaksCheck,
+  interactiveUiChaosCheck,
+  mobileAndNetworkChaosCheck,
 ];
 
 /** Registers all built-in CrashTest check plugins on the given registry. */

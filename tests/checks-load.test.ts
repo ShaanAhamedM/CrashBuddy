@@ -606,6 +606,7 @@ describe('Step 4B checks integration against test-fixtures/victim-app', () => {
           localUrl: server.url,
           serverLogs: server.logs,
           ignoredRoutes: ['/api/reset'],
+          skipBrowser: true,
           discoveredRoutes,
           discovery,
         };
