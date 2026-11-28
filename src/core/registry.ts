@@ -1,4 +1,5 @@
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
+import { redactAuthSecretsFromText } from './auth-config.js';
 
 function formatThrownError(error: unknown): string {
   if (error instanceof Error) {
@@ -39,12 +40,16 @@ export class CheckRegistry {
       return await plugin.run(ctx);
     } catch (error: unknown) {
       const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+      const rawEvidence = formatThrownError(error);
       return {
         id: plugin.id,
         passed: false,
         severity: 'critical',
         summary: `Check "${plugin.name}" crashed with an unhandled exception.`,
-        evidence: formatThrownError(error),
+        evidence:
+          ctx.auth !== undefined
+            ? redactAuthSecretsFromText(rawEvidence, ctx.auth)
+            : rawEvidence,
         fixHint: 'Inspect the check plugin implementation and handle unexpected runtime errors.',
         durationMs,
       };

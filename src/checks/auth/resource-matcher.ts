@@ -1,8 +1,62 @@
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { compareOrdinal } from '../../discovery/fs-utils.js';
 
 const PREFERRED_COLLECTION_KEYS = ['data', 'items', 'results', 'records'] as const;
-const WRAPPER_OBJECT_KEYS = ['data', 'item', 'record', 'result', 'order', 'resource'] as const;
+const WRAPPER_OBJECT_KEYS = [
+  'data',
+  'item',
+  'record',
+  'result',
+  'order',
+  'resource',
+  'invoice',
+  'user',
+  'account',
+  'profile',
+  'customer',
+  'document',
+  'payment',
+  'subscription',
+  'ticket',
+  'message',
+] as const;
+const WRAPPER_OBJECT_KEY_SET = new Set<string>(WRAPPER_OBJECT_KEYS);
 const IDENTIFIER_KEYS = ['id', '_id', 'uuid', 'slug'] as const;
+const OWNERSHIP_HINT_KEYS = new Set([
+  'userid',
+  'ownerid',
+  'accountid',
+  'customerid',
+  'authorid',
+  'createdby',
+  'owner',
+  'email',
+  'memberid',
+  'tenantid',
+  'orgid',
+  'organizationid',
+]);
+const NON_RESOURCE_NESTED_KEYS = new Set([
+  'pagination',
+  'meta',
+  'metadata',
+  'links',
+  'pageinfo',
+  'paging',
+  'limits',
+  'capabilities',
+  'features',
+  'flags',
+  'config',
+  'settings',
+  'permissions',
+  'error',
+  'errors',
+  'debug',
+  'headers',
+  'timing',
+  'stats',
+]);
 const ERROR_ONLY_KEYS = new Set(['error', 'errors', 'message', 'status', 'statuscode', 'ok', 'success']);
 const EMPTY_COLLECTION_META_KEYS = new Set([
   'data',
@@ -20,39 +74,97 @@ const EMPTY_COLLECTION_META_KEYS = new Set([
   'pagination',
   'cursor',
 ]);
-const VOLATILE_TOP_LEVEL_KEYS = new Set([
+const VOLATILE_KEYS = new Set([
   'requestedby',
   'requestid',
+  'reqid',
+  'xrequestid',
   'traceid',
+  'spanid',
   'correlationid',
   'timestamp',
   'servertime',
+  'fetchedat',
+  'generatedat',
+  'servedat',
+  'now',
+  'date',
   'took',
   'durationms',
+  'elapsedms',
+  'latencyms',
+  'responsetime',
+  'nonce',
+  'csrf',
+  'csrftoken',
+  'etag',
   'viewer',
   'currentuser',
   'actor',
   'requester',
 ]);
-const SAFE_ID_CHARS_RE = /^[^/?#\s]{1,128}$/;
+
+// Disallow '/', '\', '?', '#', whitespace; control chars, '.' / '..' / encoded traversal rejected separately.
+const SAFE_ID_CHARS_RE = /^[^/\\?#\s]{1,128}$/;
+const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+const HTML_DOC_TAG_RE = /<(?:!doctype\s+html|html)\b/i;
+const HTML_AUTH_GATE_RE =
+  /<input[^>]+type=["']?password\b|\b(?:sign\s*in|log\s*in|unauthorized|forbidden|access\s+denied)\b/i;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isHtmlAuthGateDocument(trimmed: string): boolean {
+  return (
+    trimmed.startsWith('<') &&
+    HTML_DOC_TAG_RE.test(trimmed.slice(0, 512)) &&
+    HTML_AUTH_GATE_RE.test(trimmed)
+  );
+}
+
+export interface AutoDiscoveredItem {
+  readonly id: string;
+  readonly hasOwnershipHint: boolean;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function tryParseJson(text: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+function tryParseJson(
+  text: string,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
   try {
-    return { ok: true, value: JSON.parse(text) as unknown };
+    const parsed: unknown = JSON.parse(text);
+    return { ok: true, value: parsed };
   } catch (parseError: unknown) {
-    void parseError;
-    return { ok: false };
+    if (parseError instanceof SyntaxError) {
+      return { ok: false };
+    }
+    throw new Error('Unexpected failure while parsing HTTP response JSON.', { cause: parseError });
   }
+}
+
+function isSafeStringId(trimmed: string): boolean {
+  if (trimmed.length === 0 || trimmed === '.' || trimmed === '..' || hasControlChar(trimmed)) {
+    return false;
+  }
+  if (!SAFE_ID_CHARS_RE.test(trimmed)) {
+    return false;
+  }
+  return !ENCODED_TRAVERSAL_RE.test(trimmed);
 }
 
 function isScalarIdentifier(value: unknown): value is string | number {
   if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed.length > 0 && SAFE_ID_CHARS_RE.test(trimmed);
+    return isSafeStringId(value.trim());
   }
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -81,14 +193,18 @@ function findCollectionArray(parsed: unknown): readonly unknown[] | undefined {
   return undefined;
 }
 
+function objectHasOwnershipHint(record: Record<string, unknown>): boolean {
+  return Object.keys(record).some((key) => OWNERSHIP_HINT_KEYS.has(key.toLowerCase()));
+}
+
 /**
- * Extracts up to `maxIds` candidate item identifiers from a JSON list response for generic auto-ID probing.
+ * Extracts up to `maxIds` candidate item descriptors (ID + ownership hint) from a JSON list response.
  */
-export function extractAutoDiscoveredIds(
+export function extractAutoDiscoveredItems(
   jsonText: string,
   paramName: string,
   maxIds = 3,
-): readonly string[] {
+): readonly AutoDiscoveredItem[] {
   if (maxIds <= 0) {
     return [];
   }
@@ -104,7 +220,7 @@ export function extractAutoDiscoveredIds(
   }
 
   const candidateKeys = Array.from(new Set([paramName, ...IDENTIFIER_KEYS]));
-  const ids: string[] = [];
+  const discovered: AutoDiscoveredItem[] = [];
   const seen = new Set<string>();
 
   for (const item of items) {
@@ -119,16 +235,30 @@ export function extractAutoDiscoveredIds(
       const normalized = String(rawId).trim();
       if (!seen.has(normalized)) {
         seen.add(normalized);
-        ids.push(normalized);
+        discovered.push({
+          id: normalized,
+          hasOwnershipHint: objectHasOwnershipHint(item),
+        });
       }
       break;
     }
-    if (ids.length >= maxIds) {
+    if (discovered.length >= maxIds) {
       break;
     }
   }
 
-  return ids;
+  return discovered;
+}
+
+/**
+ * Extracts up to `maxIds` candidate item identifiers from a JSON list response for generic auto-ID probing.
+ */
+export function extractAutoDiscoveredIds(
+  jsonText: string,
+  paramName: string,
+  maxIds = 3,
+): readonly string[] {
+  return extractAutoDiscoveredItems(jsonText, paramName, maxIds).map((item) => item.id);
 }
 
 function isEmptyWrapperObject(record: Record<string, unknown>): boolean {
@@ -159,6 +289,7 @@ function isEmptyWrapperObject(record: Record<string, unknown>): boolean {
 
 /**
  * Returns true when an HTTP response is a 2xx response containing a non-empty private resource payload.
+ * Rejects empty JSON wrappers, error-only objects, and soft-200 HTML login/auth-gate pages.
  */
 export function isMeaningfulOwnedResource(status: number, bodyText: string): boolean {
   if (status < 200 || status >= 300) {
@@ -172,6 +303,9 @@ export function isMeaningfulOwnedResource(status: number, bodyText: string): boo
 
   const parsed = tryParseJson(trimmed);
   if (!parsed.ok) {
+    if (isHtmlAuthGateDocument(trimmed)) {
+      return false;
+    }
     return trimmed.length >= 16;
   }
 
@@ -192,34 +326,83 @@ function canonicalizeJson(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalizeJson(item)).join(',')}]`;
   }
+  if (!isPlainObject(value)) {
+    return JSON.stringify(value);
+  }
 
-  const record = value as Record<string, unknown>;
-  const sortedKeys = Object.keys(record).sort((a, b) => a.localeCompare(b));
+  const sortedKeys = Object.keys(value).sort(compareOrdinal);
   const serializedEntries = sortedKeys
-    .filter((key) => record[key] !== undefined)
-    .map((key) => `${JSON.stringify(key)}:${canonicalizeJson(record[key])}`);
+    .filter((key) => value[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${canonicalizeJson(value[key])}`);
   return `{${serializedEntries.join(',')}}`;
 }
 
-function stripVolatileTopLevelKeys(record: Record<string, unknown>): Record<string, unknown> {
+function stripVolatileKeysRecursive(value: unknown, depth = 0): unknown {
+  if (depth > 20 || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripVolatileKeysRecursive(item, depth + 1));
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+
   const retained: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(record)) {
-    if (!VOLATILE_TOP_LEVEL_KEYS.has(key.toLowerCase())) {
+  for (const [key, val] of Object.entries(value)) {
+    if (!VOLATILE_KEYS.has(key.toLowerCase())) {
       Object.defineProperty(retained, key, {
-        value: val,
+        value: stripVolatileKeysRecursive(val, depth + 1),
         enumerable: true,
         writable: true,
         configurable: true,
       });
     }
   }
-  return Object.keys(retained).length > 0 ? retained : record;
+  return depth > 0 || Object.keys(retained).length > 0 ? retained : value;
+}
+
+function stripVolatileObject(record: Record<string, unknown>): Record<string, unknown> {
+  const stripped = stripVolatileKeysRecursive(record);
+  return isPlainObject(stripped) ? stripped : record;
+}
+
+/**
+ * Returns true when two HTTP response bodies are structurally equivalent after ignoring
+ * volatile request metadata fields such as `timestamp`, `requestId`, and `serverTime`.
+ */
+export function areEquivalentResponses(bodyA: string, bodyB: string): boolean {
+  const trimmedA = bodyA.trim();
+  const trimmedB = bodyB.trim();
+  if (trimmedA === trimmedB) {
+    return true;
+  }
+
+  const parsedA = tryParseJson(trimmedA);
+  const parsedB = tryParseJson(trimmedB);
+  if (!parsedA.ok || !parsedB.ok) {
+    return false;
+  }
+
+  const normA = stripVolatileKeysRecursive(parsedA.value);
+  const normB = stripVolatileKeysRecursive(parsedB.value);
+  return canonicalizeJson(normA) === canonicalizeJson(normB);
 }
 
 function formatKeyList(keys: readonly string[], limit = 6): string {
   const safeKeys = keys.slice(0, limit).map((k) => sanitizeForTerminal(k));
   const suffix = keys.length > limit ? `, +${String(keys.length - limit)} more` : '';
   return `${safeKeys.join(', ')}${suffix}`;
+}
+
+function objectLooksLikeResource(record: Record<string, unknown>): boolean {
+  return Object.keys(record).some((key) => {
+    const lower = key.toLowerCase();
+    return (
+      IDENTIFIER_KEYS.some((idKey) => idKey === lower && isScalarIdentifier(record[key])) ||
+      OWNERSHIP_HINT_KEYS.has(lower)
+    );
+  });
 }
 
 function unwrapPrimaryResourceObject(record: Record<string, unknown>): Record<string, unknown> {
@@ -230,8 +413,12 @@ function unwrapPrimaryResourceObject(record: Record<string, unknown>): Record<st
     }
   }
 
-  for (const val of Object.values(record)) {
-    if (isPlainObject(val) && IDENTIFIER_KEYS.some((idKey) => isScalarIdentifier(val[idKey]))) {
+  for (const [key, val] of Object.entries(record)) {
+    if (
+      !NON_RESOURCE_NESTED_KEYS.has(key.toLowerCase()) &&
+      isPlainObject(val) &&
+      IDENTIFIER_KEYS.some((idKey) => isScalarIdentifier(val[idKey]))
+    ) {
       return val;
     }
   }
@@ -256,7 +443,11 @@ export function compareOwnedResourceLeak(
   if (!parsedA.ok && !parsedB.ok) {
     const trimmedA = userABody.trim();
     const trimmedB = challengerBody.trim();
-    if (trimmedA.length >= 16 && trimmedA === trimmedB) {
+    if (
+      trimmedA.length >= 16 &&
+      !isHtmlAuthGateDocument(trimmedA) &&
+      trimmedA === trimmedB
+    ) {
       return {
         leaked: true,
         structuralProof: `identical non-JSON payload (${String(trimmedA.length)} chars)`,
@@ -270,9 +461,11 @@ export function compareOwnedResourceLeak(
   }
 
   if (Array.isArray(parsedA.value) && Array.isArray(parsedB.value)) {
+    const normArrA = stripVolatileKeysRecursive(parsedA.value);
+    const normArrB = stripVolatileKeysRecursive(parsedB.value);
     if (
       parsedA.value.length > 0 &&
-      canonicalizeJson(parsedA.value) === canonicalizeJson(parsedB.value)
+      canonicalizeJson(normArrA) === canonicalizeJson(normArrB)
     ) {
       return {
         leaked: true,
@@ -286,8 +479,8 @@ export function compareOwnedResourceLeak(
     return { leaked: false };
   }
 
-  const normA = stripVolatileTopLevelKeys(parsedA.value);
-  const normB = stripVolatileTopLevelKeys(parsedB.value);
+  const normA = stripVolatileObject(parsedA.value);
+  const normB = stripVolatileObject(parsedB.value);
   const keysA = Object.keys(normA);
 
   if (keysA.length > 0 && canonicalizeJson(normA) === canonicalizeJson(normB)) {
@@ -297,13 +490,21 @@ export function compareOwnedResourceLeak(
     };
   }
 
+  // Only treat an identical nested object as an IDOR when it is NOT shared envelope metadata
+  // (e.g. pagination/meta/links/features) and looks like an actual resource object.
   for (const key of keysA) {
+    const lowerKey = key.toLowerCase();
+    if (NON_RESOURCE_NESTED_KEYS.has(lowerKey)) {
+      continue;
+    }
     const childA = normA[key];
     const childB = normB[key];
     if (
       isPlainObject(childA) &&
       isPlainObject(childB) &&
+      !isEmptyWrapperObject(childA) &&
       Object.keys(childA).length >= 2 &&
+      (WRAPPER_OBJECT_KEY_SET.has(lowerKey) || objectLooksLikeResource(childA)) &&
       canonicalizeJson(childA) === canonicalizeJson(childB)
     ) {
       const childKeys = Object.keys(childA);
@@ -328,7 +529,8 @@ export function compareOwnedResourceLeak(
     for (const [fieldKey, fieldValA] of Object.entries(objA)) {
       if (
         fieldKey === idKey ||
-        VOLATILE_TOP_LEVEL_KEYS.has(fieldKey.toLowerCase()) ||
+        VOLATILE_KEYS.has(fieldKey.toLowerCase()) ||
+        NON_RESOURCE_NESTED_KEYS.has(fieldKey.toLowerCase()) ||
         !Object.prototype.hasOwnProperty.call(objB, fieldKey)
       ) {
         continue;

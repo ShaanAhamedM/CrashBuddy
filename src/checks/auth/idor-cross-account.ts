@@ -1,12 +1,17 @@
-import { redactHeaderSummary, redactRouteForDisplay } from '../../core/auth-config.js';
-import { sanitizeForTerminal } from '../../core/terminal-text.js';
-import type { AuthIdentity } from '../../types/auth.js';
+import {
+  normalizeOwnedRoutePath,
+  redactAuthSecretsFromText,
+  redactHeaderSummary,
+  redactRouteForDisplay,
+} from '../../core/auth-config.js';
+import type { AuthConfig, AuthIdentity } from '../../types/auth.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, probeHttp, requireLocalUrl, type HttpProbeResponse } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 import {
   compareOwnedResourceLeak,
   extractAutoDiscoveredIds,
+  extractAutoDiscoveredItems,
   isMeaningfulOwnedResource,
 } from './resource-matcher.js';
 
@@ -30,6 +35,7 @@ interface SafeProbeOutcome {
 async function probeGetSafely(
   baseUrl: string,
   path: string,
+  auth: AuthConfig | undefined,
   headers?: Readonly<Record<string, string>>,
 ): Promise<SafeProbeOutcome> {
   try {
@@ -43,7 +49,7 @@ async function probeGetSafely(
   } catch (probeError: unknown) {
     const rawMsg = probeError instanceof Error ? probeError.message : String(probeError);
     return {
-      errorDetail: `${redactRouteForDisplay(path)}: ${sanitizeForTerminal(rawMsg)}`,
+      errorDetail: `${redactRouteForDisplay(path)}: ${redactAuthSecretsFromText(rawMsg, auth)}`,
     };
   }
 }
@@ -59,13 +65,25 @@ async function discoverCandidateOwnedRoutes(
   ctx: CheckContext,
   localUrl: string,
   userA: AuthIdentity,
+  userB: AuthIdentity,
+  discoveryErrors: string[],
 ): Promise<readonly string[]> {
   const candidates: string[] = [];
   const seen = new Set<string>();
 
-  for (const ownedRoute of userA.ownedRoutes ?? []) {
-    if (!isRouteIgnored(ownedRoute, ctx.ignoredRoutes)) {
-      appendUniqueRoute(candidates, seen, ownedRoute);
+  for (const rawOwnedRoute of userA.ownedRoutes ?? []) {
+    let normalizedOwned: string;
+    try {
+      normalizedOwned = normalizeOwnedRoutePath(rawOwnedRoute);
+    } catch (validationError: unknown) {
+      const detail =
+        validationError instanceof Error ? validationError.message : String(validationError);
+      discoveryErrors.push(redactAuthSecretsFromText(detail, ctx.auth));
+      continue;
+    }
+
+    if (!isRouteIgnored(normalizedOwned, ctx.ignoredRoutes)) {
+      appendUniqueRoute(candidates, seen, normalizedOwned);
     }
   }
 
@@ -102,14 +120,27 @@ async function discoverCandidateOwnedRoutes(
       continue;
     }
 
-    const [listOutcomeA, listOutcomeAnon] = await Promise.all([
-      probeGetSafely(localUrl, parentPath, userA.headers),
-      probeGetSafely(localUrl, parentPath),
+    const [listOutcomeA, listOutcomeB, listOutcomeAnon] = await Promise.all([
+      probeGetSafely(localUrl, parentPath, ctx.auth, userA.headers),
+      probeGetSafely(localUrl, parentPath, ctx.auth, userB.headers),
+      probeGetSafely(localUrl, parentPath, ctx.auth),
     ]);
+
+    if (listOutcomeA.errorDetail !== undefined) {
+      discoveryErrors.push(`userA list discovery ${listOutcomeA.errorDetail}`);
+      continue;
+    }
 
     const listResp = listOutcomeA.response;
     if (listResp === undefined || listResp.status < 200 || listResp.status >= 300) {
       continue;
+    }
+
+    if (listOutcomeB.errorDetail !== undefined) {
+      discoveryErrors.push(`userB list discovery ${listOutcomeB.errorDetail}`);
+    }
+    if (listOutcomeAnon.errorDetail !== undefined) {
+      discoveryErrors.push(`unauthenticated list discovery ${listOutcomeAnon.errorDetail}`);
     }
 
     const anonResp = listOutcomeAnon.response;
@@ -120,18 +151,31 @@ async function discoverCandidateOwnedRoutes(
           )
         : new Set<string>();
 
-    const discoveredIds = extractAutoDiscoveredIds(
+    const userBResp = listOutcomeB.response;
+    const userBIds =
+      userBResp !== undefined && userBResp.status >= 200 && userBResp.status < 300
+        ? new Set(
+            extractAutoDiscoveredIds(userBResp.bodyText, paramName, PUBLIC_ID_EXCLUSION_SCAN_LIMIT),
+          )
+        : new Set<string>();
+
+    const discoveredItems = extractAutoDiscoveredItems(
       listResp.bodyText,
       paramName,
       PUBLIC_ID_EXCLUSION_SCAN_LIMIT,
     );
 
     let addedForCollection = 0;
-    for (const id of discoveredIds) {
-      if (publicIds.has(id)) {
+    for (const item of discoveredItems) {
+      // Skip IDs exposed to unauthenticated callers (public catalogs) and ownerless IDs
+      // identically listed for both userA and userB (shared authenticated catalogs like /api/plans).
+      if (publicIds.has(item.id)) {
         continue;
       }
-      const materialized = `${parentPath}/${encodeURIComponent(id)}`;
+      if (!item.hasOwnershipHint && userBIds.has(item.id)) {
+        continue;
+      }
+      const materialized = `${parentPath}/${encodeURIComponent(item.id)}`;
       if (!isRouteIgnored(materialized, ctx.ignoredRoutes)) {
         appendUniqueRoute(candidates, seen, materialized);
         addedForCollection += 1;
@@ -177,8 +221,28 @@ export const idorCrossAccountCheck: CheckPlugin = {
       };
     }
 
-    const candidateRoutes = await discoverCandidateOwnedRoutes(ctx, requirement.localUrl, userA);
+    const discoveryErrors: string[] = [];
+    const candidateRoutes = await discoverCandidateOwnedRoutes(
+      ctx,
+      requirement.localUrl,
+      userA,
+      userB,
+      discoveryErrors,
+    );
+
     if (candidateRoutes.length === 0) {
+      if (discoveryErrors.length > 0) {
+        return {
+          id: 'auth/idor-cross-account',
+          passed: false,
+          severity: 'high',
+          summary: `Cross-account IDOR route discovery encountered ${String(discoveryErrors.length)} error(s).`,
+          evidence: discoveryErrors.slice(0, 10).join('; '),
+          fixHint:
+            'Provide valid same-origin relative GET route paths without traversal or wildcards and verify the target server is reachable.',
+          durationMs: elapsedMs(startedAt),
+        };
+      }
       return {
         id: 'auth/idor-cross-account',
         passed: true,
@@ -195,10 +259,10 @@ export const idorCrossAccountCheck: CheckPlugin = {
     const headerSummaryB = redactHeaderSummary(userB.headers);
     const findings: IdorFinding[] = [];
     const verifiedRoutes: string[] = [];
-    const probeFailures: string[] = [];
+    const probeFailures: string[] = [...discoveryErrors];
 
     for (const route of candidateRoutes) {
-      const outcomeA = await probeGetSafely(requirement.localUrl, route, userA.headers);
+      const outcomeA = await probeGetSafely(requirement.localUrl, route, ctx.auth, userA.headers);
       if (outcomeA.errorDetail !== undefined) {
         probeFailures.push(`userA ${outcomeA.errorDetail}`);
         continue;
@@ -210,8 +274,8 @@ export const idorCrossAccountCheck: CheckPlugin = {
       verifiedRoutes.push(route);
 
       const [outcomeB, outcomeAnon] = await Promise.all([
-        probeGetSafely(requirement.localUrl, route, userB.headers),
-        probeGetSafely(requirement.localUrl, route),
+        probeGetSafely(requirement.localUrl, route, ctx.auth, userB.headers),
+        probeGetSafely(requirement.localUrl, route, ctx.auth),
       ]);
 
       if (outcomeB.errorDetail !== undefined) {
@@ -260,8 +324,12 @@ export const idorCrossAccountCheck: CheckPlugin = {
           item.vector === 'userB'
             ? `userB [${headerSummaryB}]`
             : 'unauthenticated [no auth headers]';
-        return `${redactRouteForDisplay(item.route)}: userA [${headerSummaryA}] HTTP ${String(item.userAStatus)} vs ${actor} HTTP ${String(item.challengerStatus)} -> ${item.structuralProof}`;
+        const safeProof = redactAuthSecretsFromText(item.structuralProof, ctx.auth);
+        return `${redactRouteForDisplay(item.route)}: userA [${headerSummaryA}] HTTP ${String(item.userAStatus)} vs ${actor} HTTP ${String(item.challengerStatus)} -> ${safeProof}`;
       });
+      if (probeFailures.length > 0) {
+        proofLines.push(`Probe errors: ${probeFailures.slice(0, 5).join('; ')}`);
+      }
 
       return {
         id: 'auth/idor-cross-account',
@@ -276,16 +344,26 @@ export const idorCrossAccountCheck: CheckPlugin = {
       };
     }
 
+    if (probeFailures.length > 0) {
+      return {
+        id: 'auth/idor-cross-account',
+        passed: false,
+        severity: 'high',
+        summary: `Cross-account IDOR verification encountered ${String(probeFailures.length)} probe error(s).`,
+        evidence: probeFailures.slice(0, 10).join('; '),
+        fixHint: 'Verify the target server remained reachable and all owned route paths are valid.',
+        durationMs: elapsedMs(startedAt),
+      };
+    }
+
     if (verifiedRoutes.length === 0) {
-      const failureSuffix =
-        probeFailures.length > 0 ? ` Probe errors: ${probeFailures.slice(0, 3).join('; ')}.` : '';
       return {
         id: 'auth/idor-cross-account',
         passed: true,
         skipped: true,
         severity: 'info',
         summary: `Skipped cross-account IDOR check (0 of ${String(candidateRoutes.length)} candidate route(s) returned 2xx resource data for userA).`,
-        evidence: `Probed candidate routes with userA headers [${headerSummaryA}]: ${candidateRoutes.map((r) => redactRouteForDisplay(r)).join(', ')}.${failureSuffix}`,
+        evidence: `Probed candidate routes with userA headers [${headerSummaryA}]: ${candidateRoutes.map((r) => redactRouteForDisplay(r)).join(', ')}.`,
         durationMs: elapsedMs(startedAt),
       };
     }

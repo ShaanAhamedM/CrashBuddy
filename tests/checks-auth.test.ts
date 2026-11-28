@@ -1,9 +1,14 @@
 import { createServer, type RequestListener, type Server } from 'node:http';
 import { join, resolve } from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { idorCrossAccountCheck } from '../src/checks/auth/idor-cross-account.js';
-import { privateCacheHeadersCheck } from '../src/checks/auth/private-cache-headers.js';
 import {
+  parseCacheControl,
+  privateCacheHeadersCheck,
+} from '../src/checks/auth/private-cache-headers.js';
+import {
+  areEquivalentResponses,
   compareOwnedResourceLeak,
   extractAutoDiscoveredIds,
   isMeaningfulOwnedResource,
@@ -14,6 +19,7 @@ import {
   loadAuthConfigFile,
   normalizeOwnedRoutePath,
   parseHeaderFlagValue,
+  redactAuthSecretsFromText,
   redactHeaderSummary,
   redactRouteForDisplay,
 } from '../src/core/auth-config.js';
@@ -74,6 +80,7 @@ afterEach(async () => {
   while (activeMockServers.length > 0) {
     const server = activeMockServers.pop();
     if (server !== undefined) {
+      server.closeAllConnections();
       await new Promise<void>((resolveClose) => {
         server.close(() => {
           resolveClose();
@@ -152,8 +159,12 @@ describe('Step 5 auth config loading, validation, and redaction', () => {
       parseErr = err;
     }
     expect(parseErr).toBeInstanceOf(Error);
-    expect((parseErr as Error).message).toContain('invalid JSON syntax');
-    expect((parseErr as Error).message).not.toContain('super_secret_parse_leak_999');
+    if (parseErr instanceof Error) {
+      expect(parseErr.message).toContain('invalid JSON syntax');
+      expect(parseErr.message).not.toContain('super_secret_parse_leak_999');
+      expect(parseErr.cause).toBeUndefined();
+    }
+    expect(inspect(parseErr, { depth: 5 })).not.toContain('super_secret_parse_leak_999');
 
     await expect(loadAuthConfigFile(join(dir, 'unknown-key.json'))).rejects.toThrow(
       /Unknown top-level key/,
@@ -166,9 +177,13 @@ describe('Step 5 auth config loading, validation, and redaction', () => {
       badFlagErr = err;
     }
     expect(badFlagErr).toBeInstanceOf(Error);
-    expect((badFlagErr as Error).message).not.toContain('MissingColonSecret999');
+    if (badFlagErr instanceof Error) {
+      expect(badFlagErr.message).not.toContain('MissingColonSecret999');
+    }
 
-    expect(() => parseHeaderFlagValue('Authorization: bad\r\ninjection')).toThrow(/CR, LF, and NUL/);
+    expect(() => parseHeaderFlagValue('Authorization: bad\r\ninjection')).toThrow(
+      /control characters \(CR, LF, NUL, ESC, DEL\)/,
+    );
     expect(() => normalizeOwnedRoutePath('/api/orders/*')).toThrow(/wildcards/);
 
     await expect(
@@ -461,7 +476,8 @@ describe('Step 5 mock HTTP server IDOR and Cache-Control checks', () => {
     const protoPayload = '{"__proto__":{"polluted":true},"id":"inv-1","total":50}';
     const protoLeak = compareOwnedResourceLeak(protoPayload, protoPayload);
     expect(protoLeak.leaked).toBe(true);
-    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call({}, 'polluted')).toBe(false);
+    expect('polluted' in {}).toBe(false);
 
     const { url } = await startMockServer((req, res) => {
       const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -558,6 +574,575 @@ describe('Step 5 mock HTTP server IDOR and Cache-Control checks', () => {
     expect(publicCacheRes.skipped).not.toBe(true);
     expect(publicCacheRes.evidence).toContain('/api/private-ok');
     expect(publicCacheRes.evidence).not.toContain('/api/products');
+  });
+});
+
+describe('Step 5 hostile-review regression tests', () => {
+  it('prevents credential leaks in JSON SyntaxError cause, fragments, error text, response headers, and crashed checks', async () => {
+    const dir = await createTempDir();
+    await writeFixtureFiles(dir, {
+      'syntax-near-token.json':
+        '{"userA":{"headers":{"Authorization": Bearer_raw_syntax_secret_4242}}}',
+    });
+
+    let errObj: unknown;
+    try {
+      await loadAuthConfigFile(join(dir, 'syntax-near-token.json'));
+    } catch (caught: unknown) {
+      errObj = caught;
+    }
+    expect(errObj).toBeInstanceOf(Error);
+    if (errObj instanceof Error) {
+      expect(errObj.message).toContain('invalid JSON syntax');
+      expect(errObj.message).not.toContain('Bearer_raw_syntax_secret_4242');
+      expect(errObj.cause).toBeUndefined();
+    }
+    expect(inspect(errObj, { depth: 5 })).not.toContain('Bearer_raw_syntax_secret_4242');
+
+    expect(redactRouteForDisplay('/api/orders/1#access_token=frag_secret_123')).toBe(
+      '/api/orders/1#[REDACTED]',
+    );
+    expect(redactRouteForDisplay('/api/orders/1?api_key=qp_secret_1#token=frag_secret_2')).toBe(
+      '/api/orders/1?api_key=[REDACTED]#[REDACTED]',
+    );
+
+    const authForScrub = {
+      userA: {
+        headers: {
+          Authorization: 'Bearer jwt_secret_token_alpha_999',
+          Cookie: 'sid=cookie_secret_val_777; prefs=dark',
+        },
+      },
+      userB: {
+        headers: {
+          'x-api-key': 'raw_key_beta+888',
+        },
+      },
+    };
+    const dirtyMessage =
+      'Failed GET http://127.0.0.1/api/orders/1?api_key=qp_secret_555#access_token=frag_secret_666 ' +
+      'with token jwt_secret_token_alpha_999 cookie cookie_secret_val_777 encoded raw_key_beta%2B888 \u001b[31mred';
+    const scrubbed = redactAuthSecretsFromText(dirtyMessage, authForScrub);
+    expect(scrubbed).not.toContain('qp_secret_555');
+    expect(scrubbed).not.toContain('frag_secret_666');
+    expect(scrubbed).not.toContain('jwt_secret_token_alpha_999');
+    expect(scrubbed).not.toContain('cookie_secret_val_777');
+    expect(scrubbed).not.toContain('raw_key_beta');
+    expect(scrubbed).not.toContain('\u001b');
+
+    // CheckRegistry must scrub ctx.auth secrets if a check throws an uncaught error.
+    const crashingRegistry = new CheckRegistry();
+    crashingRegistry.register({
+      id: 'auth/crash-test',
+      name: 'Crashing Auth Test Plugin',
+      category: 'auth',
+      run(): Promise<CheckResult> {
+        return Promise.reject(
+          new Error(
+            'Boom on /api/x?token=crash_qp_secret using Bearer jwt_secret_token_alpha_999',
+          ),
+        );
+      },
+    });
+    const crashResults = await crashingRegistry.runAll({
+      targetPath: '/tmp/crash-auth',
+      auth: authForScrub,
+      discoveredRoutes: [],
+      discovery: makeApiDiscovery([]),
+    });
+    const crashEvidence = crashResults[0]?.evidence ?? '';
+    expect(crashEvidence).not.toContain('crash_qp_secret');
+    expect(crashEvidence).not.toContain('jwt_secret_token_alpha_999');
+  });
+
+  it('enforces strict CLI header, duplicate header, non-object JSON, and owned-route traversal validation', async () => {
+    const dir = await createTempDir();
+    await writeFixtureFiles(dir, {
+      'array-root.json': '[]',
+      'null-root.json': 'null',
+      'primitive-root.json': '"hello"',
+      'empty-root.json': '{}',
+      'dup-headers.json': JSON.stringify({
+        userA: {
+          headers: {
+            Authorization: 'Bearer first-token',
+            authorization: 'Bearer second-token',
+          },
+        },
+      }),
+      'ansi-label.json': JSON.stringify({
+        userA: {
+          label: 'Primary\u001b[31mAdmin',
+          headers: { Authorization: 'Bearer ok-token' },
+        },
+      }),
+    });
+
+    await expect(loadAuthConfigFile(join(dir, 'array-root.json'))).rejects.toThrow(/JSON object/);
+    await expect(loadAuthConfigFile(join(dir, 'null-root.json'))).rejects.toThrow(/JSON object/);
+    await expect(loadAuthConfigFile(join(dir, 'primitive-root.json'))).rejects.toThrow(
+      /JSON object/,
+    );
+    await expect(loadAuthConfigFile(join(dir, 'empty-root.json'))).rejects.toThrow(
+      /at least "userA" or "userB"/,
+    );
+    await expect(loadAuthConfigFile(join(dir, 'dup-headers.json'))).rejects.toThrow(
+      /Duplicate header/,
+    );
+
+    const sanitizedLabelCfg = await loadAuthConfigFile(join(dir, 'ansi-label.json'));
+    expect(sanitizedLabelCfg.userA?.label).not.toContain('\u001b');
+
+    // Forbidden transport headers and control characters.
+    expect(() => parseHeaderFlagValue('Host: evil.example')).toThrow(/Disallowed transport header/);
+    expect(() => parseHeaderFlagValue('Content-Length: 42')).toThrow(/Disallowed transport header/);
+    expect(() => parseHeaderFlagValue('Transfer-Encoding: chunked')).toThrow(
+      /Disallowed transport header/,
+    );
+    expect(() => parseHeaderFlagValue('Authorization: Bearer tok\u001b[31m')).toThrow(
+      /control characters/,
+    );
+    expect(() => parseHeaderFlagValue('Authorization: Bearer tok\u007f')).toThrow(
+      /control characters/,
+    );
+
+    // Repeated Cookie flags concatenate with '; ', whereas duplicate non-Cookie CLI flags fail.
+    const combinedCookies = await loadAndMergeAuthConfig({
+      userAHeaders: ['Cookie: sid=abc123', 'cookie: csrf=xyz789'],
+    });
+    expect(combinedCookies?.userA?.headers).toEqual({
+      Cookie: 'sid=abc123; csrf=xyz789',
+    });
+
+    await expect(
+      loadAndMergeAuthConfig({
+        userAHeaders: ['Authorization: Bearer first', 'authorization: Bearer second'],
+      }),
+    ).rejects.toThrow(/Duplicate header/);
+
+    // Path traversal, encoded traversal, cross-origin URLs rejected without leaking query secrets; fragments stripped.
+    expect(normalizeOwnedRoutePath('/api/orders/1?view=full#access_token=frag_999')).toBe(
+      '/api/orders/1?view=full',
+    );
+    expect(() => normalizeOwnedRoutePath('/api/orders/../admin')).toThrow(/path-traversal/);
+    expect(() => normalizeOwnedRoutePath('/api/orders/./1')).toThrow(/path-traversal/);
+    expect(() => normalizeOwnedRoutePath('/api/orders/%2e%2e/admin')).toThrow(/path-traversal/);
+    expect(() => normalizeOwnedRoutePath('/api/orders/%2fadmin')).toThrow(/path-traversal/);
+    expect(() => normalizeOwnedRoutePath('/api/orders\\admin')).toThrow(/unsafe characters/);
+    expect(() => normalizeOwnedRoutePath('//evil.com/api/orders/1')).toThrow(/relative path/);
+
+    let traversalErr: unknown;
+    try {
+      normalizeOwnedRoutePath('/api/orders/../admin?api_key=traversal_secret_777');
+    } catch (caught: unknown) {
+      traversalErr = caught;
+    }
+    expect(traversalErr).toBeInstanceOf(Error);
+    if (traversalErr instanceof Error) {
+      expect(traversalErr.message).not.toContain('traversal_secret_777');
+      expect(traversalErr.message).toContain('api_key=[REDACTED]');
+    }
+  });
+
+  it('blocks traversal IDs, handles nested volatile fields, ignores shared sibling metadata & HTML login gates, and catches private non-JSON leaks', () => {
+    const maliciousIdsJson = JSON.stringify({
+      data: [
+        { id: '.' },
+        { id: '..' },
+        { id: '..\\admin' },
+        { id: '%2e%2e' },
+        { id: '%2fsecret' },
+        { id: 'bad\u0000id' },
+        { id: 'safe-order-42' },
+      ],
+    });
+    expect(extractAutoDiscoveredIds(maliciousIdsJson, 'id', 10)).toEqual(['safe-order-42']);
+
+    // Nested volatile fields (meta.requestId, fetchedAt, nonce, array item timestamp) must not break IDOR detection.
+    const nestedVolatileA = JSON.stringify({
+      meta: { requestId: 'req-aaa-111', serverTime: '2026-01-01T00:00:00Z' },
+      order: { id: 'ord-1', total: 500, fetchedAt: 1001, nonce: 'n1' },
+    });
+    const nestedVolatileB = JSON.stringify({
+      meta: { requestId: 'req-bbb-222', serverTime: '2026-01-01T00:00:01Z' },
+      order: { id: 'ord-1', total: 500, fetchedAt: 1002, nonce: 'n2' },
+    });
+    expect(compareOwnedResourceLeak(nestedVolatileA, nestedVolatileB).leaked).toBe(true);
+
+    // Top-level object with an all-volatile nested `meta` object must still match as identical.
+    const flatWithVolatileMetaA = JSON.stringify({
+      meta: { requestId: 'req-1', timestamp: 100 },
+      plan: 'enterprise',
+      seats: 25,
+    });
+    const flatWithVolatileMetaB = JSON.stringify({
+      meta: { requestId: 'req-2', timestamp: 200 },
+      plan: 'enterprise',
+      seats: 25,
+    });
+    expect(compareOwnedResourceLeak(flatWithVolatileMetaA, flatWithVolatileMetaB).leaked).toBe(true);
+
+    const arrayVolatileA = JSON.stringify([
+      { id: 'ord-1', total: 500, timestamp: 1001 },
+    ]);
+    const arrayVolatileB = JSON.stringify([
+      { id: 'ord-1', total: 500, timestamp: 2002 },
+    ]);
+    expect(compareOwnedResourceLeak(arrayVolatileA, arrayVolatileB).leaked).toBe(true);
+
+    // Shared sibling metadata (pagination, meta, features) must NOT false-positive when user records differ.
+    const isolatedA = JSON.stringify({
+      items: [{ id: 'ord-a-1', total: 100 }],
+      pagination: { page: 1, limit: 20, hasMore: false },
+      meta: { version: '2.0', region: 'us-east' },
+      features: { darkMode: true, beta: false },
+    });
+    const isolatedB = JSON.stringify({
+      items: [{ id: 'ord-b-9', total: 250 }],
+      pagination: { page: 1, limit: 20, hasMore: false },
+      meta: { version: '2.0', region: 'us-east' },
+      features: { darkMode: true, beta: false },
+    });
+    expect(compareOwnedResourceLeak(isolatedA, isolatedB).leaked).toBe(false);
+
+    // Soft-200 HTML login/auth-gate pages must not be treated as owned resources or IDOR leaks.
+    const htmlLogin =
+      '<!-- app -->\n<!DOCTYPE html><html><body><h1>Sign In</h1><form><input type="password" /></form></body></html>';
+    expect(isMeaningfulOwnedResource(200, htmlLogin)).toBe(false);
+    expect(compareOwnedResourceLeak(htmlLogin, htmlLogin).leaked).toBe(false);
+
+    // Identical private non-JSON exports (CSV/text) MUST still be caught.
+    const csvExport = 'order_id,customer_email,total\nord-1,alice@example.com,999.00\n';
+    expect(isMeaningfulOwnedResource(200, csvExport)).toBe(true);
+    expect(compareOwnedResourceLeak(csvExport, csvExport).leaked).toBe(true);
+
+    // Public response equivalence ignores volatile fields recursively.
+    expect(
+      areEquivalentResponses(
+        JSON.stringify({ status: 'ok', version: '1.0', meta: { requestId: 'r1', timestamp: 1 } }),
+        JSON.stringify({ status: 'ok', version: '1.0', meta: { requestId: 'r2', timestamp: 2 } }),
+      ),
+    ).toBe(true);
+  });
+
+  it('avoids false positives on authenticated shared catalogs, validates direct ownedRoutes, and reports partial probe failures', async () => {
+    const { url } = await startMockServer((req, res) => {
+      const authHeader = req.headers.authorization;
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+      if (authHeader === undefined) {
+        res.writeHead(401);
+        res.end('{"error":"unauthorized"}');
+        return;
+      }
+
+      // Authenticated shared catalog (401 unauthenticated, identical ownerless plans for both users).
+      if (reqUrl.pathname === '/api/plans') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"data":[{"id":"pro","name":"Pro Plan","price":29}]}');
+        return;
+      }
+      if (reqUrl.pathname === '/api/plans/pro') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"id":"pro","name":"Pro Plan","price":29}');
+        return;
+      }
+
+      // Leaky list with ownership fields exposed to both users MUST still be probed & caught.
+      if (reqUrl.pathname === '/api/tickets') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"data":[{"id":"tkt-1","userId":"acct-a","subject":"Billing"}]}');
+        return;
+      }
+      if (reqUrl.pathname === '/api/tickets/tkt-1') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"id":"tkt-1","userId":"acct-a","subject":"Billing","notes":"Private"}');
+        return;
+      }
+
+      // Route where userA succeeds (isolated) and a second route where userB socket is reset.
+      if (reqUrl.pathname === '/api/safe-item') {
+        if (authHeader === 'Bearer tok-A-999') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"id":"safe-1","owner":"A"}');
+          return;
+        }
+        res.writeHead(403);
+        res.end('{"error":"forbidden"}');
+        return;
+      }
+      if (reqUrl.pathname === '/api/flaky-item') {
+        if (authHeader === 'Bearer tok-A-999') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"id":"flaky-1","owner":"A"}');
+          return;
+        }
+        if (authHeader === 'Bearer tok-B-888') {
+          req.socket.destroy();
+          return;
+        }
+        res.writeHead(401);
+        res.end('{"error":"unauthorized"}');
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('{"error":"not found"}');
+    });
+
+    // 1. Authenticated shared catalog should NOT false-positive.
+    const sharedPlansRes = await idorCrossAccountCheck.run({
+      targetPath: '/tmp/shared-plans',
+      localUrl: url,
+      auth: {
+        userA: { headers: { Authorization: 'Bearer tok-A-999' } },
+        userB: { headers: { Authorization: 'Bearer tok-B-888' } },
+      },
+      discoveredRoutes: ['/api/plans', '/api/plans/[id]'],
+      discovery: makeApiDiscovery([
+        { path: '/api/plans', methods: ['GET'] },
+        { path: '/api/plans/[id]', methods: ['GET'] },
+      ]),
+    });
+    expect(sharedPlansRes.passed).toBe(true);
+    expect(sharedPlansRes.skipped).toBe(true);
+
+    // 2. Leaky list with ownership hint (userId) MUST still be caught.
+    const leakyTicketsRes = await idorCrossAccountCheck.run({
+      targetPath: '/tmp/leaky-tickets',
+      localUrl: url,
+      auth: {
+        userA: { headers: { Authorization: 'Bearer tok-A-999' } },
+        userB: { headers: { Authorization: 'Bearer tok-B-888' } },
+      },
+      discoveredRoutes: ['/api/tickets', '/api/tickets/[id]'],
+      discovery: makeApiDiscovery([
+        { path: '/api/tickets', methods: ['GET'] },
+        { path: '/api/tickets/[id]', methods: ['GET'] },
+      ]),
+    });
+    expect(leakyTicketsRes.passed).toBe(false);
+    expect(leakyTicketsRes.severity).toBe('critical');
+    expect(leakyTicketsRes.evidence).toContain('/api/tickets/tkt-1');
+
+    // 3. Direct library caller passing traversal ownedRoutes must fail validation cleanly.
+    const traversalCtx: CheckContext = {
+      targetPath: '/tmp/traversal-direct',
+      localUrl: url,
+      auth: {
+        userA: {
+          headers: { Authorization: 'Bearer tok-A-999' },
+          ownedRoutes: ['/api/orders/../admin?api_key=direct_secret_444'],
+        },
+        userB: { headers: { Authorization: 'Bearer tok-B-888' } },
+      },
+      discoveredRoutes: [],
+      discovery: makeApiDiscovery([]),
+    };
+    const traversalIdorRes = await idorCrossAccountCheck.run(traversalCtx);
+    expect(traversalIdorRes.passed).toBe(false);
+    expect(traversalIdorRes.severity).toBe('high');
+    expect(JSON.stringify(traversalIdorRes)).not.toContain('direct_secret_444');
+
+    const traversalCacheRes = await privateCacheHeadersCheck.run(traversalCtx);
+    expect(traversalCacheRes.passed).toBe(false);
+    expect(traversalCacheRes.severity).toBe('high');
+    expect(JSON.stringify(traversalCacheRes)).not.toContain('direct_secret_444');
+
+    // 4. Partial probe failure (socket reset on userB) must NOT silently return passed: true,
+    // and must redact query secrets & auth tokens from error evidence.
+    const partialFailRes = await idorCrossAccountCheck.run({
+      targetPath: '/tmp/partial-fail',
+      localUrl: url,
+      auth: {
+        userA: {
+          headers: { Authorization: 'Bearer tok-A-999' },
+          ownedRoutes: ['/api/safe-item', '/api/flaky-item?api_key=flaky_secret_111'],
+        },
+        userB: { headers: { Authorization: 'Bearer tok-B-888' } },
+      },
+      discoveredRoutes: [],
+      discovery: makeApiDiscovery([]),
+    });
+    expect(partialFailRes.passed).toBe(false);
+    expect(partialFailRes.severity).toBe('high');
+    expect(partialFailRes.evidence).toContain('/api/flaky-item?api_key=[REDACTED]');
+    expect(JSON.stringify(partialFailRes)).not.toContain('flaky_secret_111');
+    expect(JSON.stringify(partialFailRes)).not.toContain('tok-A-999');
+    expect(JSON.stringify(partialFailRes)).not.toContain('tok-B-888');
+  });
+
+  it('parses RFC 9111 Cache-Control accurately, catches CDN override headers, respects dynamic public routes, and fails on probe errors', async () => {
+    // Unit tests for parseCacheControl edge cases.
+    const quotedComma = parseCacheControl('private="Set-Cookie, Authorization", max-age="60"');
+    expect(quotedComma.directives).toEqual([
+      { name: 'private', value: 'Set-Cookie, Authorization' },
+      { name: 'max-age', value: '60' },
+    ]);
+    expect(quotedComma.hasUnqualifiedPrivate).toBe(false);
+    expect(quotedComma.hasPositiveCaching).toBe(true);
+
+    const emptyPrivate = parseCacheControl('private=""');
+    expect(emptyPrivate.hasUnqualifiedPrivate).toBe(false);
+
+    const upperCasePublic = parseCacheControl('PUBLIC, S-MAXAGE="120"');
+    expect(upperCasePublic.hasPublic).toBe(true);
+    expect(upperCasePublic.hasPositiveSMaxAge).toBe(true);
+
+    const dupSMaxAge = parseCacheControl('s-maxage=60, s-maxage=0');
+    expect(dupSMaxAge.hasPositiveSMaxAge).toBe(true);
+
+    const zeroSMaxAgeAndSwr = parseCacheControl('private, s-maxage=0, stale-while-revalidate=0');
+    expect(zeroSMaxAgeAndSwr.hasUnqualifiedPrivate).toBe(true);
+    expect(zeroSMaxAgeAndSwr.hasPositiveSMaxAge).toBe(false);
+    expect(zeroSMaxAgeAndSwr.hasPositiveCaching).toBe(false);
+
+    const noCacheOnly = parseCacheControl('no-cache');
+    expect(noCacheOnly.hasUnqualifiedPrivate).toBe(false);
+    expect(noCacheOnly.hasNoStore).toBe(false);
+    expect(noCacheOnly.hasPositiveCaching).toBe(false);
+
+    let healthCounter = 0;
+    const { url } = await startMockServer((req, res) => {
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const authHeader = req.headers.authorization;
+
+      // Public route with volatile timestamp/requestId (returns 200 to everyone).
+      if (reqUrl.pathname === '/api/health') {
+        healthCounter += 1;
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'public, max-age=30',
+        });
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            timestamp: Date.now() + healthCounter,
+            requestId: `req-${String(healthCounter)}`,
+          }),
+        );
+        return;
+      }
+
+      if (authHeader !== 'Bearer secret-cache-token-A') {
+        res.writeHead(401);
+        res.end('Unauthorized');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/field-private') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'private="Set-Cookie, Authorization", max-age=60',
+        });
+        res.end('{"account":"A"}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/vercel-cdn-override') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'private, no-store',
+          'vercel-cdn-cache-control': 'public, s-maxage=60',
+        });
+        res.end('{"account":"A"}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/cdn-override-echo') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'private, no-store',
+          'cdn-cache-control': 'max-age=300, token=secret-cache-token-A',
+        });
+        res.end('{"account":"A"}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/no-cache-only') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'no-cache',
+        });
+        res.end('{"account":"A"}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/private-no-cache') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'private, no-cache',
+        });
+        res.end('{"account":"A"}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/private-smaxage-zero') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'private, s-maxage=0, stale-while-revalidate=0',
+        });
+        res.end('{"account":"A"}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/cache-flaky') {
+        req.socket.destroy();
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+
+    const makeCtx = (paths: readonly string[]): CheckContext => ({
+      targetPath: '/tmp/cache-regressions',
+      localUrl: url,
+      auth: {
+        userA: { headers: { Authorization: 'Bearer secret-cache-token-A' } },
+      },
+      discoveredRoutes: paths,
+      discovery: makeApiDiscovery(paths.map((path) => ({ path, methods: ['GET'] }))),
+    });
+
+    // Field-qualified private="Set-Cookie, Authorization", max-age=60 -> high.
+    const fieldPrivRes = await privateCacheHeadersCheck.run(makeCtx(['/api/field-private']));
+    expect(fieldPrivRes.passed).toBe(false);
+    expect(fieldPrivRes.severity).toBe('high');
+
+    // Vercel-CDN-Cache-Control and CDN-Cache-Control overrides -> high, with token scrubbed if echoed.
+    const cdnRes = await privateCacheHeadersCheck.run(
+      makeCtx(['/api/vercel-cdn-override', '/api/cdn-override-echo']),
+    );
+    expect(cdnRes.passed).toBe(false);
+    expect(cdnRes.severity).toBe('high');
+    expect(cdnRes.evidence).toContain('vercel-cdn-cache-control');
+    expect(cdnRes.evidence).toContain('cdn-cache-control');
+    expect(JSON.stringify(cdnRes)).not.toContain('secret-cache-token-A');
+
+    // `no-cache` alone without `private` or `no-store` -> medium.
+    const noCacheOnlyRes = await privateCacheHeadersCheck.run(makeCtx(['/api/no-cache-only']));
+    expect(noCacheOnlyRes.passed).toBe(false);
+    expect(noCacheOnlyRes.severity).toBe('medium');
+
+    // `private, no-cache`, `private, s-maxage=0, stale-while-revalidate=0`, and dynamic public `/api/health` -> pass!
+    const safeAndPublicRes = await privateCacheHeadersCheck.run(
+      makeCtx(['/api/health', '/api/private-no-cache', '/api/private-smaxage-zero']),
+    );
+    expect(safeAndPublicRes.passed).toBe(true);
+    expect(safeAndPublicRes.skipped).not.toBe(true);
+    expect(safeAndPublicRes.evidence).toContain('/api/private-no-cache');
+    expect(safeAndPublicRes.evidence).toContain('/api/private-smaxage-zero');
+    expect(safeAndPublicRes.evidence).not.toContain('/api/health');
+
+    // Partial probe failure must fail with high severity instead of silently passing.
+    const flakyCacheRes = await privateCacheHeadersCheck.run(
+      makeCtx(['/api/private-no-cache', '/api/cache-flaky']),
+    );
+    expect(flakyCacheRes.passed).toBe(false);
+    expect(flakyCacheRes.severity).toBe('high');
+    expect(flakyCacheRes.evidence).toContain('/api/cache-flaky');
+    expect(JSON.stringify(flakyCacheRes)).not.toContain('secret-cache-token-A');
   });
 });
 
