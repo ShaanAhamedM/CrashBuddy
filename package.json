@@ -20,6 +20,7 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "autocannon": "^9.0.0",
     "commander": "^15.1.0",
     "playwright": "^1.65.1"

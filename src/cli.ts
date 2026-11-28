@@ -11,6 +11,7 @@ import {
 } from './core/format-dossier.js';
 import { formatAuditReport } from './core/format-report.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
+import { runStdioMcpServer } from './mcp/server.js';
 import type { AuthConfig } from './types/auth.js';
 
 interface RunCommandOptions {
@@ -85,6 +86,13 @@ export function createCli(): Command {
     .description('List all registered CrashTest check IDs, categories, and descriptions')
     .action(() => {
       process.stdout.write(`${formatCheckCatalog(getRegisteredCheckCatalog())}\n`);
+    });
+
+  program
+    .command('mcp')
+    .description('Start the local CrashTest Model Context Protocol (MCP) server over stdio')
+    .action(async () => {
+      await runStdioMcpServer();
     });
 
   program
