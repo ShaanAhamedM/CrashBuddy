@@ -22,6 +22,8 @@ export interface CheckContext {
   readonly discoveredRoutes: readonly string[];
   /** Optional route paths or trailing-wildcard prefixes (e.g., '/api/reset', '/api/internal/*') excluded from runtime probes. */
   readonly ignoredRoutes?: readonly string[];
+  /** Allows load, concurrency, and large-payload checks against non-loopback hosts. */
+  readonly allowRemoteLoad?: boolean;
   /** Static Next.js project discovery metadata. */
   readonly discovery: DiscoveredProject;
 }

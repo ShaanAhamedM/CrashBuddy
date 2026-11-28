@@ -17,6 +17,7 @@ interface RunCommandOptions {
   readonly forceBuild?: boolean;
   readonly port?: number;
   readonly ignoreRoutes: readonly string[];
+  readonly allowRemoteLoad?: boolean;
 }
 
 function parsePortOption(value: string): number {
@@ -74,6 +75,10 @@ export function createCli(): Command {
       collectIgnoreRoutes,
       [],
     )
+    .option(
+      '--allow-remote-load',
+      'Allow load, concurrency, and large-payload checks against non-loopback URLs',
+    )
     .action(async (target: string, options: RunCommandOptions) => {
       const targetPath = resolve(target);
       const { discovery, failure } = await runDiscoverySafely(targetPath);
@@ -109,6 +114,7 @@ export function createCli(): Command {
           ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
           ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
           ...(options.ignoreRoutes.length > 0 ? { ignoredRoutes: options.ignoreRoutes } : {}),
+          ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
           discoveredRoutes,
           discovery,
         };
