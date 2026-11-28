@@ -1,5 +1,6 @@
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { isMainThread } from 'node:worker_threads';
 import type { CageMetricsSample, CageTelemetryRecord } from '../types/cage.js';
 import { patchReadOnlyFsTraps } from './cage-fs-trap.js';
 import {
@@ -11,6 +12,7 @@ import {
 
 const METRICS_INTERVAL_MS = 500;
 const HISTOGRAM_RESOLUTION_MS = 20;
+const TEARDOWN_TELEMETRY_ERR_CODES = new Set(['ENOENT', 'ENOTDIR', 'EPIPE', 'EBADF', 'EPERM']);
 
 declare global {
   var __crashtestCageInstalled: boolean | undefined;
@@ -25,6 +27,25 @@ function nsToMs(nanoseconds: number): number {
     return 0;
   }
   return roundTwoDecimals(nanoseconds / 1_000_000);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function getErrnoCode(error: unknown): string | undefined {
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return undefined;
+}
+
+function isNodeHttpModule(value: unknown): value is NodeHttpLikeModule {
+  return (
+    isRecord(value) &&
+    typeof value['request'] === 'function' &&
+    typeof value['get'] === 'function'
+  );
 }
 
 /**
@@ -48,10 +69,24 @@ export function installCageAgent(): void {
   globalThis.__crashtestCageInstalled = true;
 
   const require = createRequire(import.meta.url);
-  const fsCjs = require('node:fs') as typeof import('node:fs') & Record<string, unknown>;
-  const fsPromisesCjs = require('node:fs/promises') as Record<string, unknown>;
-  const httpCjs = require('node:http') as typeof import('node:http') & NodeHttpLikeModule;
-  const httpsCjs = require('node:https') as typeof import('node:https') & NodeHttpLikeModule;
+  const rawFsUnknown: unknown = require('node:fs');
+  const rawFsPromisesUnknown: unknown = require('node:fs/promises');
+  const rawHttpUnknown: unknown = require('node:http');
+  const rawHttpsUnknown: unknown = require('node:https');
+
+  if (
+    !isRecord(rawFsUnknown) ||
+    !isRecord(rawFsPromisesUnknown) ||
+    !isNodeHttpModule(rawHttpUnknown) ||
+    !isNodeHttpModule(rawHttpsUnknown)
+  ) {
+    return;
+  }
+
+  const fsCjs = rawFsUnknown as typeof import('node:fs') & Record<string, unknown>;
+  const fsPromisesCjs = rawFsPromisesUnknown;
+  const httpCjs = rawHttpUnknown;
+  const httpsCjs = rawHttpsUnknown;
 
   // Bind unwrapped originals BEFORE patching so telemetry/control I/O never triggers traps.
   const rawAppendFileSync = fsCjs.appendFileSync.bind(fsCjs);
@@ -62,15 +97,22 @@ export function installCageAgent(): void {
   const rawHttpRequest = httpCjs.request.bind(httpCjs);
   const rawHttpsRequest = httpsCjs.request.bind(httpsCjs);
 
+  let reportedUnexpectedTelemetryError = false;
   const emitTelemetry = (record: CageTelemetryRecord): void => {
     try {
       rawAppendFileSync(telemetryPath, `${JSON.stringify(record)}\n`, 'utf8');
     } catch (telemetryError: unknown) {
-      // Telemetry write failures (e.g., during process teardown) must never crash the target app.
-      if (telemetryError instanceof Error) {
+      // Expected teardown races (controller already removed tmpdir on server stop) are benign.
+      const code = getErrnoCode(telemetryError);
+      if (code !== undefined && TEARDOWN_TELEMETRY_ERR_CODES.has(code)) {
         return;
       }
-      return;
+      if (!reportedUnexpectedTelemetryError) {
+        reportedUnexpectedTelemetryError = true;
+        const msg =
+          telemetryError instanceof Error ? telemetryError.message : String(telemetryError);
+        process.stderr.write(`CrashTest cage telemetry write warning: ${msg}\n`);
+      }
     }
   };
 
@@ -101,6 +143,12 @@ export function installCageAgent(): void {
   });
 
   syncBuiltinESMExports();
+
+  // Only sample V8 heap and event-loop lag on the main server thread so idle worker_threads
+  // never interleave misleading small-heap samples into memory-leak calculations.
+  if (!isMainThread) {
+    return;
+  }
 
   const histogram = monitorEventLoopDelay({ resolution: HISTOGRAM_RESOLUTION_MS });
   histogram.enable();

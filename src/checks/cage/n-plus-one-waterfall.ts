@@ -1,12 +1,19 @@
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { compareOrdinal } from '../../discovery/fs-utils.js';
+import type { CageController } from '../../harness/cage-controller.js';
 import type { CageOutboundEvent } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, probeHttp, requireLocalUrl } from '../http-probe.js';
-import { selectCageApiGetTargets, selectCagePageTargets } from './route-targets.js';
+import {
+  isSignalAborted,
+  selectCageApiGetTargets,
+  selectCagePageTargets,
+} from './route-targets.js';
 
 const CHECK_ID = 'cage/n-plus-one-waterfall';
 const HIGH_WATERFALL_THRESHOLD = 10;
 const MEDIUM_WATERFALL_THRESHOLD = 8;
+const WINDOW_CLOCK_SKEW_MS = 50;
 
 interface WaterfallFinding {
   readonly routePath: string;
@@ -17,14 +24,52 @@ interface WaterfallFinding {
 function formatTopEndpoints(events: readonly CageOutboundEvent[]): string {
   const counts = new Map<string, number>();
   for (const ev of events) {
-    const key = `${ev.method} https://${ev.host}${ev.path}`;
+    const key = `${ev.method} ${ev.host}${ev.path}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => b[1] - a[1] || compareOrdinal(a[0], b[0]))
     .slice(0, 3)
     .map(([target, count]) => `${sanitizeForTerminal(target)} (x${count})`)
     .join(', ');
+}
+
+async function probeRouteOutboundEvents(options: {
+  readonly baseUrl: string;
+  readonly routePath: string;
+  readonly cage: CageController;
+  readonly signal?: AbortSignal;
+  readonly probeWarnings: string[];
+}): Promise<readonly CageOutboundEvent[]> {
+  const beforeCursor = options.cage.getOutboundCursor();
+  const windowStartTs = Date.now() - WINDOW_CLOCK_SKEW_MS;
+
+  try {
+    await probeHttp({
+      baseUrl: options.baseUrl,
+      path: options.routePath,
+      method: 'GET',
+      timeoutMs: 5_000,
+    });
+  } catch (probeError: unknown) {
+    if (isSignalAborted(options.signal)) {
+      throw probeError;
+    }
+    const detail = probeError instanceof Error ? probeError.message : String(probeError);
+    options.probeWarnings.push(
+      `${sanitizeForTerminal(options.routePath)} (${sanitizeForTerminal(detail)})`,
+    );
+  }
+
+  const windowEndTs = Date.now() + WINDOW_CLOCK_SKEW_MS;
+  // Ignore straggler events left over from prior chaos modes (`delay` / `status-503`) and events
+  // outside the probe window so background noise from earlier checks never triggers false positives.
+  return options.cage
+    .getOutboundEventsSince(beforeCursor)
+    .filter(
+      (ev) =>
+        ev.chaosMode === 'passthrough' && ev.ts >= windowStartTs && ev.ts <= windowEndTs,
+    );
 }
 
 /** Detects single page or API requests that fan out into >= 8 (medium) or >= 10 (high) sequential/N+1 outbound calls. */
@@ -71,33 +116,48 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
     }
 
     const findings: WaterfallFinding[] = [];
+    const probeWarnings: string[] = [];
     let maxObservedCalls = 0;
 
     for (const routePath of candidateRoutes) {
-      const beforeIdx = cage.getOutboundEvents().length;
-      try {
-        await probeHttp({
+      if (isSignalAborted(ctx.signal)) {
+        throw new Error('N+1 waterfall check aborted.');
+      }
+
+      const firstEvents = await probeRouteOutboundEvents({
+        baseUrl: req.localUrl,
+        routePath,
+        cage,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        probeWarnings,
+      });
+
+      let confirmedCount = firstEvents.length;
+      let representativeEvents = firstEvents;
+
+      // Confirm any suspected waterfall with a second isolated probe so one-time cold-start
+      // caches or concurrent background stragglers from earlier checks never cause false positives.
+      if (firstEvents.length >= MEDIUM_WATERFALL_THRESHOLD) {
+        const confirmEvents = await probeRouteOutboundEvents({
           baseUrl: req.localUrl,
-          path: routePath,
-          method: 'GET',
-          timeoutMs: 5_000,
+          routePath,
+          cage,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+          probeWarnings,
         });
-      } catch (probeError: unknown) {
-        if (probeError instanceof Error) {
-          // Probe error may still leave captured outbound events from partial execution.
-        }
+        confirmedCount = Math.min(firstEvents.length, confirmEvents.length);
+        representativeEvents = confirmEvents.length <= firstEvents.length ? confirmEvents : firstEvents;
       }
 
-      const routeEvents = cage.getOutboundEvents().slice(beforeIdx);
-      if (routeEvents.length > maxObservedCalls) {
-        maxObservedCalls = routeEvents.length;
+      if (confirmedCount > maxObservedCalls) {
+        maxObservedCalls = confirmedCount;
       }
 
-      if (routeEvents.length >= MEDIUM_WATERFALL_THRESHOLD) {
+      if (confirmedCount >= MEDIUM_WATERFALL_THRESHOLD) {
         findings.push({
           routePath,
-          count: routeEvents.length,
-          topTargets: formatTopEndpoints(routeEvents),
+          count: confirmedCount,
+          topTargets: formatTopEndpoints(representativeEvents),
         });
       }
     }
@@ -122,12 +182,14 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
       };
     }
 
+    const warningSuffix =
+      probeWarnings.length > 0 ? ` (probe warnings: ${probeWarnings.slice(0, 3).join('; ')})` : '';
     return {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
       summary: `Zero N+1 outbound HTTP waterfalls across ${candidateRoutes.length} route(s) (max ${maxObservedCalls} call(s) per request).`,
-      evidence: `Audited routes: ${candidateRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}`,
+      evidence: `Audited routes: ${candidateRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}${warningSuffix}`,
       durationMs: elapsedMs(startedAt),
     };
   },

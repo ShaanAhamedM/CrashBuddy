@@ -1,3 +1,4 @@
+import { compareOrdinal } from '../discovery/fs-utils.js';
 import type { CheckResult, CheckSeverity } from '../types/check.js';
 
 export type LaunchVerdictTier = 'SHIP READY' | 'RISKY' | 'DO NOT SHIP';
@@ -53,7 +54,10 @@ export function computeLaunchSurvivalVerdict(
   }
 
   const topKillers = [...activeFailures]
-    .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity])
+    .sort(
+      (a, b) =>
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || compareOrdinal(a.id, b.id),
+    )
     .slice(0, Math.max(0, maxKillers));
 
   return {

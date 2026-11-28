@@ -8,8 +8,10 @@ export async function POST() {
   try {
     rmSync(join(process.cwd(), 'uploads'), { recursive: true, force: true });
   } catch (cleanupError: unknown) {
-    if (cleanupError instanceof Error) {
-      // Ignore cleanup errors during store reset.
+    const code =
+      cleanupError instanceof Error && 'code' in cleanupError ? cleanupError.code : undefined;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      throw cleanupError;
     }
   }
   return NextResponse.json({

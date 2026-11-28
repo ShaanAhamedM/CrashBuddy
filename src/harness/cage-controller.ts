@@ -1,7 +1,8 @@
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isFsMissingError } from '../discovery/fs-utils.js';
 import type {
   CageChaosMode,
   CageControlState,
@@ -11,6 +12,7 @@ import type {
   CageTelemetryRecord,
   CageTelemetrySummary,
 } from '../types/cage.js';
+import { registerShutdownHook } from './process-tree.js';
 
 export const DEFAULT_CAGE_MEMORY_MB = 512;
 export const MIN_CAGE_MEMORY_MB = 128;
@@ -20,17 +22,17 @@ const MAX_TELEMETRY_RECORDS = 20_000;
 const MAX_METRICS_SAMPLES = 5_000;
 const MAX_FS_VIOLATIONS = 5_000;
 const MAX_OUTBOUND_EVENTS = 10_000;
+const TELEMETRY_READ_CHUNK_BYTES = 256 * 1024;
 const BYTES_PER_MB = 1024 * 1024;
-const VALID_CHAOS_MODES = new Set<CageChaosMode>([
-  'passthrough',
-  'delay',
-  'status-503',
-  'status-429',
-]);
 
 export interface CreateCageControllerOptions {
   readonly rootDir: string;
   readonly memoryLimitMb?: number;
+}
+
+interface SequencedOutboundEvent {
+  readonly seq: number;
+  readonly event: CageOutboundEvent;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -39,6 +41,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNonNegativeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function parseChaosMode(value: unknown): CageChaosMode | undefined {
+  if (
+    value === 'passthrough' ||
+    value === 'delay' ||
+    value === 'status-503' ||
+    value === 'status-429'
+  ) {
+    return value;
+  }
+  return undefined;
 }
 
 function roundOneDecimal(value: number): number {
@@ -107,7 +121,7 @@ function parseTelemetryRecord(rawLine: string): CageTelemetryRecord | undefined 
     const method = parsed['method'];
     const host = parsed['host'];
     const path = parsed['path'];
-    const chaosMode = parsed['chaosMode'];
+    const chaosMode = parseChaosMode(parsed['chaosMode']);
     const aborted = parsed['aborted'];
     const durationMs = parsed['durationMs'];
     const status = parsed['status'];
@@ -115,8 +129,7 @@ function parseTelemetryRecord(rawLine: string): CageTelemetryRecord | undefined 
       typeof method === 'string' &&
       typeof host === 'string' &&
       typeof path === 'string' &&
-      typeof chaosMode === 'string' &&
-      VALID_CHAOS_MODES.has(chaosMode as CageChaosMode) &&
+      chaosMode !== undefined &&
       typeof aborted === 'boolean' &&
       isFiniteNonNegativeNumber(durationMs) &&
       (status === null || (typeof status === 'number' && Number.isInteger(status) && status >= 0))
@@ -127,7 +140,7 @@ function parseTelemetryRecord(rawLine: string): CageTelemetryRecord | undefined 
         method,
         host,
         path,
-        chaosMode: chaosMode as CageChaosMode,
+        chaosMode,
         aborted,
         durationMs,
         status,
@@ -158,8 +171,8 @@ export function validateCageMemoryLimitMb(value: number): number {
 
 /**
  * Host-side controller for a child Next.js process running inside CrashTest's Serverless
- * Production Cage. Manages atomic chaos control transitions, incremental NDJSON telemetry parsing,
- * and guaranteed temporary directory cleanup.
+ * Production Cage. Manages atomic chaos control transitions, bounded chunked incremental NDJSON
+ * telemetry parsing, monotonic outbound cursors, and signal-safe temporary directory cleanup.
  */
 export class CageController {
   public readonly rootDir: string;
@@ -171,7 +184,7 @@ export class CageController {
   private readonly allRecords: CageTelemetryRecord[] = [];
   private readonly metrics: CageMetricsSample[] = [];
   private readonly fsViolations: CageFsWriteViolation[] = [];
-  private readonly outboundEvents: CageOutboundEvent[] = [];
+  private readonly outboundEvents: SequencedOutboundEvent[] = [];
 
   private peakHeapBytes = 0;
   private maxEventLoopP99Ms = 0;
@@ -181,9 +194,12 @@ export class CageController {
 
   private readOffset = 0;
   private atomicCounter = 0;
+  private currentMode: CageChaosMode = 'passthrough';
+  private cleaningUp = false;
   private cleanedUp = false;
   private cleanupPromise: Promise<void> | undefined;
   private modeChain: Promise<void> = Promise.resolve();
+  private unregisterShutdown: (() => void) | undefined;
 
   private constructor(options: {
     readonly rootDir: string;
@@ -197,6 +213,20 @@ export class CageController {
     this.tempDir = options.tempDir;
     this.telemetryPath = options.telemetryPath;
     this.controlPath = options.controlPath;
+
+    this.unregisterShutdown = registerShutdownHook({
+      stop: async () => {
+        try {
+          await this.cleanup();
+        } catch (cleanupErr: unknown) {
+          const detail = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+          process.stderr.write(`Warning: failed cleaning up Cage temp dir during shutdown: ${detail}\n`);
+        }
+      },
+      forceKillSync: () => {
+        this.cleanupSync();
+      },
+    });
   }
 
   /** Creates a dedicated temporary directory and initializes Cage IPC files. */
@@ -234,10 +264,15 @@ export class CageController {
     };
   }
 
+  /** Returns the most recently requested outbound chaos mode. */
+  public getCurrentChaosMode(): CageChaosMode {
+    return this.currentMode;
+  }
+
   /** Atomically updates the active outbound chaos mode read by the child preload agent. */
   public setChaosMode(state: CageControlState | CageChaosMode): Promise<void> {
     const normalized: CageControlState = typeof state === 'string' ? { mode: state } : state;
-    if (!VALID_CHAOS_MODES.has(normalized.mode)) {
+    if (parseChaosMode(normalized.mode) === undefined) {
       return Promise.reject(new RangeError(`Invalid Cage chaos mode "${String(normalized.mode)}".`));
     }
     if (
@@ -245,12 +280,14 @@ export class CageController {
       (!Number.isFinite(normalized.delayMs) || normalized.delayMs < 0)
     ) {
       return Promise.reject(
-        new RangeError(`Chaos delayMs must be a non-negative finite number, received ${String(normalized.delayMs)}.`),
+        new RangeError(
+          `Chaos delayMs must be a non-negative finite number, received ${String(normalized.delayMs)}.`,
+        ),
       );
     }
 
     const nextWrite = this.modeChain.then(async () => {
-      if (this.cleanedUp) {
+      if (this.cleaningUp || this.cleanedUp) {
         return;
       }
       this.atomicCounter += 1;
@@ -259,12 +296,36 @@ export class CageController {
         mode: normalized.mode,
         ...(normalized.delayMs !== undefined ? { delayMs: normalized.delayMs } : {}),
       });
-      await writeFile(tmpControl, payload, 'utf8');
-      await rename(tmpControl, this.controlPath);
+      try {
+        await writeFile(tmpControl, payload, 'utf8');
+        await rename(tmpControl, this.controlPath);
+        this.currentMode = normalized.mode;
+      } catch (writeError: unknown) {
+        await rm(tmpControl, { force: true }).catch((rmErr: unknown) => {
+          if (!isFsMissingError(rmErr)) {
+            const detail = rmErr instanceof Error ? rmErr.message : String(rmErr);
+            process.stderr.write(`Warning: failed removing temporary control file: ${detail}\n`);
+          }
+        });
+        throw writeError;
+      }
     });
 
     this.modeChain = nextWrite.catch(() => undefined);
     return nextWrite;
+  }
+
+  /** Runs an async callback under a temporary chaos mode and always resets back to `passthrough`. */
+  public async withChaosMode<T>(
+    state: CageControlState | CageChaosMode,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    await this.setChaosMode(state);
+    try {
+      return await fn();
+    } finally {
+      await this.setChaosMode({ mode: 'passthrough' });
+    }
   }
 
   /** Reads newly appended complete NDJSON telemetry lines into memory and returns all cached records. */
@@ -288,7 +349,28 @@ export class CageController {
   /** Returns captured non-loopback outbound HTTP(S)/fetch telemetry events. */
   public getOutboundEvents(): readonly CageOutboundEvent[] {
     this.ingestIncrementalTelemetry();
-    return [...this.outboundEvents];
+    return this.outboundEvents.map((entry) => entry.event);
+  }
+
+  /**
+   * Returns a monotonically increasing outbound cursor that remains accurate even if the
+   * bounded `outboundEvents` ring buffer reaches `MAX_OUTBOUND_EVENTS`.
+   */
+  public getOutboundCursor(): number {
+    this.ingestIncrementalTelemetry();
+    return this.totalOutboundCount;
+  }
+
+  /** Returns all retained outbound events recorded strictly after `cursor`. */
+  public getOutboundEventsSince(cursor: number): readonly CageOutboundEvent[] {
+    this.ingestIncrementalTelemetry();
+    const matched: CageOutboundEvent[] = [];
+    for (const entry of this.outboundEvents) {
+      if (entry.seq > cursor) {
+        matched.push(entry.event);
+      }
+    }
+    return matched;
   }
 
   /** Computes aggregate summary metrics suitable for verdict banners, `--json`, and dossiers. */
@@ -304,20 +386,46 @@ export class CageController {
     };
   }
 
-  /**Snapshots final telemetry and removes the Cage's temporary IPC directory idempotently. */
+  /** Snapshots final telemetry and removes the Cage's temporary IPC directory idempotently. */
   public cleanup(): Promise<void> {
     if (this.cleanupPromise !== undefined) {
       return this.cleanupPromise;
     }
 
+    this.cleaningUp = true;
+    this.detachShutdownHook();
+
     this.cleanupPromise = (async () => {
       await this.modeChain;
       this.ingestIncrementalTelemetry();
       this.cleanedUp = true;
+      this.currentMode = 'passthrough';
       await rm(this.tempDir, { recursive: true, force: true });
     })();
 
     return this.cleanupPromise;
+  }
+
+  private detachShutdownHook(): void {
+    if (this.unregisterShutdown !== undefined) {
+      this.unregisterShutdown();
+      this.unregisterShutdown = undefined;
+    }
+  }
+
+  private cleanupSync(): void {
+    this.cleaningUp = true;
+    this.cleanedUp = true;
+    this.currentMode = 'passthrough';
+    this.detachShutdownHook();
+    try {
+      rmSync(this.tempDir, { recursive: true, force: true });
+    } catch (rmError: unknown) {
+      if (!isFsMissingError(rmError)) {
+        const detail = rmError instanceof Error ? rmError.message : String(rmError);
+        process.stderr.write(`Warning: failed synchronous Cage temp dir cleanup: ${detail}\n`);
+      }
+    }
   }
 
   private ingestIncrementalTelemetry(): void {
@@ -329,10 +437,12 @@ export class CageController {
     try {
       size = statSync(this.telemetryPath).size;
     } catch (statError: unknown) {
-      if (statError instanceof Error) {
+      if (isFsMissingError(statError)) {
         return;
       }
-      return;
+      throw new Error(`Failed to stat Cage telemetry file "${this.telemetryPath}".`, {
+        cause: statError,
+      });
     }
 
     if (size < this.readOffset) {
@@ -342,45 +452,56 @@ export class CageController {
       return;
     }
 
-    const bytesToRead = size - this.readOffset;
-    const buffer = Buffer.allocUnsafe(bytesToRead);
     let fd: number | undefined;
-    let bytesRead: number;
     try {
       fd = openSync(this.telemetryPath, 'r');
-      bytesRead = readSync(fd, buffer, 0, bytesToRead, this.readOffset);
+      const chunkBuf = Buffer.allocUnsafe(TELEMETRY_READ_CHUNK_BYTES);
+
+      while (this.readOffset < size) {
+        const remaining = size - this.readOffset;
+        const toRead = Math.min(remaining, TELEMETRY_READ_CHUNK_BYTES);
+        const bytesRead = readSync(fd, chunkBuf, 0, toRead, this.readOffset);
+        if (bytesRead <= 0) {
+          break;
+        }
+
+        const slice = chunkBuf.subarray(0, bytesRead);
+        const lastNewlineIdx = slice.lastIndexOf(0x0a);
+        if (lastNewlineIdx < 0) {
+          // If a single line exceeds our entire 256 KB chunk buffer without a newline, discard it
+          // so a runaway malformed write can never stall incremental ingestion forever.
+          if (bytesRead >= TELEMETRY_READ_CHUNK_BYTES) {
+            this.readOffset += bytesRead;
+            continue;
+          }
+          // Otherwise, leave readOffset before the incomplete trailing line until the writer flushes '\n'.
+          break;
+        }
+
+        const completeText = slice.subarray(0, lastNewlineIdx).toString('utf8');
+        this.readOffset += lastNewlineIdx + 1;
+
+        for (const rawLine of completeText.split('\n')) {
+          const trimmed = rawLine.trim();
+          if (trimmed === '') {
+            continue;
+          }
+          const record = parseTelemetryRecord(trimmed);
+          if (record !== undefined) {
+            this.recordTelemetryItem(record);
+          }
+        }
+      }
     } catch (readError: unknown) {
-      if (readError instanceof Error) {
+      if (isFsMissingError(readError)) {
         return;
       }
-      return;
+      throw new Error(`Failed reading Cage telemetry file "${this.telemetryPath}".`, {
+        cause: readError,
+      });
     } finally {
       if (fd !== undefined) {
         closeSync(fd);
-      }
-    }
-
-    if (bytesRead <= 0) {
-      return;
-    }
-
-    const slice = buffer.subarray(0, bytesRead);
-    const lastNewlineIdx = slice.lastIndexOf(0x0a);
-    if (lastNewlineIdx < 0) {
-      return;
-    }
-
-    const completeText = slice.subarray(0, lastNewlineIdx).toString('utf8');
-    this.readOffset += lastNewlineIdx + 1;
-
-    for (const rawLine of completeText.split('\n')) {
-      const trimmed = rawLine.trim();
-      if (trimmed === '') {
-        continue;
-      }
-      const record = parseTelemetryRecord(trimmed);
-      if (record !== undefined) {
-        this.recordTelemetryItem(record);
       }
     }
   }
@@ -407,6 +528,10 @@ export class CageController {
     }
 
     this.totalOutboundCount += 1;
-    appendBounded(this.outboundEvents, record, MAX_OUTBOUND_EVENTS);
+    appendBounded(
+      this.outboundEvents,
+      { seq: this.totalOutboundCount, event: record },
+      MAX_OUTBOUND_EVENTS,
+    );
   }
 }

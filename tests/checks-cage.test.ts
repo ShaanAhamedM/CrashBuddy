@@ -1,14 +1,26 @@
-import { existsSync } from 'node:fs';
-import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import { constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server as HttpServer,
+} from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { memoryAndEventLoopCheck } from '../src/checks/cage/memory-and-event-loop.js';
+import {
+  analyzeCageMemoryWave,
+  memoryAndEventLoopCheck,
+} from '../src/checks/cage/memory-and-event-loop.js';
 import { nPlusOneWaterfallCheck } from '../src/checks/cage/n-plus-one-waterfall.js';
 import { outboundApiChaosCheck } from '../src/checks/cage/outbound-api-chaos.js';
-import { readOnlyFilesystemCheck } from '../src/checks/cage/read-only-filesystem.js';
+import {
+  isAllowedServerlessFsPath,
+  readOnlyFilesystemCheck,
+} from '../src/checks/cage/read-only-filesystem.js';
 import { DEFAULT_CHECK_PLUGINS, registerDefaultChecks } from '../src/checks/index.js';
 import { type AuditRunResult } from '../src/core/audit-runner.js';
 import { formatFixDossier, formatJsonAuditReport, formatTargetedRerunCommand } from '../src/core/format-dossier.js';
@@ -20,10 +32,24 @@ import {
   CageController,
   validateCageMemoryLimitMb,
 } from '../src/harness/cage-controller.js';
+import { patchReadOnlyFsTraps } from '../src/harness/cage-fs-trap.js';
+import {
+  createControlStateReader,
+  isCageLoopbackHost,
+  patchGlobalFetch,
+  patchNodeHttpModules,
+  type NodeHttpLikeModule,
+} from '../src/harness/cage-outbound-trap.js';
 import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextjs-server.js';
 import { findFreePort } from '../src/harness/port.js';
 import { getActiveManagedProcessCount, spawnManagedProcess } from '../src/harness/process-tree.js';
-import type { CheckContext, CheckResult } from '../src/types/check.js';
+import type {
+  CageFsWriteViolation,
+  CageMetricsSample,
+  CageOutboundEvent,
+  CageTelemetryRecord,
+} from '../src/types/cage.js';
+import type { CheckContext, CheckPlugin, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '..');
@@ -90,6 +116,7 @@ afterEach(async () => {
   while (activeServers.length > 0) {
     const srv = activeServers.pop();
     if (srv !== undefined && srv.listening) {
+      srv.closeAllConnections();
       await new Promise<void>((resolveClose) => srv.close(() => resolveClose()));
     }
   }
@@ -512,6 +539,501 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
 
     expect(getActiveManagedProcessCount()).toBe(0);
   }, 20_000);
+});
+
+describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, GC sawtooth, N+1 noise, crash safety)', () => {
+  it('permits /tmp, canonical os.tmpdir(), and .next/cache while catching copyFile/rename traps and resisting re-entrancy', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-fstrap-'));
+    tempDirs.push(projectDir);
+    await mkdir(join(projectDir, '.next', 'cache'), { recursive: true });
+
+    const violations: CageFsWriteViolation[] = [];
+    const fakeFsMod: Record<string, unknown> = {
+      writeFileSync: () => undefined,
+      copyFileSync: () => undefined,
+      renameSync: () => undefined,
+      openSync: () => 3,
+      mkdirSync: () => undefined,
+    };
+    const fakeFsPromisesMod: Record<string, unknown> = {
+      writeFile: async () => undefined,
+      copyFile: async () => undefined,
+      rename: async () => undefined,
+      open: async () => undefined,
+    };
+
+    patchReadOnlyFsTraps(
+      { fsMod: fakeFsMod, fsPromisesMod: fakeFsPromisesMod },
+      {
+        rootDir: projectDir,
+        telemetryPath: join(tmpdir(), 'cage-telemetry-fake.ndjson'),
+        realpathSyncFn: realpathSync,
+        constants: fsConstants,
+        emitViolation: (v) => {
+          violations.push(v);
+          // Re-entering wrapped writeFileSync from emitter must never infinite-loop.
+          const wf = fakeFsMod['writeFileSync'];
+          if (typeof wf === 'function') {
+            wf(join(projectDir, 'reentrant-ignored.txt'));
+          }
+        },
+      },
+    );
+
+    const writeSync = fakeFsMod['writeFileSync'];
+    const copySync = fakeFsMod['copyFileSync'];
+    const renameSync = fakeFsMod['renameSync'];
+    expect(typeof writeSync).toBe('function');
+    expect(typeof copySync).toBe('function');
+    expect(typeof renameSync).toBe('function');
+
+    if (
+      typeof writeSync === 'function' &&
+      typeof copySync === 'function' &&
+      typeof renameSync === 'function'
+    ) {
+      // Allowed paths: .next/cache, canonical os.tmpdir(), and POSIX /tmp (including /private/tmp on macOS).
+      writeSync(join(projectDir, '.next', 'cache', 'fetch-cache.json'));
+      writeSync(join(realpathSync(tmpdir()), 'scratch-allowed.json'));
+      if (process.platform !== 'win32') {
+        writeSync('/tmp/serverless-scratch.json');
+        writeSync(join(realpathSync('/tmp'), 'serverless-canonical.json'));
+      }
+      expect(violations).toHaveLength(0);
+
+      // Forbidden writes inside projectDir (even though projectDir itself lives inside os.tmpdir()!).
+      writeSync(join(projectDir, 'uploads', 'direct.json'));
+      copySync('/tmp/src.bin', join(projectDir, 'public', 'copied.bin'));
+      renameSync('/tmp/src.bin', join(projectDir, 'uploads', 'moved.bin'));
+    }
+
+    expect(violations.map((v) => `${v.op}:${v.targetPath}`)).toEqual([
+      'fs.writeFileSync:uploads/direct.json',
+      'fs.copyFileSync:public/copied.bin',
+      'fs.renameSync:uploads/moved.bin',
+    ]);
+
+    // Host-side isAllowedServerlessFsPath must agree across symlinks & POSIX /tmp.
+    expect(isAllowedServerlessFsPath('.next/cache/img.webp', projectDir)).toBe(true);
+    expect(isAllowedServerlessFsPath(join(realpathSync(tmpdir()), 'ok.tmp'), projectDir)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(isAllowedServerlessFsPath('/tmp/ok.tmp', projectDir)).toBe(true);
+      expect(isAllowedServerlessFsPath(join(realpathSync('/tmp'), 'ok.tmp'), projectDir)).toBe(true);
+    }
+    expect(isAllowedServerlessFsPath('uploads/bad.json', projectDir)).toBe(false);
+    expect(isAllowedServerlessFsPath(join(projectDir, 'uploads/bad.json'), projectDir)).toBe(false);
+  });
+
+  it('handles loopback exclusions, AbortSignal.timeout in fetch & http.request delay mode, synthetic ClientRequest APIs, and scrubs query/fragment/userinfo', async () => {
+    // 1. Loopback coverage
+    expect(isCageLoopbackHost('localhost')).toBe(true);
+    expect(isCageLoopbackHost('app.localhost')).toBe(true);
+    expect(isCageLoopbackHost('127.0.0.1:3000')).toBe(true);
+    expect(isCageLoopbackHost('127.0.0.2')).toBe(true);
+    expect(isCageLoopbackHost('[::1]:3000')).toBe(true);
+    expect(isCageLoopbackHost('[::ffff:127.0.0.1]')).toBe(true);
+    expect(isCageLoopbackHost('0.0.0.0:3000')).toBe(true);
+    expect(isCageLoopbackHost('localhost.evil.com')).toBe(false);
+    expect(isCageLoopbackHost('api.stripe.com')).toBe(false);
+    expect(isCageLoopbackHost('169.254.169.254')).toBe(false);
+
+    // 2. Rapid back-to-back control state updates (same millisecond) must never read stale state.
+    const tmpDir = await mkdtemp(join(tmpdir(), 'crashtest-ctl-'));
+    tempDirs.push(tmpDir);
+    const controller = await CageController.create({ rootDir: tmpDir, memoryLimitMb: 512 });
+    controllersToCleanup.push(controller);
+    const reader = createControlStateReader(controller.controlPath, statSync, readFileSync);
+
+    expect(reader().mode).toBe('passthrough');
+    await controller.setChaosMode('status-503');
+    expect(reader().mode).toBe('status-503');
+    await controller.setChaosMode('status-429');
+    expect(reader().mode).toBe('status-429');
+    await controller.setChaosMode({ mode: 'delay', delayMs: 2500 });
+    expect(reader()).toEqual({ mode: 'delay', delayMs: 2500 });
+
+    // 3. Patch fetch on isolated raw stub: verify AbortSignal.timeout aborts delay fast with TimeoutError
+    // and strips query strings, fragments, and userinfo from telemetry.
+    const origFetch = globalThis.fetch;
+    const emitted: CageTelemetryRecord[] = [];
+    let currentState: { readonly mode: 'passthrough' | 'delay' | 'status-503' | 'status-429'; readonly delayMs?: number } =
+      { mode: 'delay', delayMs: 4_500 };
+
+    const dummyRawFetch: typeof globalThis.fetch = async () => new Response('ok', { status: 200 });
+    try {
+      patchGlobalFetch(
+        dummyRawFetch,
+        () => currentState,
+        (rec) => {
+          emitted.push(rec);
+        },
+      );
+
+      const start = performance.now();
+      let timeoutErr: unknown;
+      try {
+        await globalThis.fetch(
+          'https://user:secret_pass_999@api.vendor.invalid/v1/rates?api_key=qp_secret_888#frag_secret_777',
+          { signal: AbortSignal.timeout(90) },
+        );
+      } catch (err: unknown) {
+        timeoutErr = err;
+      }
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(1_000);
+      expect(timeoutErr).toBeInstanceOf(Error);
+      if (timeoutErr instanceof Error) {
+        expect(timeoutErr.name).toBe('TimeoutError');
+      }
+
+      const fetchEv = emitted[emitted.length - 1];
+      expect(fetchEv?.type).toBe('outbound');
+      if (fetchEv?.type === 'outbound') {
+        expect(fetchEv.aborted).toBe(true);
+        expect(fetchEv.host).toBe('api.vendor.invalid');
+        expect(fetchEv.path).toBe('/v1/rates');
+      }
+      expect(JSON.stringify(emitted)).not.toContain('secret_pass_999');
+      expect(JSON.stringify(emitted)).not.toContain('qp_secret_888');
+      expect(JSON.stringify(emitted)).not.toContain('frag_secret_777');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 4. Patch isolated http/https module objects: verify status-503 synthetic ClientRequest APIs,
+    // loopback passthrough, and delay mode aborting BEFORE opening a socket to an offline host.
+    const fakeHttpMod: NodeHttpLikeModule = { request: httpRequest, get: httpRequest };
+    const fakeHttpsMod: NodeHttpLikeModule = { request: httpsRequest, get: httpsRequest };
+    const httpEvents: CageOutboundEvent[] = [];
+
+    patchNodeHttpModules({
+      httpMod: fakeHttpMod,
+      httpsMod: fakeHttpsMod,
+      rawHttpRequest: httpRequest,
+      rawHttpsRequest: httpsRequest,
+      readControlState: () => currentState,
+      emitTelemetry: (rec) => {
+        if (rec.type === 'outbound') {
+          httpEvents.push(rec);
+        }
+      },
+    });
+
+    // Loopback http.get must bypass interception completely.
+    const { url: loopbackUrl } = await startMockHttpServer((_req, res) => {
+      res.writeHead(200);
+      res.end('local-ok');
+    });
+    currentState = { mode: 'status-503' };
+    const loopbackStatus = await new Promise<number>((resolveStatus, rejectStatus) => {
+      const r = fakeHttpMod.get(loopbackUrl, (res: IncomingMessage) => {
+        res.resume();
+        resolveStatus(res.statusCode ?? 0);
+      });
+      r.once('error', rejectStatus);
+    });
+    expect(loopbackStatus).toBe(200);
+    expect(httpEvents).toHaveLength(0);
+
+    // External https.request under status-503 returns rich IncomingMessage & scrubs fragment/query/userinfo.
+    const synthResult = await new Promise<{
+      readonly status: number;
+      readonly rawHeaders: readonly string[];
+      readonly socketNonNull: boolean;
+    }>((resolveSynth, rejectSynth) => {
+      let socketNonNull = false;
+      const req = fakeHttpsMod.request(
+        'https://alice:http_pw_999@sdk.vendor.invalid/v2/charge?key=http_qp_888#http_frag_777',
+        { method: 'POST' },
+        (res: IncomingMessage) => {
+          res.resume();
+          resolveSynth({
+            status: res.statusCode ?? 0,
+            rawHeaders: res.rawHeaders,
+            socketNonNull,
+          });
+        },
+      );
+      req.on('socket', (sock: unknown) => {
+        socketNonNull = sock !== null && sock !== undefined;
+      });
+      req.setHeader('x-test', '1');
+      expect(req.hasHeader('X-Test')).toBe(true);
+      expect(req.getHeaderNames()).toContain('x-test');
+      req.flushHeaders();
+      req.once('error', rejectSynth);
+      req.end('{}');
+    });
+    expect(synthResult.status).toBe(503);
+    expect(synthResult.rawHeaders.length).toBeGreaterThanOrEqual(2);
+    expect(synthResult.socketNonNull).toBe(true);
+    expect(httpEvents).toHaveLength(1);
+    expect(httpEvents[0]?.host).toBe('sdk.vendor.invalid');
+    expect(httpEvents[0]?.path).toBe('/v2/charge');
+    expect(JSON.stringify(httpEvents)).not.toContain('http_pw_999');
+    expect(JSON.stringify(httpEvents)).not.toContain('http_qp_888');
+    expect(JSON.stringify(httpEvents)).not.toContain('http_frag_777');
+
+    // External https.get under delay mode with req.setTimeout(80) must fire timeout & cancel 4.5s delay fast!
+    currentState = { mode: 'delay', delayMs: 4_500 };
+    const delayStart = performance.now();
+    const timedOutCleanly = await new Promise<boolean>((resolveTimeout) => {
+      const req = fakeHttpsMod.get('https://offline.vendor.invalid/slow');
+      req.setTimeout(80, () => {
+        req.destroy(new Error('client timeout'));
+        resolveTimeout(true);
+      });
+      req.on('error', () => {
+        // Expected after req.destroy(err)
+      });
+    });
+    expect(timedOutCleanly).toBe(true);
+    expect(performance.now() - delayStart).toBeLessThan(1_000);
+    expect(httpEvents[httpEvents.length - 1]?.aborted).toBe(true);
+  });
+
+  it('prevents GC sawtooth false positives, ignores N+1 background noise, and resets chaos mode after crashing checks', async () => {
+    const mb = (n: number): number => n * 1024 * 1024;
+    const sample = (ts: number, heapMb: number, elp99Ms = 8): CageMetricsSample => ({
+      type: 'metrics',
+      ts,
+      heapUsedBytes: mb(heapMb),
+      rssBytes: mb(heapMb + 30),
+      elp99Ms,
+      elMaxMs: elp99Ms + 4,
+    });
+
+    // 1. Normal V8 GC sawtooth: peaks +40 MB during spike, GC reclaims 65% during cooldown -> NOT a leak.
+    const sawtoothAnalysis = analyzeCageMemoryWave({
+      samples: [
+        sample(1_000, 80),
+        sample(2_000, 105),
+        sample(3_000, 120),
+        sample(4_000, 118),
+        sample(5_000, 94),
+        sample(6_000, 96),
+      ],
+      warmupEndTs: 1_000,
+      spikeStartTs: 1_500,
+      spikeEndTs: 4_500,
+      memoryLimitMb: 512,
+    });
+    expect(sawtoothAnalysis?.sustainedLeak).toBe(false);
+    expect(sawtoothAnalysis?.postCooldownHeapMb).toBe(94);
+
+    // 2. One-time cold-start cache fill plateau (no upward floor rise across second half) -> NOT a leak.
+    const plateauAnalysis = analyzeCageMemoryWave({
+      samples: [
+        sample(1_000, 80),
+        sample(2_000, 98),
+        sample(3_000, 98),
+        sample(4_000, 98),
+        sample(5_000, 98),
+        sample(6_000, 98),
+      ],
+      warmupEndTs: 1_000,
+      spikeStartTs: 1_500,
+      spikeEndTs: 4_500,
+      memoryLimitMb: 512,
+    });
+    expect(plateauAnalysis?.sustainedLeak).toBe(false);
+
+    // 3. Genuine sustained memory leak: monotonic rise + high retention after cooldown -> CRITICAL leak!
+    const realLeakAnalysis = analyzeCageMemoryWave({
+      samples: [
+        sample(1_000, 80),
+        sample(2_000, 98),
+        sample(3_000, 118),
+        sample(4_000, 140),
+        sample(5_000, 138),
+        sample(6_000, 139),
+      ],
+      warmupEndTs: 1_000,
+      spikeStartTs: 1_500,
+      spikeEndTs: 4_500,
+      memoryLimitMb: 512,
+    });
+    expect(realLeakAnalysis?.sustainedLeak).toBe(true);
+
+    // 4. N+1 check ignores stale `delay` stragglers and one-time cold-start bursts (confirmed on 2nd probe).
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-n1-noise-'));
+    tempDirs.push(projectDir);
+    const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
+    controllersToCleanup.push(cage);
+
+    let coldStartHits = 0;
+    const { url } = await startMockHttpServer(async (req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/api/cold-start') {
+        coldStartHits += 1;
+        // First request simulates 10 cold-start cache fills + 5 stale `delay` stragglers; second request does 1 call.
+        const count = coldStartHits === 1 ? 10 : 1;
+        for (let i = 0; i < count; i += 1) {
+          await appendFile(
+            cage.telemetryPath,
+            `${JSON.stringify({
+              type: 'outbound',
+              ts: Date.now(),
+              method: 'GET',
+              host: 'api.vendor.invalid',
+              path: `/v1/cold/${i}`,
+              chaosMode: 'passthrough',
+              aborted: false,
+              durationMs: 3,
+              status: 200,
+            })}\n`,
+            'utf8',
+          );
+        }
+        // Stale delay straggler must be ignored completely by N+1 check.
+        await appendFile(
+          cage.telemetryPath,
+          `${JSON.stringify({
+            type: 'outbound',
+            ts: Date.now(),
+            method: 'GET',
+            host: 'api.vendor.invalid',
+            path: '/v1/stale',
+            chaosMode: 'delay',
+            aborted: false,
+            durationMs: 4500,
+            status: 200,
+          })}\n`,
+          'utf8',
+        );
+      }
+      res.writeHead(200);
+      res.end('{"ok":true}');
+    });
+
+    const coldRes = await nPlusOneWaterfallCheck.run({
+      targetPath: projectDir,
+      localUrl: url,
+      cage,
+      ignoredRoutes: ['/'],
+      discoveredRoutes: ['/api/cold-start'],
+      discovery: makeApiDiscovery([{ path: '/api/cold-start', methods: ['GET'] }], projectDir),
+    });
+    expect(coldRes.passed).toBe(true);
+    expect(coldStartHits).toBe(2);
+
+    // 5. CheckRegistry MUST reset chaos mode to passthrough even when a check crashes mid-chaos!
+    const crashingChaosPlugin: CheckPlugin = {
+      id: 'cage/crashing-chaos',
+      name: 'Crashing Chaos Plugin',
+      category: 'cage',
+      async run(ctx: CheckContext): Promise<CheckResult> {
+        await ctx.cage?.setChaosMode({ mode: 'delay', delayMs: 4_500 });
+        throw new Error('simulated crash while chaos mode is delay');
+      },
+    };
+    const reg = new CheckRegistry();
+    reg.register(crashingChaosPlugin);
+    const crashResults = await reg.runAll({
+      targetPath: projectDir,
+      localUrl: url,
+      cage,
+      discoveredRoutes: [],
+      discovery: createEmptyDiscovery(projectDir),
+    });
+    expect(crashResults[0]?.passed).toBe(false);
+    expect(cage.getCurrentChaosMode()).toBe('passthrough');
+    expect(JSON.parse(await readFile(cage.controlPath, 'utf8'))).toEqual({
+      mode: 'passthrough',
+    });
+
+    // 6. CageController chunked telemetry reader handles > 256 KB bursts and monotonic cursors cleanly.
+    const startCursor = cage.getOutboundCursor();
+    const bigPayloadLines: string[] = [];
+    for (let i = 0; i < 2_500; i += 1) {
+      bigPayloadLines.push(
+        JSON.stringify({
+          type: 'outbound',
+          ts: Date.now(),
+          method: 'GET',
+          host: 'bulk.vendor.invalid',
+          path: `/chunk/item/${'x'.repeat(80)}/${i}`,
+          chaosMode: 'passthrough',
+          aborted: false,
+          durationMs: 1,
+          status: 200,
+        }),
+      );
+    }
+    await appendFile(cage.telemetryPath, `${bigPayloadLines.join('\n')}\n`, 'utf8');
+    expect(cage.getOutboundEventsSince(startCursor)).toHaveLength(2_500);
+
+    // 7. Aborted AbortSignal in memoryAndEventLoopCheck / outboundApiChaosCheck rethrows cleanly.
+    const aborted = new AbortController();
+    aborted.abort(new Error('client cancelled check'));
+    await expect(
+      outboundApiChaosCheck.run({
+        targetPath: projectDir,
+        localUrl: url,
+        cage,
+        signal: aborted.signal,
+        ignoredRoutes: ['/'],
+        discoveredRoutes: ['/api/cold-start'],
+        discovery: makeApiDiscovery([{ path: '/api/cold-start', methods: ['GET'] }], projectDir),
+      }),
+    ).rejects.toThrow(/aborted/i);
+    await expect(
+      memoryAndEventLoopCheck.run({
+        targetPath: projectDir,
+        localUrl: url,
+        cage,
+        signal: aborted.signal,
+        ignoredRoutes: ['/'],
+        discoveredRoutes: ['/api/cold-start'],
+        discovery: makeApiDiscovery([{ path: '/api/cold-start', methods: ['GET'] }], projectDir),
+      }),
+    ).rejects.toThrow(/aborted/i);
+  });
+
+  it('attaches cage-agent cleanly from paths with spaces and skips duplicate metrics inside worker_threads', async () => {
+    const spacedBase = await mkdtemp(join(tmpdir(), 'crashtest spaced cage '));
+    tempDirs.push(spacedBase);
+    const workerTestScript = join(spacedBase, 'worker-host.mjs');
+    await writeFile(
+      workerTestScript,
+      [
+        "import { Worker } from 'node:worker_threads';",
+        'const worker = new Worker("setTimeout(() => {}, 50);", { eval: true });',
+        'worker.on("exit", () => {',
+        '  setTimeout(() => process.exit(0), 650);',
+        '});',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const cage = await CageController.create({ rootDir: spacedBase, memoryLimitMb: 512 });
+    controllersToCleanup.push(cage);
+
+    const managed = spawnManagedProcess(
+      process.execPath,
+      ['--import', pathToFileURL(CAGE_AGENT_PATH).href, workerTestScript],
+      {
+        cwd: spacedBase,
+        env: {
+          ...process.env,
+          ...cage.getEnvVars(),
+        },
+      },
+    );
+
+    const exitState = await managed.closePromise;
+    await managed.stop();
+    expect(exitState.code).toBe(0);
+
+    const metrics = cage.getMetrics();
+    // Over ~700ms with 500ms interval on main thread only, expect 1-3 samples (not doubled by worker thread).
+    expect(metrics.length).toBeGreaterThanOrEqual(1);
+    expect(metrics.length).toBeLessThanOrEqual(3);
+
+    await cage.cleanup();
+    expect(existsSync(cage.tempDir)).toBe(false);
+    expect(getActiveManagedProcessCount()).toBe(0);
+  }, 15_000);
 });
 
 describe('Step 7 Production Cage integration against test-fixtures/victim-app', () => {

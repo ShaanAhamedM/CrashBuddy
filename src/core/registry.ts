@@ -69,6 +69,18 @@ export class CheckRegistry {
         fixHint: 'Inspect the check plugin implementation and handle unexpected runtime errors.',
         durationMs,
       };
+    } finally {
+      // Guarantee chaos mode never leaks into subsequent checks if a plugin threw or forgot to reset.
+      if (ctx.cage !== undefined && ctx.cage.getCurrentChaosMode() !== 'passthrough') {
+        try {
+          await ctx.cage.setChaosMode({ mode: 'passthrough' });
+        } catch (resetError: unknown) {
+          const detail = resetError instanceof Error ? resetError.message : String(resetError);
+          process.stderr.write(
+            `Warning: failed resetting Cage chaos mode after "${plugin.id}": ${detail}\n`,
+          );
+        }
+      }
     }
   }
 }

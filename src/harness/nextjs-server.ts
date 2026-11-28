@@ -282,6 +282,16 @@ async function waitForServerReady(options: {
   );
 }
 
+function stripHeapLimitFromNodeOptions(rawNodeOptions: string | undefined): string | undefined {
+  if (rawNodeOptions === undefined || rawNodeOptions.trim() === '') {
+    return rawNodeOptions;
+  }
+  const cleaned = rawNodeOptions
+    .replace(/(?:^|\s)--max-old-space-size(?:=\S+|\s+\S+)/g, '')
+    .trim();
+  return cleaned;
+}
+
 async function launchServerAttempt(options: {
   readonly rootDir: string;
   readonly nextCommand: NextCommand;
@@ -325,14 +335,24 @@ async function launchServerAttempt(options: {
 
   let managed: ManagedProcess;
   try {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      NEXT_TELEMETRY_DISABLED: '1',
+      ...(cageController !== undefined ? cageController.getEnvVars() : {}),
+    };
+    if (cageController !== undefined) {
+      const cleanedNodeOpts = stripHeapLimitFromNodeOptions(childEnv['NODE_OPTIONS']);
+      if (cleanedNodeOpts === undefined || cleanedNodeOpts === '') {
+        delete childEnv['NODE_OPTIONS'];
+      } else {
+        childEnv['NODE_OPTIONS'] = cleanedNodeOpts;
+      }
+    }
+
     managed = spawnManagedProcess(options.nextCommand.command, spawnArgs, {
       cwd: options.rootDir,
-      env: {
-        ...process.env,
-        NODE_ENV: 'production',
-        NEXT_TELEMETRY_DISABLED: '1',
-        ...(cageController !== undefined ? cageController.getEnvVars() : {}),
-      },
+      env: childEnv,
       onStdout: (chunk) => {
         logs.push('stdout', chunk);
       },

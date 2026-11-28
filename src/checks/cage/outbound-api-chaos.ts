@@ -4,6 +4,7 @@ import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.j
 import { elapsedMs, probeHttp, requireLocalUrl } from '../http-probe.js';
 import {
   CAGE_STACK_TRACE_RE,
+  isSignalAborted,
   selectCageApiGetTargets,
   selectCagePageTargets,
 } from './route-targets.js';
@@ -28,7 +29,7 @@ function summarizeTargets(events: readonly CageOutboundEvent[]): readonly string
   const seen = new Set<string>();
   const summary: string[] = [];
   for (const ev of events) {
-    const label = `${ev.method} https://${ev.host}${ev.path}`;
+    const label = `${ev.method} ${ev.host}${ev.path}`;
     if (!seen.has(label)) {
       seen.add(label);
       summary.push(label);
@@ -74,8 +75,13 @@ export const outboundApiChaosCheck: CheckPlugin = {
       candidateApis.length > 0 ? [...candidateApis, ...candidatePages] : [...candidatePages];
 
     const outboundRoutes: DiscoveredOutboundRoute[] = [];
+    const discoveryProbeErrors: string[] = [];
+
     for (const routePath of candidateRoutes) {
-      const beforeCount = cage.getOutboundEvents().length;
+      if (isSignalAborted(ctx.signal)) {
+        throw new Error('Outbound API chaos check aborted.');
+      }
+      const beforeCursor = cage.getOutboundCursor();
       try {
         await probeHttp({
           baseUrl: req.localUrl,
@@ -84,12 +90,16 @@ export const outboundApiChaosCheck: CheckPlugin = {
           timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
         });
       } catch (probeError: unknown) {
-        if (probeError instanceof Error) {
-          // Probe error still may have emitted outbound telemetry before failing; inspect below.
+        if (isSignalAborted(ctx.signal)) {
+          throw probeError;
         }
+        const detail = probeError instanceof Error ? probeError.message : String(probeError);
+        discoveryProbeErrors.push(`${sanitizeForTerminal(routePath)} (${sanitizeForTerminal(detail)})`);
       }
 
-      const routeEvents = cage.getOutboundEvents().slice(beforeCount);
+      const routeEvents = cage
+        .getOutboundEventsSince(beforeCursor)
+        .filter((ev) => ev.chaosMode === 'passthrough');
       if (routeEvents.length > 0) {
         outboundRoutes.push({
           routePath,
@@ -100,6 +110,10 @@ export const outboundApiChaosCheck: CheckPlugin = {
 
     if (outboundRoutes.length === 0) {
       const priorOutboundCount = cage.getOutboundEvents().length;
+      const errNote =
+        discoveryProbeErrors.length > 0
+          ? ` (discovery probe warnings: ${discoveryProbeErrors.slice(0, 3).join('; ')})`
+          : '';
       return {
         id: CHECK_ID,
         passed: true,
@@ -107,8 +121,8 @@ export const outboundApiChaosCheck: CheckPlugin = {
         summary: 'No GET page or API routes triggered external outbound HTTP/fetch calls during chaos discovery.',
         evidence:
           priorOutboundCount > 0
-            ? `Checked ${candidateRoutes.length} route(s); ${priorOutboundCount} earlier outbound call(s) originated from prior non-GET/test activity.`
-            : `Checked ${candidateRoutes.length} static route(s) in passthrough mode; zero external HTTP calls emitted.`,
+            ? `Checked ${candidateRoutes.length} route(s); ${priorOutboundCount} earlier outbound call(s) originated from prior non-GET/test activity.${errNote}`
+            : `Checked ${candidateRoutes.length} static route(s) in passthrough mode; zero external HTTP calls emitted.${errNote}`,
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -119,9 +133,15 @@ export const outboundApiChaosCheck: CheckPlugin = {
 
     try {
       for (const outageMode of ['status-503', 'status-429'] as const) {
+        if (isSignalAborted(ctx.signal)) {
+          throw new Error('Outbound API chaos check aborted.');
+        }
         await cage.setChaosMode({ mode: outageMode });
 
         for (const route of outboundRoutes) {
+          if (isSignalAborted(ctx.signal)) {
+            throw new Error('Outbound API chaos check aborted.');
+          }
           const safeRoute = sanitizeForTerminal(route.routePath);
           const preCrashCount = ctx.serverLogs?.getCrashIndicators().length ?? 0;
 
@@ -155,6 +175,9 @@ export const outboundApiChaosCheck: CheckPlugin = {
               );
             }
           } catch (probeError: unknown) {
+            if (isSignalAborted(ctx.signal)) {
+              throw probeError;
+            }
             const detail = probeError instanceof Error ? probeError.message : String(probeError);
             affectedRoutes.add(safeRoute);
             failures.push(
@@ -164,10 +187,16 @@ export const outboundApiChaosCheck: CheckPlugin = {
         }
       }
 
+      if (isSignalAborted(ctx.signal)) {
+        throw new Error('Outbound API chaos check aborted.');
+      }
       await cage.setChaosMode({ mode: 'delay', delayMs: CHAOS_DELAY_MS });
       for (const route of outboundRoutes) {
+        if (isSignalAborted(ctx.signal)) {
+          throw new Error('Outbound API chaos check aborted.');
+        }
         const safeRoute = sanitizeForTerminal(route.routePath);
-        const beforeDelayIdx = cage.getOutboundEvents().length;
+        const beforeDelayCursor = cage.getOutboundCursor();
 
         try {
           const res = await probeHttp({
@@ -176,14 +205,18 @@ export const outboundApiChaosCheck: CheckPlugin = {
             method: 'GET',
             timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
           });
-          const delayEvents = cage.getOutboundEvents().slice(beforeDelayIdx);
+          const delayEvents = cage
+            .getOutboundEventsSince(beforeDelayCursor)
+            .filter((ev) => ev.chaosMode === 'delay');
           const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
           const unhandledStatus = isUnhandledChaosStatus(res.status);
           const unAbortedSlowCall = delayEvents.some(
             (ev) => !ev.aborted && ev.durationMs >= DELAY_HANG_THRESHOLD_MS,
           );
           const stalledWithoutTimeout =
-            delayEvents.length > 0 && res.durationMs >= DELAY_HANG_THRESHOLD_MS && delayEvents.every((ev) => !ev.aborted);
+            delayEvents.length > 0 &&
+            res.durationMs >= DELAY_HANG_THRESHOLD_MS &&
+            delayEvents.every((ev) => !ev.aborted);
 
           if (unhandledStatus || hasStackLeak || unAbortedSlowCall || stalledWithoutTimeout) {
             affectedRoutes.add(safeRoute);
@@ -198,6 +231,9 @@ export const outboundApiChaosCheck: CheckPlugin = {
             }
           }
         } catch (delayError: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw delayError;
+          }
           const detail = delayError instanceof Error ? delayError.message : String(delayError);
           affectedRoutes.add(safeRoute);
           failures.push(

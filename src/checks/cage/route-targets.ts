@@ -124,6 +124,11 @@ export function selectCageUploadExportPostTargets(
   return targets;
 }
 
+/** Returns true when an optional AbortSignal has transitioned to aborted (safe across await boundaries). */
+export function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 /** Abort-aware timer sleep used between load-wave cool-down windows. */
 export function sleepCancelable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted === true) {

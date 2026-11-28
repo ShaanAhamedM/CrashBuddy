@@ -1,49 +1,126 @@
+import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve, sep } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { getFsErrorCode } from '../../discovery/fs-utils.js';
 import type { CageFsWriteViolation } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, parseHttpBaseUrl, probeHttp } from '../http-probe.js';
 import { isLoopbackHostname } from '../load/local-guard.js';
 import {
+  isSignalAborted,
   selectCageApiGetTargets,
   selectCageUploadExportPostTargets,
 } from './route-targets.js';
 
 const CHECK_ID = 'cage/read-only-filesystem';
+const EXPECTED_REALPATH_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM']);
 
-function isAllowedFsPath(targetPath: string, rootDir: string): boolean {
+function resolveCanonicalPath(candidatePath: string): string {
+  const absPath = resolve(candidatePath);
+  const pending: string[] = [];
+  let cursor = absPath;
+
+  for (;;) {
+    try {
+      const canonicalBase = realpathSync(cursor);
+      return pending.length > 0 ? resolve(canonicalBase, ...pending.reverse()) : canonicalBase;
+    } catch (error: unknown) {
+      const code = getFsErrorCode(error);
+      if (code !== undefined && !EXPECTED_REALPATH_CODES.has(code)) {
+        return absPath;
+      }
+      const parent = dirname(cursor);
+      if (parent === cursor) {
+        return absPath;
+      }
+      pending.push(relative(parent, cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function isWithinPrefix(candidate: string, prefix: string): boolean {
+  if (prefix === sep) {
+    return candidate.startsWith(sep);
+  }
+  return candidate === prefix || candidate.startsWith(`${prefix}${sep}`);
+}
+
+/**
+ * Returns true if a reported write target path is permitted on serverless read-only filesystems
+ * (`.next/`, `os.tmpdir()`, or POSIX `/tmp` with symlink/realpath resolution, while still flagging
+ * non-`.next` writes inside `rootDir` even when `rootDir` itself lives under tmpdir).
+ */
+export function isAllowedServerlessFsPath(targetPath: string, rootDir: string): boolean {
   const normalized = targetPath.replace(/\\/g, '/');
   if (normalized === '.next' || normalized.startsWith('.next/')) {
     return true;
   }
 
-  const tmpResolved = resolve(tmpdir());
-  const targetAbs = normalized.startsWith('/') ? resolve(normalized) : resolve(rootDir, normalized);
-  if (targetAbs === tmpResolved || targetAbs.startsWith(`${tmpResolved}${sep}`)) {
+  const resolvedRoot = resolve(rootDir);
+  const canonicalRoot = resolveCanonicalPath(resolvedRoot);
+  const resolvedDotNext = resolve(resolvedRoot, '.next');
+  const canonicalDotNext = resolve(canonicalRoot, '.next');
+
+  const isRootedPath = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized);
+  const absTarget = isRootedPath ? resolve(normalized) : resolve(resolvedRoot, normalized);
+  const canonicalTarget = resolveCanonicalPath(absTarget);
+
+  if (
+    isWithinPrefix(absTarget, resolvedDotNext) ||
+    isWithinPrefix(canonicalTarget, canonicalDotNext)
+  ) {
     return true;
   }
 
-  const dotNextAbs = resolve(rootDir, '.next');
-  return targetAbs === dotNextAbs || targetAbs.startsWith(`${dotNextAbs}${sep}`);
+  const allowedTempRoots = new Set<string>([
+    resolve(tmpdir()),
+    resolveCanonicalPath(tmpdir()),
+  ]);
+  if (process.platform !== 'win32') {
+    allowedTempRoots.add(resolve('/tmp'));
+    allowedTempRoots.add(resolveCanonicalPath('/tmp'));
+  }
+
+  const rootEqualsTmp = Array.from(allowedTempRoots).some(
+    (tmpRoot) => resolvedRoot === tmpRoot || canonicalRoot === tmpRoot,
+  );
+  const insideProjectRoot =
+    !rootEqualsTmp &&
+    (isWithinPrefix(absTarget, resolvedRoot) || isWithinPrefix(canonicalTarget, canonicalRoot));
+  if (insideProjectRoot) {
+    return false;
+  }
+
+  for (const tmpRoot of allowedTempRoots) {
+    if (isWithinPrefix(absTarget, tmpRoot) || isWithinPrefix(canonicalTarget, tmpRoot)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
-async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<void> {
+async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<readonly string[]> {
+  const probeNotes: string[] = [];
   if (ctx.cage === undefined || ctx.localUrl === undefined) {
-    return;
+    return probeNotes;
   }
 
   let parsedUrl: URL;
   try {
     parsedUrl = parseHttpBaseUrl(ctx.localUrl);
   } catch (urlError: unknown) {
-    if (urlError instanceof Error) {
-      return;
-    }
-    return;
+    const detail = urlError instanceof Error ? urlError.message : String(urlError);
+    probeNotes.push(`skipped standalone route triggers (${sanitizeForTerminal(detail)})`);
+    return probeNotes;
   }
 
   for (const getRoute of selectCageApiGetTargets(ctx, 10)) {
+    if (isSignalAborted(ctx.signal)) {
+      throw new Error('Read-only filesystem check aborted.');
+    }
     try {
       await probeHttp({
         baseUrl: ctx.localUrl,
@@ -52,17 +129,22 @@ async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<void> 
         timeoutMs: 3_000,
       });
     } catch (probeError: unknown) {
-      if (probeError instanceof Error) {
-        continue;
+      if (isSignalAborted(ctx.signal)) {
+        throw probeError;
       }
+      const detail = probeError instanceof Error ? probeError.message : String(probeError);
+      probeNotes.push(`GET ${sanitizeForTerminal(getRoute)} probe failed (${sanitizeForTerminal(detail)})`);
     }
   }
 
   if (!isLoopbackHostname(parsedUrl.hostname) && ctx.allowRemoteLoad !== true) {
-    return;
+    return probeNotes;
   }
 
   for (const postRoute of selectCageUploadExportPostTargets(ctx, 5)) {
+    if (isSignalAborted(ctx.signal)) {
+      throw new Error('Read-only filesystem check aborted.');
+    }
     try {
       await probeHttp({
         baseUrl: ctx.localUrl,
@@ -73,14 +155,18 @@ async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<void> 
         timeoutMs: 3_000,
       });
     } catch (probeError: unknown) {
-      if (probeError instanceof Error) {
-        continue;
+      if (isSignalAborted(ctx.signal)) {
+        throw probeError;
       }
+      const detail = probeError instanceof Error ? probeError.message : String(probeError);
+      probeNotes.push(`POST ${sanitizeForTerminal(postRoute)} probe failed (${sanitizeForTerminal(detail)})`);
     }
   }
+
+  return probeNotes;
 }
 
-/** Detects writes outside `os.tmpdir()` and `.next/` that will fail with EROFS on serverless platforms. */
+/** Detects writes outside `os.tmpdir()`, POSIX `/tmp`, and `.next/` that fail with EROFS on serverless platforms. */
 export const readOnlyFilesystemCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Serverless Read-Only Filesystem Trap',
@@ -102,13 +188,14 @@ export const readOnlyFilesystemCheck: CheckPlugin = {
 
     let rawViolations = ctx.cage
       .getFsWriteViolations()
-      .filter((v) => !isAllowedFsPath(v.targetPath, ctx.targetPath));
+      .filter((v) => !isAllowedServerlessFsPath(v.targetPath, ctx.targetPath));
 
+    let probeNotes: readonly string[] = [];
     if (rawViolations.length === 0) {
-      await triggerStandaloneRoutesIfEmpty(ctx);
+      probeNotes = await triggerStandaloneRoutesIfEmpty(ctx);
       rawViolations = ctx.cage
         .getFsWriteViolations()
-        .filter((v) => !isAllowedFsPath(v.targetPath, ctx.targetPath));
+        .filter((v) => !isAllowedServerlessFsPath(v.targetPath, ctx.targetPath));
     }
 
     const deduped: CageFsWriteViolation[] = [];
@@ -152,12 +239,14 @@ export const readOnlyFilesystemCheck: CheckPlugin = {
       };
     }
 
+    const noteSuffix =
+      probeNotes.length > 0 ? ` (probe warnings: ${probeNotes.slice(0, 3).join('; ')})` : '';
     return {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
       summary: 'No forbidden project-directory filesystem writes detected during runtime audit.',
-      evidence: 'All observed app filesystem writes stayed within os.tmpdir() and .next/.',
+      evidence: `All observed app filesystem writes stayed within os.tmpdir(), /tmp, and .next/.${noteSuffix}`,
       durationMs: elapsedMs(startedAt),
     };
   },
