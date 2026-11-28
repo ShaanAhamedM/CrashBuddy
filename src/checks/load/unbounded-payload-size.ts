@@ -66,6 +66,14 @@ async function sendOversizedPayload(options: {
     let settled = false;
     let stopWriting = false;
     let responseReceived = false;
+    let pendingWriteErrorTimer: NodeJS.Timeout | undefined;
+
+    const clearWriteErrorTimer = (): void => {
+      if (pendingWriteErrorTimer !== undefined) {
+        clearTimeout(pendingWriteErrorTimer);
+        pendingWriteErrorTimer = undefined;
+      }
+    };
 
     const finishError = (err: unknown): void => {
       if (settled) {
@@ -73,6 +81,7 @@ async function sendOversizedPayload(options: {
       }
       settled = true;
       stopWriting = true;
+      clearWriteErrorTimer();
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
@@ -82,6 +91,7 @@ async function sendOversizedPayload(options: {
       }
       settled = true;
       stopWriting = true;
+      clearWriteErrorTimer();
       resolve(result);
     };
 
@@ -92,6 +102,7 @@ async function sendOversizedPayload(options: {
         headers: {
           'content-type': 'text/plain',
           'content-length': String(options.payloadBytes),
+          expect: '100-continue',
           connection: 'close',
         },
       },
@@ -119,20 +130,24 @@ async function sendOversizedPayload(options: {
         });
 
         res.on('close', () => {
-          if (res.complete) {
-            finishSuccess({
-              status: res.statusCode ?? 0,
-              bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
-            });
-          } else {
-            finishSuccess({
-              status: res.statusCode ?? 0,
-              bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
-            });
-          }
+          finishSuccess({
+            status: res.statusCode ?? 0,
+            bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
+          });
         });
 
-        res.on('error', (resError: Error) => {
+        res.on('error', (resError: NodeJS.ErrnoException) => {
+          if (
+            res.statusCode !== undefined &&
+            res.statusCode > 0 &&
+            (resError.code === 'ECONNRESET' || resError.code === 'EPIPE')
+          ) {
+            finishSuccess({
+              status: res.statusCode,
+              bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
+            });
+            return;
+          }
           finishError(resError);
         });
       },
@@ -147,34 +162,57 @@ async function sendOversizedPayload(options: {
     });
 
     req.on('error', (reqError: NodeJS.ErrnoException) => {
-      if (
-        responseReceived &&
-        (reqError.code === 'EPIPE' || reqError.code === 'ECONNRESET')
-      ) {
+      if (reqError.code === 'EPIPE' || reqError.code === 'ECONNRESET') {
+        stopWriting = true;
+        if (responseReceived) {
+          return;
+        }
+        // An early 413/400 response may already be buffered on the socket when the server
+        // closes the upload stream; allow one brief tick for the response parser before failing.
+        if (pendingWriteErrorTimer === undefined) {
+          pendingWriteErrorTimer = setTimeout(() => {
+            if (!responseReceived) {
+              finishError(reqError);
+            }
+          }, 25);
+        }
         return;
       }
       finishError(reqError);
     });
 
     let sent = 0;
-    const writeMore = (): void => {
-      while (!stopWriting && !settled && sent < options.payloadBytes) {
-        const remaining = options.payloadBytes - sent;
-        const chunk = remaining >= CHUNK_BYTES ? fullChunk : fullChunk.subarray(0, remaining);
-        sent += chunk.byteLength;
-        const canContinue = req.write(chunk);
-        if (!canContinue) {
-          req.once('drain', writeMore);
-          return;
-        }
+    const writeNextChunk = (): void => {
+      if (stopWriting || settled) {
+        return;
+      }
+      if (sent >= options.payloadBytes) {
+        req.end();
+        return;
       }
 
-      if (!stopWriting && !settled && sent >= options.payloadBytes) {
+      const remaining = options.payloadBytes - sent;
+      const chunk = remaining >= CHUNK_BYTES ? fullChunk : fullChunk.subarray(0, remaining);
+      sent += chunk.byteLength;
+      const canContinue = req.write(chunk);
+
+      if (sent >= options.payloadBytes) {
         req.end();
+        return;
+      }
+
+      if (canContinue) {
+        setImmediate(writeNextChunk);
+      } else {
+        req.once('drain', writeNextChunk);
       }
     };
 
-    writeMore();
+    req.once('continue', () => {
+      if (!stopWriting && !settled) {
+        setImmediate(writeNextChunk);
+      }
+    });
   });
 }
 
