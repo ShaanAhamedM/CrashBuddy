@@ -1,5 +1,7 @@
 import type { CheckRegistry } from '../core/registry.js';
 import type { CheckPlugin } from '../types/check.js';
+import { idorCrossAccountCheck } from './auth/idor-cross-account.js';
+import { privateCacheHeadersCheck } from './auth/private-cache-headers.js';
 import { clientBundleLeaksCheck } from './browser/client-bundle-leaks.js';
 import { interactiveUiChaosCheck } from './browser/interactive-ui-chaos.js';
 import { mobileAndNetworkChaosCheck } from './browser/mobile-and-network-chaos.js';
@@ -24,6 +26,8 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   openAdminRoutesCheck,
   unverifiedWebhooksCheck,
   failOpenProxyBypassCheck,
+  idorCrossAccountCheck,
+  privateCacheHeadersCheck,
   // Stateful concurrency checks run before malformed-JSON chaos fuzzing so wallet/resource state is intact.
   doubleSpendRaceCheck,
   missingRateLimitCheck,

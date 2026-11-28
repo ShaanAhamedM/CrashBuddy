@@ -16,7 +16,7 @@ import {
   redactSecretsInText,
   scanTextForSecrets,
 } from '../src/checks/browser/secret-scanner.js';
-import { registerDefaultChecks } from '../src/checks/index.js';
+import { DEFAULT_CHECK_PLUGINS, registerDefaultChecks } from '../src/checks/index.js';
 import { CheckRegistry } from '../src/core/registry.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextjs-server.js';
@@ -466,7 +466,7 @@ describe('Step 4C browser checks integration against test-fixtures/victim-app', 
         registerDefaultChecks(registry);
         const results = await registry.runAll(ctx);
 
-        expect(results).toHaveLength(16);
+        expect(results).toHaveLength(DEFAULT_CHECK_PLUGINS.length);
 
         // Bug 12A: /shop hydration mismatch + broken /does-not-exist.png + console.error
         const pageHealth = findResult(results, 'browser/page-health-and-hydration');
