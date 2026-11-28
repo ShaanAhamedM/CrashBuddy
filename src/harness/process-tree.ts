@@ -40,12 +40,12 @@ export interface ManagedProcess {
   stop(options?: StopProcessOptions): Promise<void>;
 }
 
-interface ActiveProcessEntry {
+export interface ShutdownHook {
   readonly stop: () => Promise<void>;
   readonly forceKillSync: () => void;
 }
 
-const activeProcesses = new Set<ActiveProcessEntry>();
+const activeProcesses = new Set<ShutdownHook>();
 let signalHandlersInstalled = false;
 let signalShutdownInProgress = false;
 
@@ -138,18 +138,33 @@ export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): vo
 /**
  * Waits for `promise` up to `timeoutMs`. Uses an unref'd timer that is always
  * cleared on settlement so it can never leak or keep the event loop alive.
+ * Rejections occurring before timeout propagate normally; late rejections after
+ * timeout are absorbed so they never become unhandled promise rejections.
  */
 export async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
   if (timeoutMs <= 0) {
+    void promise.catch((lateError: unknown) => {
+      return lateError;
+    });
     return false;
   }
 
   let timer: NodeJS.Timeout | undefined;
+  let didTimeOut = false;
   try {
     const timedOut = await Promise.race([
-      promise.then(() => false),
+      promise.then(
+        () => false,
+        (error: unknown) => {
+          if (didTimeOut) {
+            return true;
+          }
+          throw error;
+        },
+      ),
       new Promise<boolean>((resolve) => {
         timer = setTimeout(() => {
+          didTimeOut = true;
           resolve(true);
         }, timeoutMs);
         timer.unref();
@@ -267,16 +282,28 @@ function uninstallSignalHandlers(): void {
   process.off('exit', onProcessExit);
 }
 
-function registerActiveProcess(entry: ActiveProcessEntry): void {
+function registerActiveProcess(entry: ShutdownHook): void {
   activeProcesses.add(entry);
   installSignalHandlers();
 }
 
-function unregisterActiveProcess(entry: ActiveProcessEntry): void {
+function unregisterActiveProcess(entry: ShutdownHook): void {
   activeProcesses.delete(entry);
   if (activeProcesses.size === 0 && !signalShutdownInProgress) {
     uninstallSignalHandlers();
   }
+}
+
+/**
+ * Registers an external async resource (such as a Playwright BrowserSession) with the
+ * single process-wide SIGINT/SIGTERM/SIGHUP/exit shutdown coordinator. Returns an
+ * idempotent unregister function.
+ */
+export function registerShutdownHook(hook: ShutdownHook): () => void {
+  registerActiveProcess(hook);
+  return () => {
+    unregisterActiveProcess(hook);
+  };
 }
 
 /** Returns the count of currently tracked managed child processes (useful for diagnostics/tests). */
@@ -472,7 +499,7 @@ export function spawnManagedProcess(
     return stopPromise;
   };
 
-  const registryEntry: ActiveProcessEntry = {
+  const registryEntry: ShutdownHook = {
     stop: () => stop(),
     forceKillSync,
   };

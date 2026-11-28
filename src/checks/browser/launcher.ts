@@ -6,7 +6,8 @@ import {
   type Page,
 } from 'playwright';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
-import { waitWithTimeout } from '../../harness/process-tree.js';
+import { compareOrdinal } from '../../discovery/fs-utils.js';
+import { registerShutdownHook, waitWithTimeout } from '../../harness/process-tree.js';
 import type { CheckContext, CheckResult } from '../../types/check.js';
 import { elapsedMs, requireLocalUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
@@ -15,7 +16,8 @@ const BROWSER_CLOSE_TIMEOUT_MS = 5_000;
 const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_PAGE_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PUBLIC_ROUTES = 15;
-const ADMIN_ROUTE_PATTERN = /^\/(?:admin|internal|ops|staff)(?:\/|$)/i;
+
+const EXCLUDED_PUBLIC_SEGMENT_RE = /^(?:admin|admins|admin[-_].*|.*[-_]admin|internal|ops|staff)$/i;
 
 /**
  * Shared Playwright Chromium session that reuses one headless browser process
@@ -24,13 +26,21 @@ const ADMIN_ROUTE_PATTERN = /^\/(?:admin|internal|ops|staff)(?:\/|$)/i;
 export interface BrowserSession {
   /** Runs `fn` inside a fresh BrowserContext + Page that is guaranteed to close. */
   withPage<T>(fn: (page: Page) => Promise<T>, contextOptions?: BrowserContextOptions): Promise<T>;
-  /** Closes the underlying Chromium browser process and detaches signal handlers. */
+  /** Closes all active contexts, stops the Chromium browser, and unregisters shutdown hooks. */
   close(): Promise<void>;
 }
 
 export type BrowserTargetRequirement =
   | { readonly ok: true; readonly localUrl: string }
   | { readonly ok: false; readonly skippedResult: CheckResult };
+
+/** Parses a URL safely without throwing, returning undefined for non-URL strings. */
+export function parseUrlOrUndefined(raw: string): URL | undefined {
+  if (!URL.canParse(raw)) {
+    return undefined;
+  }
+  return new URL(raw);
+}
 
 function buildMissingChromiumError(error: unknown): Error {
   const detail = error instanceof Error ? error.message : String(error);
@@ -41,6 +51,20 @@ function buildMissingChromiumError(error: unknown): Error {
     );
   }
   return new Error(`Failed to launch headless Chromium: ${detail}`, { cause: error });
+}
+
+function attachDialogAutoDismiss(page: Page): void {
+  page.on('dialog', (dialog) => {
+    void dialog.dismiss().catch((dialogError: unknown) => {
+      const detail = dialogError instanceof Error ? dialogError.message : String(dialogError);
+      if (
+        !page.isClosed() &&
+        !/already handled|target page, context or browser has been closed/i.test(detail)
+      ) {
+        process.stderr.write(`Warning: failed to dismiss dialog: ${sanitizeForTerminal(detail)}\n`);
+      }
+    });
+  });
 }
 
 async function closeContextSafely(context: BrowserContext): Promise<void> {
@@ -85,62 +109,54 @@ async function runWithCleanup<T>(
 
 /**
  * Creates a lazy, leak-proof Chromium session reused across browser checks in one CLI run.
+ * Integrates with the unified process-wide shutdown coordinator so SIGINT/SIGTERM/SIGHUP
+ * waits for both the local server and Chromium to shut down cleanly.
  */
 export function createBrowserSession(): BrowserSession {
   let browserPromise: Promise<Browser> | undefined;
   let closingPromise: Promise<void> | undefined;
+  let unregisterShutdown: (() => void) | undefined;
   let closed = false;
-  let handlersAttached = false;
+  const activeContexts = new Set<BrowserContext>();
 
-  const onSignal = (signal: NodeJS.Signals): void => {
-    unregisterHandlers();
-    void close().finally(() => {
-      if (process.listenerCount(signal) === 0) {
-        try {
-          process.kill(process.pid, signal);
-        } catch (killError: unknown) {
-          const detail = killError instanceof Error ? killError.message : String(killError);
-          process.stderr.write(`Warning: failed to re-emit ${signal}: ${sanitizeForTerminal(detail)}\n`);
-        }
-      }
-    });
-  };
-
-  const onExit = (): void => {
-    unregisterHandlers();
-    void close();
-  };
-
-  const onSigInt = (): void => {
-    onSignal('SIGINT');
-  };
-  const onSigTerm = (): void => {
-    onSignal('SIGTERM');
-  };
-  const onSigHup = (): void => {
-    onSignal('SIGHUP');
-  };
-
-  function registerHandlers(): void {
-    if (handlersAttached) {
-      return;
+  function detachShutdownHook(): void {
+    if (unregisterShutdown !== undefined) {
+      unregisterShutdown();
+      unregisterShutdown = undefined;
     }
-    handlersAttached = true;
-    process.once('SIGINT', onSigInt);
-    process.once('SIGTERM', onSigTerm);
-    process.once('SIGHUP', onSigHup);
-    process.once('exit', onExit);
   }
 
-  function unregisterHandlers(): void {
-    if (!handlersAttached) {
+  function attachShutdownHook(): void {
+    if (unregisterShutdown !== undefined) {
       return;
     }
-    handlersAttached = false;
-    process.off('SIGINT', onSigInt);
-    process.off('SIGTERM', onSigTerm);
-    process.off('SIGHUP', onSigHup);
-    process.off('exit', onExit);
+    unregisterShutdown = registerShutdownHook({
+      stop: async () => {
+        try {
+          await close();
+        } catch (closeError: unknown) {
+          const detail = closeError instanceof Error ? closeError.message : String(closeError);
+          process.stderr.write(
+            `Warning: Chromium shutdown hook failed: ${sanitizeForTerminal(detail)}\n`,
+          );
+        }
+      },
+      forceKillSync: () => {
+        // Synchronous exit hook: mark closed so no new contexts launch and initiate best-effort close.
+        closed = true;
+        detachShutdownHook();
+        if (browserPromise !== undefined) {
+          void browserPromise
+            .then((browser) => (browser.isConnected() ? browser.close() : undefined))
+            .catch((err: unknown) => {
+              const detail = err instanceof Error ? err.message : String(err);
+              process.stderr.write(
+                `Warning: synchronous Chromium exit cleanup error: ${sanitizeForTerminal(detail)}\n`,
+              );
+            });
+        }
+      },
+    });
   }
 
   async function getBrowser(): Promise<Browser> {
@@ -148,7 +164,7 @@ export function createBrowserSession(): BrowserSession {
       throw new Error('Browser session has already been closed.');
     }
     if (browserPromise === undefined) {
-      registerHandlers();
+      attachShutdownHook();
       browserPromise = chromium
         .launch({
           headless: true,
@@ -158,7 +174,7 @@ export function createBrowserSession(): BrowserSession {
         })
         .catch((error: unknown) => {
           browserPromise = undefined;
-          unregisterHandlers();
+          detachShutdownHook();
           throw buildMissingChromiumError(error);
         });
     }
@@ -171,7 +187,7 @@ export function createBrowserSession(): BrowserSession {
     }
 
     closed = true;
-    unregisterHandlers();
+    detachShutdownHook();
 
     const activeBrowserPromise = browserPromise;
     browserPromise = undefined;
@@ -181,12 +197,21 @@ export function createBrowserSession(): BrowserSession {
     }
 
     closingPromise = (async () => {
+      // Close any still-open BrowserContexts before tearing down the browser process.
+      const lingeringContexts = Array.from(activeContexts);
+      activeContexts.clear();
+      if (lingeringContexts.length > 0) {
+        await Promise.allSettled(lingeringContexts.map((ctx) => closeContextSafely(ctx)));
+      }
+
       let browser: Browser | undefined;
       try {
         browser = await activeBrowserPromise;
       } catch (launchError: unknown) {
         const detail = launchError instanceof Error ? launchError.message : String(launchError);
-        process.stderr.write(`Warning: Chromium failed during startup cleanup: ${sanitizeForTerminal(detail)}\n`);
+        process.stderr.write(
+          `Warning: Chromium failed during startup cleanup: ${sanitizeForTerminal(detail)}\n`,
+        );
         return;
       }
 
@@ -206,19 +231,40 @@ export function createBrowserSession(): BrowserSession {
     contextOptions?: BrowserContextOptions,
   ): Promise<T> {
     const browser = await getBrowser();
+    if (closed) {
+      throw new Error('Browser session was closed before creating a BrowserContext.');
+    }
+
     const context =
       contextOptions !== undefined ? await browser.newContext(contextOptions) : await browser.newContext();
+
+    if (closed) {
+      await closeContextSafely(context);
+      throw new Error('Browser session was closed while creating a BrowserContext.');
+    }
+
+    activeContexts.add(context);
 
     return runWithCleanup(
       async () => {
         const page = await context.newPage();
         page.setDefaultNavigationTimeout(DEFAULT_PAGE_TIMEOUT_MS);
         page.setDefaultTimeout(DEFAULT_PAGE_TIMEOUT_MS);
-        page.on('dialog', (dialog) => {
-          void dialog.dismiss().catch((dialogError: unknown) => {
-            if (!page.isClosed()) {
-              const detail = dialogError instanceof Error ? dialogError.message : String(dialogError);
-              process.stderr.write(`Warning: failed to dismiss dialog: ${sanitizeForTerminal(detail)}\n`);
+        attachDialogAutoDismiss(page);
+
+        // Guard against unexpected popups (`window.open` / `target="_blank"`) that could open
+        // unhandled alert dialogs and freeze context teardown.
+        context.on('page', (popupPage: Page) => {
+          if (popupPage === page) {
+            return;
+          }
+          attachDialogAutoDismiss(popupPage);
+          void popupPage.close().catch((popupError: unknown) => {
+            const detail = popupError instanceof Error ? popupError.message : String(popupError);
+            if (!/target page, context or browser has been closed/i.test(detail)) {
+              process.stderr.write(
+                `Warning: failed to close popup page: ${sanitizeForTerminal(detail)}\n`,
+              );
             }
           });
         });
@@ -226,6 +272,7 @@ export function createBrowserSession(): BrowserSession {
         return fn(page);
       },
       async () => {
+        activeContexts.delete(context);
         await closeContextSafely(context);
       },
       'BrowserContext',
@@ -294,6 +341,13 @@ export function requireBrowserTarget(
   return { ok: true, localUrl: localReq.localUrl };
 }
 
+function hasExcludedPublicSegment(urlPath: string): boolean {
+  return urlPath
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .some((segment) => EXCLUDED_PUBLIC_SEGMENT_RE.test(segment));
+}
+
 /**
  * Selects non-dynamic, non-ignored, non-admin public page routes for headless browser exploration.
  */
@@ -315,7 +369,7 @@ export function selectPublicPageRoutes(
       normalized.includes('[') ||
       normalized === '/api' ||
       normalized.startsWith('/api/') ||
-      ADMIN_ROUTE_PATTERN.test(normalized) ||
+      hasExcludedPublicSegment(normalized) ||
       isRouteIgnored(normalized, ctx.ignoredRoutes) ||
       seen.has(normalized)
     ) {
@@ -328,7 +382,7 @@ export function selectPublicPageRoutes(
   unique.sort((a, b) => {
     if (a === '/') return -1;
     if (b === '/') return 1;
-    return a.localeCompare(b);
+    return compareOrdinal(a, b);
   });
 
   if (unique.length === 0 && !isRouteIgnored('/', ctx.ignoredRoutes)) {
@@ -339,9 +393,13 @@ export function selectPublicPageRoutes(
 }
 
 /**
- * Waits for network idle up to `timeoutMs`, tolerating timeout on pages with long-lived connections.
+ * Waits for network idle up to `timeoutMs`, tolerating timeout on pages with long-lived
+ * connections (polling, SSE, WebSockets) so browser checks never hang.
  */
 export async function waitForNetworkIdleBounded(page: Page, timeoutMs = 3_000): Promise<void> {
+  if (page.isClosed()) {
+    return;
+  }
   try {
     await page.waitForLoadState('networkidle', { timeout: timeoutMs });
   } catch (error: unknown) {

@@ -1,17 +1,24 @@
 import type { Page, Response } from 'playwright';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { waitWithTimeout } from '../../harness/process-tree.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 import {
+  parseUrlOrUndefined,
   requireBrowserTarget,
   selectPublicPageRoutes,
   waitForNetworkIdleBounded,
   withIsolatedPage,
 } from './launcher.js';
-import { type SecretFinding, scanTextForSecrets } from './secret-scanner.js';
+import {
+  redactSecretsInText,
+  scanTextForSecrets,
+  type SecretFinding,
+} from './secret-scanner.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const ASSET_BODY_READ_TIMEOUT_MS = 3_000;
 const SCANNABLE_RESOURCE_TYPES = new Set(['script', 'document', 'fetch', 'xhr']);
 
 interface StorageLike {
@@ -33,38 +40,58 @@ interface StorageSnapshotEntry {
   readonly value: string;
 }
 
-function isScannableSameOriginAsset(res: Response, targetOrigin: string, ignoredRoutes?: readonly string[]): boolean {
+interface StorageSnapshotResult {
+  readonly entries: readonly StorageSnapshotEntry[];
+  readonly warnings: readonly string[];
+}
+
+function isScannableSameOriginAsset(
+  res: Response,
+  targetOrigin: string,
+  ignoredRoutes?: readonly string[],
+): boolean {
   const status = res.status();
   if (status >= 300 && status < 400) {
     return false;
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(res.url());
-  } catch (urlError: unknown) {
-    void urlError;
+  const parsedUrl = parseUrlOrUndefined(res.url());
+  if (
+    parsedUrl === undefined ||
+    parsedUrl.origin !== targetOrigin ||
+    isRouteIgnored(parsedUrl.pathname, ignoredRoutes)
+  ) {
     return false;
   }
 
-  if (parsedUrl.origin !== targetOrigin || isRouteIgnored(parsedUrl.pathname, ignoredRoutes)) {
+  // Never attempt res.body() on Server-Sent Events streams, which remain open indefinitely.
+  const contentType = res.headers()['content-type'] ?? '';
+  if (/text\/event-stream/i.test(contentType)) {
     return false;
   }
 
   const resourceType = res.request().resourceType();
-  const isNextChunk = parsedUrl.pathname.startsWith('/_next/static/') && parsedUrl.pathname.endsWith('.js');
+  const isNextChunk =
+    parsedUrl.pathname.startsWith('/_next/static/') && parsedUrl.pathname.endsWith('.js');
   if (isNextChunk || SCANNABLE_RESOURCE_TYPES.has(resourceType)) {
     return true;
   }
 
-  const contentType = res.headers()['content-type'] ?? '';
   return /(?:javascript|ecmascript|html|x-component|json)/i.test(contentType);
 }
 
-async function inspectBrowserStorage(page: Page, route: string): Promise<readonly StorageSnapshotEntry[]> {
-  return page.evaluate((currentRoute: string) => {
-    const scope = globalThis as unknown as BrowserStorageGlobal;
+async function inspectBrowserStorage(page: Page, route: string): Promise<StorageSnapshotResult> {
+  return page.evaluate((currentRoute: string): StorageSnapshotResult => {
+    function isStorageGlobal(value: unknown): value is BrowserStorageGlobal {
+      return typeof value === 'object' && value !== null;
+    }
+
     const entries: StorageSnapshotEntry[] = [];
+    const warnings: string[] = [];
+    const root: unknown = globalThis;
+    if (!isStorageGlobal(root)) {
+      return { entries, warnings };
+    }
 
     const readStorage = (storage: StorageLike | undefined, label: string): void => {
       if (storage === undefined) {
@@ -85,15 +112,16 @@ async function inspectBrowserStorage(page: Page, route: string): Promise<readonl
           }
         }
       } catch (storageError: unknown) {
-        void storageError;
+        const detail = storageError instanceof Error ? storageError.message : String(storageError);
+        warnings.push(`${label} access denied on ${currentRoute}: ${detail}`);
       }
     };
 
-    readStorage(scope.localStorage, 'localStorage');
-    readStorage(scope.sessionStorage, 'sessionStorage');
+    readStorage(root.localStorage, 'localStorage');
+    readStorage(root.sessionStorage, 'sessionStorage');
 
     try {
-      const cookie = scope.document?.cookie ?? '';
+      const cookie = root.document?.cookie ?? '';
       if (cookie.trim() !== '') {
         entries.push({
           source: `document.cookie on ${currentRoute}`,
@@ -101,10 +129,11 @@ async function inspectBrowserStorage(page: Page, route: string): Promise<readonl
         });
       }
     } catch (cookieError: unknown) {
-      void cookieError;
+      const detail = cookieError instanceof Error ? cookieError.message : String(cookieError);
+      warnings.push(`document.cookie access denied on ${currentRoute}: ${detail}`);
     }
 
-    return entries;
+    return { entries, warnings };
   }, route);
 }
 
@@ -125,6 +154,7 @@ export const clientBundleLeaksCheck: CheckPlugin = {
     const scannedAssetUrls = new Set<string>();
     const allFindings: SecretFinding[] = [];
     const seenFindingKeys = new Set<string>();
+    const navigationErrors: string[] = [];
 
     const appendFindings = (items: readonly SecretFinding[]): void => {
       for (const item of items) {
@@ -137,10 +167,11 @@ export const clientBundleLeaksCheck: CheckPlugin = {
     };
 
     for (const route of routes) {
+      const safeRoute = sanitizeForTerminal(route);
       await withIsolatedPage(ctx, async (page) => {
         const pendingAssetScans: Promise<void>[] = [];
 
-        page.on('response', (res: Response) => {
+        const onResponse = (res: Response): void => {
           if (!isScannableSameOriginAsset(res, targetOrigin, ctx.ignoredRoutes)) {
             return;
           }
@@ -160,26 +191,38 @@ export const clientBundleLeaksCheck: CheckPlugin = {
 
           const scanPromise = (async () => {
             try {
-              const bodyBuffer = await res.body();
+              let bodyBuffer: Buffer | undefined;
+              const readCompleted = await waitWithTimeout(
+                res.body().then((buf) => {
+                  bodyBuffer = buf;
+                }),
+                ASSET_BODY_READ_TIMEOUT_MS,
+              );
+              if (!readCompleted || bodyBuffer === undefined) {
+                return;
+              }
               const bounded =
                 bodyBuffer.byteLength > MAX_RESPONSE_BYTES
                   ? bodyBuffer.subarray(0, MAX_RESPONSE_BYTES)
                   : bodyBuffer;
               const text = bounded.toString('utf8');
-              const pathname = new URL(resUrl).pathname;
-              appendFindings(scanTextForSecrets(text, pathname));
+              const parsed = parseUrlOrUndefined(resUrl);
+              const assetSource = parsed !== undefined ? parsed.pathname : resUrl;
+              appendFindings(scanTextForSecrets(text, assetSource));
             } catch (readError: unknown) {
               const detail = readError instanceof Error ? readError.message : String(readError);
-              if (!/closed|unavailable|evicted|protocol error/i.test(detail)) {
+              if (!/closed|unavailable|evicted|protocol error|no resource with given identifier/i.test(detail)) {
                 process.stderr.write(
-                  `Warning: failed to read browser response body: ${sanitizeForTerminal(detail)}\n`,
+                  `Warning: failed to read browser response body: ${redactSecretsInText(detail)}\n`,
                 );
               }
             }
           })();
 
           pendingAssetScans.push(scanPromise);
-        });
+        };
+
+        page.on('response', onResponse);
 
         const targetUrl = resolveSafeProbeUrl(requirement.localUrl, route);
         try {
@@ -187,41 +230,68 @@ export const clientBundleLeaksCheck: CheckPlugin = {
           await waitForNetworkIdleBounded(page, 2_500);
           await page.waitForTimeout(150);
 
-          const storageEntries = await inspectBrowserStorage(page, route);
-          for (const entry of storageEntries) {
+          const snapshot = await inspectBrowserStorage(page, safeRoute);
+          for (const entry of snapshot.entries) {
             appendFindings(scanTextForSecrets(entry.value, entry.source));
           }
+          for (const warning of snapshot.warnings) {
+            process.stderr.write(`Warning: ${redactSecretsInText(warning)}\n`);
+          }
+        } catch (navError: unknown) {
+          const detail = navError instanceof Error ? navError.message : String(navError);
+          navigationErrors.push(`${safeRoute}: ${redactSecretsInText(detail)}`);
         } finally {
+          page.off('response', onResponse);
           await Promise.allSettled(pendingAssetScans);
         }
       });
     }
 
-    if (allFindings.length === 0) {
+    if (allFindings.length > 0) {
+      const evidenceLines = allFindings
+        .slice(0, 20)
+        .map(
+          (finding) =>
+            `[${finding.kind}] ${sanitizeForTerminal(finding.redacted)} in ${redactSecretsInText(finding.source)}`,
+        );
+      if (navigationErrors.length > 0) {
+        evidenceLines.push(`Navigation errors: ${navigationErrors.join('; ')}`);
+      }
+      const affectedSources = Array.from(
+        new Set(allFindings.map((f) => redactSecretsInText(f.source))),
+      );
+
       return {
         id: 'browser/client-bundle-leaks',
-        passed: true,
-        severity: 'info',
-        summary: `Scanned ${String(scannedAssetUrls.size)} loaded client asset(s) and browser storage across ${String(routes.length)} route(s) with zero leaked secret signatures.`,
-        evidence: `Clean routes checked: ${routes.join(', ')}`,
+        passed: false,
+        severity: 'critical',
+        summary: `Exposed ${String(allFindings.length)} secret signature(s) in client-delivered assets or browser storage.`,
+        evidence: evidenceLines.join('\n'),
+        affectedTarget: affectedSources.join(', '),
+        fixHint:
+          'Remove secret keys from client components and NEXT_PUBLIC_* environment variables immediately, rotate the exposed credentials, and access secrets only inside server-only handlers or Server Actions.',
         durationMs: elapsedMs(startedAt),
       };
     }
 
-    const evidenceLines = allFindings
-      .slice(0, 20)
-      .map((finding) => `[${finding.kind}] ${finding.redacted} in ${sanitizeForTerminal(finding.source)}`);
-    const affectedSources = Array.from(new Set(allFindings.map((f) => sanitizeForTerminal(f.source))));
+    if (navigationErrors.length > 0) {
+      return {
+        id: 'browser/client-bundle-leaks',
+        passed: false,
+        severity: 'high',
+        summary: `Failed to navigate ${String(navigationErrors.length)} of ${String(routes.length)} route(s) during client bundle secret scan.`,
+        evidence: navigationErrors.join('; '),
+        fixHint: 'Verify all public routes render reliably so client bundles and browser storage can be inspected.',
+        durationMs: elapsedMs(startedAt),
+      };
+    }
 
     return {
       id: 'browser/client-bundle-leaks',
-      passed: false,
-      severity: 'critical',
-      summary: `Exposed ${String(allFindings.length)} secret signature(s) in client-delivered assets or browser storage.`,
-      evidence: evidenceLines.join('\n'),
-      affectedTarget: affectedSources.join(', '),
-      fixHint:
-        'Remove secret keys from client components and NEXT_PUBLIC_* environment variables immediately, rotate the exposed credentials, and access secrets only inside server-only handlers or Server Actions.',
+      passed: true,
+      severity: 'info',
+      summary: `Scanned ${String(scannedAssetUrls.size)} loaded client asset(s) and browser storage across ${String(routes.length)} route(s) with zero leaked secret signatures.`,
+      evidence: `Clean routes checked: ${routes.map(sanitizeForTerminal).join(', ')}`,
       durationMs: elapsedMs(startedAt),
     };
   },

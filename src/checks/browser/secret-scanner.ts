@@ -1,12 +1,20 @@
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
+
 const MAX_FINDINGS_PER_SCAN = 20;
 
 const KNOWN_SECRET_PREFIX_RE =
-  /^(sk_live_|sk_test_|rk_live_|rk_test_|sk-proj-|sk-ant-|github_pat_|gh[pousr]_|AKIA|supabase_service_role_)/;
+  /^(sk_live_|sk_test_|rk_live_|rk_test_|sk-proj-|sk-ant-|github_pat_|gh[pousr]_|AKIA|supabase_service_role_|sb_secret_)/i;
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 
+// Matches quoted JS/JSON assignments (`SERVICE_ROLE_KEY: "token"`) or `KEY=token` storage pairs.
 const CONTEXTUAL_SUPABASE_SERVICE_ROLE_RE =
-  /\b[A-Z0-9_]*SERVICE_ROLE(?:_KEY)?\b["'`\s:=]{1,8}(["'`]?)([A-Za-z0-9._-]{16,})\1/gi;
+  /\b[A-Z0-9_]*SERVICE_ROLE(?:_KEY)?\b(?:\s*[:=]\s*(["'`])([A-Za-z0-9._-]{16,})\1|=\s*([A-Za-z0-9._-]{16,})(?=[\s;,&]|$))/gi;
+
+const NON_SECRET_PLACEHOLDER_RE =
+  /^(?:undefined|null|true|false|process\.env|import\.meta|globalthis|window\.|placeholder|your[_-]|example[_-]|replace[_-]|missing|not[_-]configured|configure[_-])/i;
+
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 
 interface SecretPatternRule {
   readonly kind: string;
@@ -32,11 +40,11 @@ const DIRECT_SECRET_RULES: readonly SecretPatternRule[] = [
   },
   {
     kind: 'Private Key PEM Block',
-    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/g,
+    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g,
   },
   {
     kind: 'Supabase Service Role Key',
-    regex: /\bsupabase_service_role_[A-Za-z0-9_-]{8,}\b/gi,
+    regex: /\b(?:supabase_service_role_[A-Za-z0-9_-]{8,}|sb_secret_[A-Za-z0-9_-]{16,})\b/gi,
   },
 ];
 
@@ -46,8 +54,13 @@ export interface SecretFinding {
   readonly redacted: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
- * Redacts a raw secret token while preserving a short type prefix and the final two characters.
+ * Redacts a raw secret token while preserving a short type prefix and (only when enough
+ * characters remain masked) the final two characters. Output is terminal-sanitized.
  */
 export function redactSecret(raw: string): string {
   const trimmed = raw.trim();
@@ -61,85 +74,135 @@ export function redactSecret(raw: string): string {
   const prefixMatch = KNOWN_SECRET_PREFIX_RE.exec(trimmed);
   const prefix =
     prefixMatch?.[1] ?? trimmed.slice(0, Math.min(6, Math.max(2, Math.floor(trimmed.length / 4))));
-  const suffix = trimmed.length > prefix.length + 4 ? trimmed.slice(-2) : '';
-  return `${prefix}***${suffix}`;
+  // Only expose trailing 2 characters when at least 6 characters of secret material are masked.
+  const suffix = trimmed.length >= prefix.length + 8 ? trimmed.slice(-2) : '';
+  return sanitizeForTerminal(`${prefix}***${suffix}`);
+}
+
+/**
+ * Scrubs any secret signatures embedded inside arbitrary strings (such as storage key names,
+ * URLs, or error messages) so raw secret material can never leak into evidence or logs.
+ */
+export function redactSecretsInText(text: string): string {
+  if (text.length === 0) {
+    return text;
+  }
+
+  let scrubbed = text;
+  for (const rule of DIRECT_SECRET_RULES) {
+    const cloned = new RegExp(rule.regex.source, rule.regex.flags);
+    scrubbed = scrubbed.replace(cloned, (match) => redactSecret(match));
+  }
+
+  const jwtClone = new RegExp(JWT_RE.source, JWT_RE.flags);
+  scrubbed = scrubbed.replace(jwtClone, (token) =>
+    isSupabaseServiceRoleJwt(token) ? redactSecret(token) : token,
+  );
+
+  return sanitizeForTerminal(scrubbed);
 }
 
 function isSupabaseServiceRoleJwt(jwt: string): boolean {
   const parts = jwt.split('.');
   const payloadSegment = parts[1];
-  if (payloadSegment === undefined) {
+  if (payloadSegment === undefined || !BASE64URL_RE.test(payloadSegment)) {
     return false;
   }
 
+  const padded = payloadSegment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLength = (4 - (padded.length % 4)) % 4;
+  const decoded = Buffer.from(`${padded}${'='.repeat(padLength)}`, 'base64').toString('utf8');
+
   try {
-    const padded = payloadSegment.replace(/-/g, '+').replace(/_/g, '/');
-    const padLength = (4 - (padded.length % 4)) % 4;
-    const decoded = Buffer.from(`${padded}${'='.repeat(padLength)}`, 'base64').toString('utf8');
-    return /"role"\s*:\s*"service_role"/i.test(decoded);
-  } catch (decodeError: unknown) {
-    void decodeError;
+    const parsed: unknown = JSON.parse(decoded);
+    return (
+      isRecord(parsed) &&
+      typeof parsed['role'] === 'string' &&
+      parsed['role'].toLowerCase() === 'service_role'
+    );
+  } catch (parseError: unknown) {
+    if (parseError instanceof SyntaxError) {
+      return false;
+    }
+    throw new Error('Unexpected failure parsing JWT payload during secret scan.', {
+      cause: parseError,
+    });
+  }
+}
+
+function looksLikeContextualSecretValue(candidate: string): boolean {
+  if (NON_SECRET_PLACEHOLDER_RE.test(candidate)) {
     return false;
   }
+  if (/^(?:eyJ|sb_secret_|sbp_|supabase_service_role_)/i.test(candidate)) {
+    return true;
+  }
+  // Reject plain camelCase JS identifiers or snake_case English labels that lack digits.
+  return /\d/.test(candidate);
 }
 
 function recordFinding(
   findings: SecretFinding[],
   seenKeys: Set<string>,
   kind: string,
-  source: string,
+  safeSource: string,
   rawSecret: string,
 ): void {
   if (findings.length >= MAX_FINDINGS_PER_SCAN) {
     return;
   }
   const redacted = redactSecret(rawSecret);
-  const dedupeKey = `${kind}|${source}|${redacted}`;
+  const dedupeKey = `${kind}|${safeSource}|${redacted}`;
   if (seenKeys.has(dedupeKey)) {
     return;
   }
   seenKeys.add(dedupeKey);
-  findings.push({ kind, source, redacted });
+  findings.push({ kind, source: safeSource, redacted });
 }
 
 /**
  * Scans client-facing text for leaked secret tokens and returns strictly redacted findings.
+ * Both `redacted` and `source` are scrubbed so raw secrets can never escape via storage keys or URLs.
  */
 export function scanTextForSecrets(text: string, source: string): readonly SecretFinding[] {
   if (text.length === 0) {
     return [];
   }
 
+  const safeSource = redactSecretsInText(source);
   const findings: SecretFinding[] = [];
   const seenKeys = new Set<string>();
 
   for (const rule of DIRECT_SECRET_RULES) {
-    rule.regex.lastIndex = 0;
-    let match = rule.regex.exec(text);
+    const regex = new RegExp(rule.regex.source, rule.regex.flags);
+    let match = regex.exec(text);
     while (match !== null && findings.length < MAX_FINDINGS_PER_SCAN) {
-      recordFinding(findings, seenKeys, rule.kind, source, match[0]);
-      match = rule.regex.exec(text);
+      recordFinding(findings, seenKeys, rule.kind, safeSource, match[0]);
+      match = regex.exec(text);
     }
   }
 
-  CONTEXTUAL_SUPABASE_SERVICE_ROLE_RE.lastIndex = 0;
-  let envMatch = CONTEXTUAL_SUPABASE_SERVICE_ROLE_RE.exec(text);
+  const contextualRe = new RegExp(
+    CONTEXTUAL_SUPABASE_SERVICE_ROLE_RE.source,
+    CONTEXTUAL_SUPABASE_SERVICE_ROLE_RE.flags,
+  );
+  let envMatch = contextualRe.exec(text);
   while (envMatch !== null && findings.length < MAX_FINDINGS_PER_SCAN) {
-    const capturedToken = envMatch[2];
-    if (capturedToken !== undefined && !/^(?:undefined|null|true|false|process\.env)/i.test(capturedToken)) {
-      recordFinding(findings, seenKeys, 'Supabase Service Role Key', source, capturedToken);
+    const capturedToken = envMatch[2] ?? envMatch[3];
+    if (capturedToken !== undefined && looksLikeContextualSecretValue(capturedToken)) {
+      recordFinding(findings, seenKeys, 'Supabase Service Role Key', safeSource, capturedToken);
     }
-    envMatch = CONTEXTUAL_SUPABASE_SERVICE_ROLE_RE.exec(text);
+    envMatch = contextualRe.exec(text);
   }
 
-  JWT_RE.lastIndex = 0;
-  let jwtMatch = JWT_RE.exec(text);
+  const jwtRe = new RegExp(JWT_RE.source, JWT_RE.flags);
+  let jwtMatch = jwtRe.exec(text);
   while (jwtMatch !== null && findings.length < MAX_FINDINGS_PER_SCAN) {
     const token = jwtMatch[0];
     if (isSupabaseServiceRoleJwt(token)) {
-      recordFinding(findings, seenKeys, 'Supabase Service Role JWT', source, token);
+      recordFinding(findings, seenKeys, 'Supabase Service Role JWT', safeSource, token);
     }
-    jwtMatch = JWT_RE.exec(text);
+    jwtMatch = jwtRe.exec(text);
   }
 
   return findings;

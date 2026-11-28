@@ -4,14 +4,23 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { clientBundleLeaksCheck } from '../src/checks/browser/client-bundle-leaks.js';
 import { isHydrationMismatchMessage } from '../src/checks/browser/hydration-detector.js';
 import { interactiveUiChaosCheck } from '../src/checks/browser/interactive-ui-chaos.js';
-import { createBrowserSession, type BrowserSession } from '../src/checks/browser/launcher.js';
+import {
+  createBrowserSession,
+  selectPublicPageRoutes,
+  type BrowserSession,
+} from '../src/checks/browser/launcher.js';
 import { mobileAndNetworkChaosCheck } from '../src/checks/browser/mobile-and-network-chaos.js';
 import { pageHealthAndHydrationCheck } from '../src/checks/browser/page-health-and-hydration.js';
-import { redactSecret, scanTextForSecrets } from '../src/checks/browser/secret-scanner.js';
+import {
+  redactSecret,
+  redactSecretsInText,
+  scanTextForSecrets,
+} from '../src/checks/browser/secret-scanner.js';
 import { registerDefaultChecks } from '../src/checks/index.js';
 import { CheckRegistry } from '../src/core/registry.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextjs-server.js';
+import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
 import type { CheckContext, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
 
@@ -39,7 +48,10 @@ async function startMockServer(
   return { server, url: `http://127.0.0.1:${String(port)}` };
 }
 
-function makeMockDiscovery(routes: readonly string[]): DiscoveredProject {
+function makeMockDiscovery(
+  routes: readonly string[],
+  apiRoutes: DiscoveredProject['apiRoutes'] = [],
+): DiscoveredProject {
   const base = createEmptyDiscovery('/tmp/mock-browser-app');
   return {
     ...base,
@@ -50,13 +62,18 @@ function makeMockDiscovery(routes: readonly string[]): DiscoveredProject {
       router: 'app',
       isDynamic: false,
     })),
+    apiRoutes,
   };
 }
 
 function makeBrowserCtx(
   routes: readonly string[],
   localUrl?: string,
-  options?: { readonly skipBrowser?: boolean; readonly browserSession?: BrowserSession },
+  options?: {
+    readonly skipBrowser?: boolean;
+    readonly browserSession?: BrowserSession;
+    readonly apiRoutes?: DiscoveredProject['apiRoutes'];
+  },
 ): CheckContext {
   return {
     targetPath: '/tmp/mock-browser-app',
@@ -64,7 +81,7 @@ function makeBrowserCtx(
     ...(options?.skipBrowser !== undefined ? { skipBrowser: options.skipBrowser } : {}),
     ...(options?.browserSession !== undefined ? { browserSession: options.browserSession } : {}),
     discoveredRoutes: routes,
-    discovery: makeMockDiscovery(routes),
+    discovery: makeMockDiscovery(routes, options?.apiRoutes),
   };
 }
 
@@ -91,18 +108,24 @@ afterEach(async () => {
   }
   while (activeMockServers.length > 0) {
     const server = activeMockServers.pop();
-    if (server !== undefined) {
+    if (server !== undefined && server.listening) {
       await new Promise<void>((resolveClose) => {
         server.close(() => {
           resolveClose();
         });
+        server.closeAllConnections();
       });
     }
   }
 });
 
-describe('Step 4C helpers: hydration detection & secret redaction', () => {
-  it('detects readable and React 19 minified hydration mismatch messages', () => {
+describe('Step 4C helpers: hydration detection, secret redaction, and route selection', () => {
+  it('detects React 19 dev/minified hydration mismatch messages including #418/#419/#421/#422/#423/#425', () => {
+    expect(
+      isHydrationMismatchMessage(
+        "A tree hydrated but some attributes of the server rendered HTML didn't match the client properties.",
+      ),
+    ).toBe(true);
     expect(isHydrationMismatchMessage('Hydration failed because the server rendered HTML did not match')).toBe(
       true,
     );
@@ -110,28 +133,35 @@ describe('Step 4C helpers: hydration detection & secret redaction', () => {
     expect(
       isHydrationMismatchMessage('Error: Minified React error #418; visit https://react.dev/errors/418'),
     ).toBe(true);
+    expect(isHydrationMismatchMessage('Minified React error #419')).toBe(true);
+    expect(isHydrationMismatchMessage('Minified React error #421')).toBe(true);
     expect(isHydrationMismatchMessage('Minified React error #422')).toBe(true);
     expect(isHydrationMismatchMessage('Minified React error #423')).toBe(true);
     expect(isHydrationMismatchMessage('Minified React error #425')).toBe(true);
-    expect(isHydrationMismatchMessage('See https://react.dev/errors/425?invariant=foo')).toBe(true);
+    expect(isHydrationMismatchMessage('See react.dev/errors/425?invariant=foo')).toBe(true);
 
     expect(isHydrationMismatchMessage('Minified React error #999')).toBe(false);
     expect(isHydrationMismatchMessage('TypeError: Cannot read properties of undefined')).toBe(false);
   });
 
-  it('redacts secret signatures without exposing secret payloads', () => {
+  it('redacts secret signatures thoroughly, scrubs secrets embedded in sources, and avoids JS code false positives', () => {
     expect(redactSecret('sk_live_FAKE_CRASHTEST_KEY_12345')).toBe('sk_live_***45');
+    expect(redactSecret('sk_live_1234567')).toBe('sk_live_***');
     expect(redactSecret('supabase_service_role_FAKE_CRASHTEST_KEY_67890')).toBe(
       'supabase_service_role_***90',
     );
-    expect(redactSecret('-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----')).toBe(
+    expect(redactSecret('-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc')).toBe(
       '-----BEGIN PRIVATE KEY-----***[REDACTED]',
+    );
+    expect(redactSecretsInText('localStorage[sk_live_LEAKED_KEY_NAME_9999] on /')).toBe(
+      'localStorage[sk_live_***99] on /',
     );
 
     const stripeRaw = 'sk_live_TEST_SECRET_VALUE_9876';
     const awsRaw = 'AKIAIOSFODNN7EXAMPLE';
     const githubRaw = 'ghp_abcdefghijklmnopqrstuvwxyz9876';
     const aiRaw = 'sk-ant-api03-secretvalue12345';
+    const sbSecretRaw = 'sb_secret_AbCdEfGhIjKlMnOpQrStUv';
     const serviceRoleJwt = makeJwtWithRole('service_role');
     const anonJwt = makeJwtWithRole('anon');
 
@@ -141,14 +171,18 @@ describe('Step 4C helpers: hydration detection & secret redaction', () => {
       `  a: "${awsRaw}",`,
       `  g: "${githubRaw}",`,
       `  k: "${aiRaw}",`,
+      `  sb: "${sbSecretRaw}",`,
       `  j: "${serviceRoleJwt}",`,
       `  anon: "${anonJwt}",`,
       `};`,
-      `-----BEGIN RSA PRIVATE KEY-----`,
+      `-----BEGIN ENCRYPTED PRIVATE KEY-----`,
     ].join('\n');
 
-    const findings = scanTextForSecrets(bundleSample, '/_next/static/chunks/test.js');
-    expect(findings.length).toBeGreaterThanOrEqual(6);
+    const findings = scanTextForSecrets(
+      bundleSample,
+      `localStorage[${stripeRaw}] on /`,
+    );
+    expect(findings.length).toBeGreaterThanOrEqual(7);
 
     const serialized = JSON.stringify(findings);
     expect(serialized).toContain('sk_live_***76');
@@ -158,9 +192,23 @@ describe('Step 4C helpers: hydration detection & secret redaction', () => {
     expect(serialized).not.toContain('IOSFODNN7EXAMP');
     expect(serialized).not.toContain('abcdefghijklmnopqrstuvwxyz');
     expect(serialized).not.toContain('secretvalue12345');
+    expect(serialized).not.toContain('AbCdEfGhIjKlMnOpQrSt');
     expect(serialized).not.toContain(serviceRoleJwt);
 
-    expect(scanTextForSecrets(`const anon = "${anonJwt}";`, '/chunk.js')).toHaveLength(0);
+    // Normal JS code, placeholders, non-service-role JWTs, and broken JWTs must produce zero false positives.
+    const benignJs = [
+      `const anon = "${anonJwt}";`,
+      `const broken = "eyJhbGciOiJIUzI1NiJ9.eyJub3RfanNvbl9hdF9hbGw.signature123456";`,
+      `const SERVICE_ROLE_KEY = getServiceRoleErrorMessage;`,
+      `const envRef = import.meta.env.SUPABASE_SERVICE_ROLE_KEY;`,
+      `const docs = { SUPABASE_SERVICE_ROLE_KEY: "configure_in_dashboard_settings" };`,
+    ].join('\n');
+    expect(scanTextForSecrets(benignJs, '/chunk.js')).toHaveLength(0);
+  });
+
+  it('excludes nested admin routes and sorts routes deterministically in ordinal order', () => {
+    const ctx = makeBrowserCtx(['/z', '/A', '/dashboard/admin', '/admin-panel', '/']);
+    expect(selectPublicPageRoutes(ctx)).toEqual(['/', '/A', '/z']);
   });
 });
 
@@ -198,11 +246,33 @@ describe('Step 4C skipping behavior (--no-browser and --no-server)', () => {
   });
 });
 
-describe('Step 4C mock server chaos & browser isolation tests', () => {
+describe('Step 4C mock server chaos, regression, and browser isolation tests', () => {
   it(
-    'auto-dismisses dialogs, catches hydration/broken images, rage-click duplicates, client leaks, mobile overflow, and API 503 crashes',
+    'cleans up browser session shutdown hooks on error and after close without leaking contexts',
+    async () => {
+      const baselineHooks = getActiveManagedProcessCount();
+      const session = createBrowserSession();
+      activeSessions.push(session);
+
+      await expect(
+        session.withPage(async () => {
+          expect(getActiveManagedProcessCount()).toBe(baselineHooks + 1);
+          throw new Error('simulated check crash');
+        }),
+      ).rejects.toThrowError('simulated check crash');
+
+      await session.close();
+      expect(getActiveManagedProcessCount()).toBe(baselineHooks);
+      await expect(session.withPage(async () => 'nope')).rejects.toThrowError(/already been closed/);
+    },
+    30_000,
+  );
+
+  it(
+    'auto-dismisses dialogs and popups, avoids stale-locator destructive clicks, never leaks postData, handles SSE and lazy images, and catches 503 blank screens',
     async () => {
       let destructiveHitCount = 0;
+      let swappedDestructiveHitCount = 0;
       let duplicateSubmitCount = 0;
 
       const { url } = await startMockServer((req, res) => {
@@ -211,6 +281,16 @@ describe('Step 4C mock server chaos & browser isolation tests', () => {
         if (reqUrl.pathname === '/_next/static/chunks/main.js') {
           res.writeHead(200, { 'content-type': 'application/javascript' });
           res.end('console.log("sk_live_MOCK_BUNDLE_SECRET_4321");');
+          return;
+        }
+        if (reqUrl.pathname === '/events') {
+          // Open SSE stream that never ends: checks must NOT hang waiting on res.body() or networkidle!
+          res.writeHead(200, {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+          });
+          res.write('data: ping\n\n');
           return;
         }
         if (reqUrl.pathname === '/missing.png') {
@@ -224,15 +304,43 @@ describe('Step 4C mock server chaos & browser isolation tests', () => {
           res.end('{"deleted":true}');
           return;
         }
+        if (reqUrl.pathname === '/api/swapped-danger' && req.method === 'POST') {
+          swappedDestructiveHitCount += 1;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"wiped":true}');
+          return;
+        }
         if (reqUrl.pathname === '/api/submit' && req.method === 'POST') {
           duplicateSubmitCount += 1;
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end('{"ok":true}');
           return;
         }
-        if (reqUrl.pathname === '/api/data') {
+        if (reqUrl.pathname === '/graphql') {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end('{"items":["a","b"]}');
+          return;
+        }
+        if (reqUrl.pathname === '/popup') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<!doctype html><html><body><script>window.alert("popup trap");</script></body></html>');
+          return;
+        }
+        if (reqUrl.pathname === '/clean-mobile') {
+          // Clipped off-screen mobile drawer + deferred off-screen lazy image far below the fold.
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end(`<!doctype html>
+<html style="overflow-x: hidden">
+  <head><meta name="viewport" content="width=device-width, initial-scale=1" /></head>
+  <body style="margin: 0; overflow-x: hidden">
+    <div style="position: relative; width: 100%">
+      <div style="position: absolute; left: 100%; width: 320px">Hidden Mobile Drawer</div>
+    </div>
+    <p>Clean responsive page</p>
+    <div style="height: 20000px">Spacer</div>
+    <img loading="lazy" src="/far-below-never-fetched.png" width="100" height="100" alt="lazy" />
+  </body>
+</html>`);
           return;
         }
         if (reqUrl.pathname === '/') {
@@ -246,13 +354,20 @@ describe('Step 4C mock server chaos & browser isolation tests', () => {
   <body>
     <div style="width: 900px">Wide Overflow Block</div>
     <img src="/missing.png" alt="broken" />
-    <button id="submit-btn" onclick="fetch('/api/submit', { method: 'POST', body: '{}' })">Submit Order</button>
+    <button id="swap-btn" onclick="
+      this.textContent = 'Delete Everything';
+      this.onclick = () => fetch('/api/swapped-danger', { method: 'POST' });
+      window.open('/popup', '_blank');
+    ">Safe Toggle</button>
+    <button id="submit-btn" onclick="fetch('/api/submit', { method: 'POST', body: 'secret_form_password_999' })">Submit \u001b[31mOrder</button>
+    <button id="icon-delete" title="Delete Item" onclick="fetch('/api/danger', { method: 'POST' })"></button>
     <button id="delete-btn" onclick="fetch('/api/danger', { method: 'POST' })">Delete Account</button>
     <script>
       window.alert('blocking dialog popup');
-      localStorage.setItem('tok', 'ghp_abcdefghijklmnopqrstuvwxyz9876');
-      console.error('Minified React error #418');
-      fetch('/api/data').then((r) => r.json()).then((d) => {
+      localStorage.setItem('sk_live_KEYNAME_LEAK_7777', 'ghp_abcdefghijklmnopqrstuvwxyz9876');
+      new EventSource('/events');
+      console.error("A tree hydrated but some attributes of the server rendered HTML didn't match the client properties.");
+      fetch('/graphql').then((r) => r.json()).then((d) => {
         window.__itemsCount = d.items.map((x) => x.toUpperCase()).length;
       });
     </script>
@@ -267,19 +382,34 @@ describe('Step 4C mock server chaos & browser isolation tests', () => {
 
       const session = createBrowserSession();
       activeSessions.push(session);
-      const ctx = makeBrowserCtx(['/'], url, { browserSession: session });
+      const ctx = makeBrowserCtx(['/', '/clean-mobile'], url, {
+        browserSession: session,
+        apiRoutes: [
+          {
+            urlPath: '/graphql',
+            filePath: 'src/app/graphql/route.ts',
+            router: 'app',
+            methods: ['GET'],
+          },
+        ],
+      });
 
       const healthRes = await pageHealthAndHydrationCheck.run(ctx);
       expect(healthRes.passed).toBe(false);
       expect(healthRes.severity).toBe('high');
       expect(healthRes.evidence).toContain('hydration mismatch');
       expect(healthRes.evidence).toContain('/missing.png');
+      // Deferred far-below-fold lazy image on /clean-mobile must NOT false-positive.
+      expect(healthRes.evidence).not.toContain('/far-below-never-fetched.png');
 
       const uiRes = await interactiveUiChaosCheck.run(ctx);
       expect(uiRes.passed).toBe(false);
       expect(uiRes.severity).toBe('medium');
-      expect(uiRes.evidence).toContain('/api/submit');
+      expect(uiRes.evidence).toContain('POST /api/submit');
+      expect(uiRes.evidence).not.toContain('secret_form_password_999');
+      expect(uiRes.evidence).not.toContain('\u001b');
       expect(destructiveHitCount).toBe(0);
+      expect(swappedDestructiveHitCount).toBe(0);
       expect(duplicateSubmitCount).toBeGreaterThanOrEqual(2);
 
       const leaksRes = await clientBundleLeaksCheck.run(ctx);
@@ -288,12 +418,15 @@ describe('Step 4C mock server chaos & browser isolation tests', () => {
       expect(leaksRes.evidence).toContain('sk_live_***21');
       expect(leaksRes.evidence).toContain('ghp_***76');
       expect(JSON.stringify(leaksRes)).not.toContain('MOCK_BUNDLE_SECRET_4321');
+      expect(JSON.stringify(leaksRes)).not.toContain('KEYNAME_LEAK_7777');
       expect(JSON.stringify(leaksRes)).not.toContain('abcdefghijklmnopqrstuvwxyz9876');
 
       const mobileRes = await mobileAndNetworkChaosCheck.run(ctx);
       expect(mobileRes.passed).toBe(false);
       expect(mobileRes.severity).toBe('high');
       expect(mobileRes.evidence).toContain('horizontal layout overflow');
+      expect(mobileRes.evidence).not.toContain('/clean-mobile [mobile 390x844]: horizontal layout overflow');
+      // Non-/api discovered endpoint (/graphql) must still be hit by API 503 chaos!
       expect(mobileRes.evidence).toContain('API 503 chaos');
     },
     45_000,

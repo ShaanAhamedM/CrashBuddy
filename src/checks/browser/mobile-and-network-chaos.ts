@@ -1,9 +1,10 @@
-import type { Response, Route } from 'playwright';
+import type { Page, Response, Route } from 'playwright';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
-import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
+import { elapsedMs, materializeRoutePath, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 import {
+  parseUrlOrUndefined,
   requireBrowserTarget,
   selectPublicPageRoutes,
   waitForNetworkIdleBounded,
@@ -12,19 +13,57 @@ import {
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 } as const;
 const MAX_NETWORK_CHAOS_ROUTES = 3;
+const API_PATH_RE = /\/api(?:\/|$)/;
+const CLOSED_TARGET_RE = /target page, context or browser has been closed|route is already handled/i;
+
+interface BrowserComputedStyleLike {
+  readonly overflowX?: string;
+}
 
 interface BrowserViewportGlobal {
   readonly innerWidth?: number;
+  getComputedStyle?(el: unknown): BrowserComputedStyleLike;
   readonly document?: {
     readonly documentElement?: {
       readonly scrollWidth?: number;
+      readonly clientWidth?: number;
+    } | null;
+    readonly body?: {
+      readonly scrollWidth?: number;
+      readonly innerText?: string;
     } | null;
   };
 }
 
 interface MobileViewportMetrics {
   readonly scrollWidth: number;
-  readonly innerWidth: number;
+  readonly viewportWidth: number;
+}
+
+function buildKnownApiPathnameSet(ctx: CheckContext): ReadonlySet<string> {
+  const paths = new Set<string>();
+  for (const api of ctx.discovery.apiRoutes) {
+    paths.add(api.urlPath);
+    paths.add(materializeRoutePath(api.urlPath));
+  }
+  return paths;
+}
+
+async function isPageBlankAfterChaos(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    function isViewportGlobal(value: unknown): value is BrowserViewportGlobal {
+      return typeof value === 'object' && value !== null;
+    }
+    const root: unknown = globalThis;
+    if (!isViewportGlobal(root)) {
+      return false;
+    }
+    const body = root.document?.body;
+    if (body === null || body === undefined) {
+      return true;
+    }
+    return typeof body.innerText === 'string' && body.innerText.trim().length === 0;
+  });
 }
 
 async function measureMobileHorizontalOverflow(
@@ -36,63 +75,111 @@ async function measureMobileHorizontalOverflow(
   readonly highIssues: readonly string[];
   readonly mediumIssues: readonly string[];
 }> {
+  const safeRoute = sanitizeForTerminal(route);
   return withIsolatedPage(
     ctx,
     async (page) => {
       const highIssues: string[] = [];
       const mediumIssues: string[] = [];
 
-      page.on('pageerror', (error: Error) => {
-        highIssues.push(`${route} [mobile 390x844]: uncaught JS error (${sanitizeForTerminal(error.message)})`);
-      });
-
-      page.on('response', (res: Response) => {
-        try {
-          const resUrl = new URL(res.url());
-          if (
-            resUrl.origin === targetOrigin &&
-            res.status() >= 500 &&
-            !isRouteIgnored(resUrl.pathname, ctx.ignoredRoutes)
-          ) {
-            highIssues.push(
-              `${route} [mobile 390x844]: HTTP ${String(res.status())} from ${sanitizeForTerminal(resUrl.pathname)}`,
-            );
-          }
-        } catch (urlError: unknown) {
-          void urlError;
-        }
-      });
-
-      const targetUrl = resolveSafeProbeUrl(baseUrl, route);
-      try {
-        await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
-      } catch (navError: unknown) {
-        const detail = navError instanceof Error ? navError.message : String(navError);
-        highIssues.push(`${route} [mobile 390x844]: navigation failed (${sanitizeForTerminal(detail)})`);
-        return { highIssues, mediumIssues };
-      }
-
-      await waitForNetworkIdleBounded(page, 2_500);
-      await page.waitForTimeout(150);
-
-      const metrics: MobileViewportMetrics = await page.evaluate(() => {
-        const scope = globalThis as unknown as BrowserViewportGlobal;
-        const innerWidth = typeof scope.innerWidth === 'number' ? scope.innerWidth : 390;
-        const scrollWidth =
-          typeof scope.document?.documentElement?.scrollWidth === 'number'
-            ? scope.document.documentElement.scrollWidth
-            : innerWidth;
-        return { scrollWidth, innerWidth };
-      });
-
-      const effectiveViewportWidth = Math.min(metrics.innerWidth, MOBILE_VIEWPORT.width);
-      if (metrics.scrollWidth > effectiveViewportWidth + 1) {
-        mediumIssues.push(
-          `${route} [mobile 390x844]: horizontal layout overflow (scrollWidth=${String(metrics.scrollWidth)}px > viewportWidth=${String(effectiveViewportWidth)}px)`,
+      const onPageError = (error: Error): void => {
+        highIssues.push(
+          `${safeRoute} [mobile 390x844]: uncaught JS error (${sanitizeForTerminal(error.message)})`,
         );
-      }
+      };
 
-      return { highIssues, mediumIssues };
+      const onResponse = (res: Response): void => {
+        const resUrl = parseUrlOrUndefined(res.url());
+        if (
+          resUrl !== undefined &&
+          resUrl.origin === targetOrigin &&
+          res.status() >= 500 &&
+          !isRouteIgnored(resUrl.pathname, ctx.ignoredRoutes)
+        ) {
+          highIssues.push(
+            `${safeRoute} [mobile 390x844]: HTTP ${String(res.status())} from ${sanitizeForTerminal(resUrl.pathname)}`,
+          );
+        }
+      };
+
+      page.on('pageerror', onPageError);
+      page.on('response', onResponse);
+
+      try {
+        const targetUrl = resolveSafeProbeUrl(baseUrl, route);
+        try {
+          await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
+        } catch (navError: unknown) {
+          const detail = navError instanceof Error ? navError.message : String(navError);
+          highIssues.push(
+            `${safeRoute} [mobile 390x844]: navigation failed (${sanitizeForTerminal(detail)})`,
+          );
+          return { highIssues, mediumIssues };
+        }
+
+        await waitForNetworkIdleBounded(page, 2_500);
+        await page.waitForTimeout(150);
+
+        const metrics: MobileViewportMetrics = await page.evaluate(() => {
+          function isViewportGlobal(value: unknown): value is BrowserViewportGlobal {
+            return typeof value === 'object' && value !== null;
+          }
+
+          const root: unknown = globalThis;
+          if (!isViewportGlobal(root)) {
+            return { scrollWidth: 390, viewportWidth: 390 };
+          }
+
+          const innerWidth = typeof root.innerWidth === 'number' ? root.innerWidth : 390;
+          const docEl = root.document?.documentElement;
+          const body = root.document?.body;
+
+          const clientWidth =
+            typeof docEl?.clientWidth === 'number' && docEl.clientWidth > 0
+              ? docEl.clientWidth
+              : innerWidth;
+          const docScrollWidth =
+            typeof docEl?.scrollWidth === 'number' ? docEl.scrollWidth : clientWidth;
+          const bodyScrollWidth =
+            typeof body?.scrollWidth === 'number' ? body.scrollWidth : clientWidth;
+
+          const docOverflowX =
+            docEl !== null && docEl !== undefined && typeof root.getComputedStyle === 'function'
+              ? (root.getComputedStyle(docEl).overflowX ?? 'visible')
+              : 'visible';
+          const bodyOverflowX =
+            body !== null && body !== undefined && typeof root.getComputedStyle === 'function'
+              ? (root.getComputedStyle(body).overflowX ?? 'visible')
+              : 'visible';
+
+          const clipsHorizontal =
+            docOverflowX === 'hidden' ||
+            docOverflowX === 'clip' ||
+            bodyOverflowX === 'hidden' ||
+            bodyOverflowX === 'clip';
+
+          const scrollWidth = clipsHorizontal
+            ? docScrollWidth
+            : Math.max(docScrollWidth, bodyScrollWidth);
+
+          return {
+            scrollWidth,
+            viewportWidth: Math.min(innerWidth, clientWidth),
+          };
+        });
+
+        const effectiveViewportWidth = Math.min(metrics.viewportWidth, MOBILE_VIEWPORT.width);
+        if (metrics.scrollWidth > effectiveViewportWidth + 1) {
+          mediumIssues.push(
+            `${safeRoute} [mobile 390x844]: horizontal layout overflow (scrollWidth=${String(metrics.scrollWidth)}px > viewportWidth=${String(effectiveViewportWidth)}px)`,
+          );
+        }
+
+        return { highIssues, mediumIssues };
+      } finally {
+        page.off('pageerror', onPageError);
+        page.off('response', onResponse);
+      }
     },
     {
       viewport: MOBILE_VIEWPORT,
@@ -106,53 +193,87 @@ async function testApi503Resilience(
   ctx: CheckContext,
   baseUrl: string,
   targetOrigin: string,
+  knownApiPaths: ReadonlySet<string>,
   route: string,
 ): Promise<readonly string[]> {
+  const safeRoute = sanitizeForTerminal(route);
   return withIsolatedPage(ctx, async (page) => {
     const highIssues: string[] = [];
 
-    page.on('pageerror', (error: Error) => {
+    const onPageError = (error: Error): void => {
       highIssues.push(
-        `${route} [API 503 chaos]: unhandled frontend crash (${sanitizeForTerminal(error.message)})`,
+        `${safeRoute} [API 503 chaos]: unhandled frontend crash (${sanitizeForTerminal(error.message)})`,
       );
-    });
+    };
+    page.on('pageerror', onPageError);
 
-    await page.route('**/api/**', async (routeHandler: Route) => {
-      let parsedUrl: URL;
+    let injected503Count = 0;
+
+    await page.route('**/*', async (routeHandler: Route) => {
+      const request = routeHandler.request();
+      const parsedUrl = parseUrlOrUndefined(request.url());
+      const resourceType = request.resourceType();
+
+      const isClientApiCall =
+        parsedUrl !== undefined &&
+        parsedUrl.origin === targetOrigin &&
+        !isRouteIgnored(parsedUrl.pathname, ctx.ignoredRoutes) &&
+        (resourceType === 'fetch' || resourceType === 'xhr') &&
+        (API_PATH_RE.test(parsedUrl.pathname) ||
+          knownApiPaths.has(parsedUrl.pathname) ||
+          request.headers()['next-action'] !== undefined);
+
       try {
-        parsedUrl = new URL(routeHandler.request().url());
-      } catch (urlError: unknown) {
-        void urlError;
-        await routeHandler.continue();
-        return;
-      }
+        if (!isClientApiCall) {
+          await routeHandler.continue();
+          return;
+        }
 
-      if (parsedUrl.origin !== targetOrigin || isRouteIgnored(parsedUrl.pathname, ctx.ignoredRoutes)) {
-        await routeHandler.continue();
-        return;
+        injected503Count += 1;
+        await routeHandler.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Service Unavailable (CrashTest API 503 chaos injection)' }),
+        });
+      } catch (routeError: unknown) {
+        const detail = routeError instanceof Error ? routeError.message : String(routeError);
+        if (!CLOSED_TARGET_RE.test(detail)) {
+          highIssues.push(
+            `${safeRoute} [API 503 chaos]: route interceptor failed (${sanitizeForTerminal(detail)})`,
+          );
+        }
       }
-
-      await routeHandler.fulfill({
-        status: 503,
-        contentType: 'application/json',
-        body: JSON.stringify({ error: 'Service Unavailable (CrashTest API 503 chaos injection)' }),
-      });
     });
 
     const targetUrl = resolveSafeProbeUrl(baseUrl, route);
     try {
-      await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
+      const firstNav = await page.goto(targetUrl.href, {
+        waitUntil: 'domcontentloaded',
+        timeout: 10_000,
+      });
       await waitForNetworkIdleBounded(page, 1_500);
-      await page.reload({ waitUntil: 'domcontentloaded', timeout: 10_000 });
+      const reloadNav = await page.reload({ waitUntil: 'domcontentloaded', timeout: 10_000 });
       await waitForNetworkIdleBounded(page, 1_500);
       await page.waitForTimeout(200);
+
+      const finalStatus = reloadNav?.status() ?? firstNav?.status() ?? 0;
+      if (injected503Count > 0 && finalStatus === 200 && (await isPageBlankAfterChaos(page))) {
+        highIssues.push(
+          `${safeRoute} [API 503 chaos]: page collapsed to a blank white screen after ${String(injected503Count)} injected API 503 response(s)`,
+        );
+      }
     } catch (navError: unknown) {
       const detail = navError instanceof Error ? navError.message : String(navError);
-      if (!/Target page, context or browser has been closed/i.test(detail)) {
-        highIssues.push(`${route} [API 503 chaos]: page load/reload crashed (${sanitizeForTerminal(detail)})`);
+      if (!CLOSED_TARGET_RE.test(detail)) {
+        highIssues.push(
+          `${safeRoute} [API 503 chaos]: page load/reload crashed (${sanitizeForTerminal(detail)})`,
+        );
       }
     } finally {
-      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      page.off('pageerror', onPageError);
+      if (!page.isClosed()) {
+        await page.unrouteAll({ behavior: 'ignoreErrors' });
+      }
     }
 
     return highIssues;
@@ -174,24 +295,36 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
     const routes = selectPublicPageRoutes(ctx, 15);
     const chaosRoutes = routes.slice(0, MAX_NETWORK_CHAOS_ROUTES);
     const targetOrigin = resolveSafeProbeUrl(requirement.localUrl, '/').origin;
+    const knownApiPaths = buildKnownApiPathnameSet(ctx);
 
     const allHighIssues: string[] = [];
     const allMediumIssues: string[] = [];
     const affectedRoutes = new Set<string>();
 
     for (const route of routes) {
-      const outcome = await measureMobileHorizontalOverflow(ctx, requirement.localUrl, targetOrigin, route);
+      const outcome = await measureMobileHorizontalOverflow(
+        ctx,
+        requirement.localUrl,
+        targetOrigin,
+        route,
+      );
       if (outcome.highIssues.length > 0 || outcome.mediumIssues.length > 0) {
-        affectedRoutes.add(route);
+        affectedRoutes.add(sanitizeForTerminal(route));
       }
       allHighIssues.push(...outcome.highIssues);
       allMediumIssues.push(...outcome.mediumIssues);
     }
 
     for (const route of chaosRoutes) {
-      const chaosCrashes = await testApi503Resilience(ctx, requirement.localUrl, targetOrigin, route);
+      const chaosCrashes = await testApi503Resilience(
+        ctx,
+        requirement.localUrl,
+        targetOrigin,
+        knownApiPaths,
+        route,
+      );
       if (chaosCrashes.length > 0) {
-        affectedRoutes.add(route);
+        affectedRoutes.add(sanitizeForTerminal(route));
         allHighIssues.push(...chaosCrashes);
       }
     }
@@ -205,7 +338,7 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: `Verified mobile layout (390x844) across ${String(routes.length)} route(s) and API 503 outage resilience across ${String(chaosRoutes.length)} route(s) with zero issues.`,
-        evidence: `Mobile routes: ${routes.join(', ')} | API 503 routes: ${chaosRoutes.join(', ')}`,
+        evidence: `Mobile routes: ${routes.map(sanitizeForTerminal).join(', ')} | API 503 routes: ${chaosRoutes.map(sanitizeForTerminal).join(', ')}`,
         durationMs: elapsedMs(startedAt),
       };
     }

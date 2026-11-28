@@ -1,10 +1,11 @@
-import type { ConsoleMessage, Page, Response } from 'playwright';
+import type { ConsoleMessage, Page, Request, Response } from 'playwright';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 import { isHydrationMismatchMessage } from './hydration-detector.js';
 import {
+  parseUrlOrUndefined,
   requireBrowserTarget,
   selectPublicPageRoutes,
   waitForNetworkIdleBounded,
@@ -24,10 +25,22 @@ interface RouteHealthReport {
 
 const MAX_EVIDENCE_ITEMS = 25;
 
+interface BrowserRectLike {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface BrowserImageLike {
   readonly complete: boolean;
   readonly naturalWidth: number;
+  readonly currentSrc?: string;
+  readonly loading?: string;
   getAttribute(name: string): string | null;
+  getBoundingClientRect(): BrowserRectLike;
 }
 
 interface BrowserElementLike {
@@ -35,6 +48,11 @@ interface BrowserElementLike {
 }
 
 interface BrowserDomGlobal {
+  readonly innerWidth?: number;
+  readonly innerHeight?: number;
+  readonly performance?: {
+    getEntriesByName?(name: string): readonly unknown[];
+  };
   readonly document?: {
     readonly body: {
       readonly innerText: string;
@@ -44,21 +62,65 @@ interface BrowserDomGlobal {
   };
 }
 
-async function inspectDomHealth(page: Page): Promise<{
+async function inspectDomHealth(
+  page: Page,
+  failedImageUrls: readonly string[],
+): Promise<{
   readonly brokenImages: readonly string[];
   readonly isBlankScreen: boolean;
 }> {
-  return page.evaluate(() => {
-    const doc = (globalThis as unknown as BrowserDomGlobal).document;
-    if (doc === undefined) {
+  return page.evaluate((knownFailedUrls: readonly string[]) => {
+    function isDomGlobal(value: unknown): value is BrowserDomGlobal {
+      return typeof value === 'object' && value !== null && 'document' in value;
+    }
+
+    const root: unknown = globalThis;
+    if (!isDomGlobal(root) || root.document === undefined) {
       return { brokenImages: [], isBlankScreen: true };
     }
 
+    const doc = root.document;
+    const viewportHeight = typeof root.innerHeight === 'number' ? root.innerHeight : 720;
+    const viewportWidth = typeof root.innerWidth === 'number' ? root.innerWidth : 1280;
+    const failedSet = new Set(knownFailedUrls);
     const brokenImgs: string[] = [];
+    const seenBroken = new Set<string>();
+
     for (const img of Array.from(doc.querySelectorAll('img'))) {
-      const src = img.getAttribute('src');
-      if (src !== null && src.trim() !== '' && img.complete && img.naturalWidth === 0) {
-        brokenImgs.push(src.trim());
+      const attrSrc = img.getAttribute('src')?.trim() ?? '';
+      const currentSrc = typeof img.currentSrc === 'string' ? img.currentSrc.trim() : '';
+      const displaySrc = attrSrc !== '' ? attrSrc : currentSrc;
+      if (displaySrc === '') {
+        continue;
+      }
+
+      const explicitlyFailed =
+        (currentSrc !== '' && failedSet.has(currentSrc)) || failedSet.has(displaySrc);
+
+      const loadingAttr = (img.loading ?? img.getAttribute('loading') ?? '').toLowerCase();
+      if (loadingAttr === 'lazy' && !explicitlyFailed) {
+        const rect = img.getBoundingClientRect();
+        const isHiddenOrOffscreen =
+          (rect.width === 0 && rect.height === 0) ||
+          rect.top >= viewportHeight ||
+          rect.bottom <= 0 ||
+          rect.left >= viewportWidth ||
+          rect.right <= 0;
+        const fetchedEntries =
+          currentSrc !== '' && typeof root.performance?.getEntriesByName === 'function'
+            ? root.performance.getEntriesByName(currentSrc)
+            : [];
+        if (isHiddenOrOffscreen && fetchedEntries.length === 0) {
+          // Deferred off-screen lazy image that the browser intentionally has not fetched yet.
+          continue;
+        }
+      }
+
+      if ((img.complete && img.naturalWidth === 0) || explicitlyFailed) {
+        if (!seenBroken.has(displaySrc)) {
+          seenBroken.add(displaySrc);
+          brokenImgs.push(displaySrc);
+        }
       }
     }
 
@@ -81,7 +143,7 @@ async function inspectDomHealth(page: Page): Promise<{
       brokenImages: brokenImgs,
       isBlankScreen: bodyTextLength === 0 && visibleVisualElements === 0,
     };
-  });
+  }, failedImageUrls);
 }
 
 async function auditSingleRouteHealth(
@@ -90,22 +152,24 @@ async function auditSingleRouteHealth(
   targetOrigin: string,
   route: string,
 ): Promise<RouteHealthReport> {
+  const safeRoute = sanitizeForTerminal(route);
   return withIsolatedPage(ctx, async (page) => {
     const hydrationErrors: string[] = [];
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     const server5xxResponses: string[] = [];
+    const failedImageUrls = new Set<string>();
 
-    page.on('pageerror', (error: Error) => {
+    const onPageError = (error: Error): void => {
       const msg = sanitizeForTerminal(error.message);
       if (isHydrationMismatchMessage(error.message)) {
         hydrationErrors.push(msg);
       } else {
         pageErrors.push(msg);
       }
-    });
+    };
 
-    page.on('console', (msg: ConsoleMessage) => {
+    const onConsole = (msg: ConsoleMessage): void => {
       if (msg.type() !== 'error') {
         return;
       }
@@ -116,60 +180,80 @@ async function auditSingleRouteHealth(
       } else {
         consoleErrors.push(safeText);
       }
-    });
+    };
 
-    page.on('response', (res: Response) => {
-      try {
-        const resUrl = new URL(res.url());
-        if (
-          resUrl.origin === targetOrigin &&
-          res.status() >= 500 &&
-          !isRouteIgnored(resUrl.pathname, ctx.ignoredRoutes)
-        ) {
-          server5xxResponses.push(`${String(res.status())} ${sanitizeForTerminal(resUrl.pathname)}`);
-        }
-      } catch (urlError: unknown) {
-        void urlError;
+    const onResponse = (res: Response): void => {
+      const status = res.status();
+      if (res.request().resourceType() === 'image' && status >= 400) {
+        failedImageUrls.add(res.url());
       }
-    });
 
-    const targetUrl = resolveSafeProbeUrl(baseUrl, route);
-    let documentStatus: number;
+      const resUrl = parseUrlOrUndefined(res.url());
+      if (
+        resUrl !== undefined &&
+        resUrl.origin === targetOrigin &&
+        status >= 500 &&
+        !isRouteIgnored(resUrl.pathname, ctx.ignoredRoutes)
+      ) {
+        server5xxResponses.push(`${String(status)} ${sanitizeForTerminal(resUrl.pathname)}`);
+      }
+    };
+
+    const onRequestFailed = (req: Request): void => {
+      if (req.resourceType() === 'image') {
+        failedImageUrls.add(req.url());
+      }
+    };
+
+    page.on('pageerror', onPageError);
+    page.on('console', onConsole);
+    page.on('response', onResponse);
+    page.on('requestfailed', onRequestFailed);
 
     try {
-      const response = await page.goto(targetUrl.href, {
-        waitUntil: 'domcontentloaded',
-        timeout: 10_000,
-      });
-      documentStatus = response?.status() ?? 0;
-    } catch (navError: unknown) {
-      const detail = navError instanceof Error ? navError.message : String(navError);
+      const targetUrl = resolveSafeProbeUrl(baseUrl, route);
+      let documentStatus: number;
+
+      try {
+        const response = await page.goto(targetUrl.href, {
+          waitUntil: 'domcontentloaded',
+          timeout: 10_000,
+        });
+        documentStatus = response?.status() ?? 0;
+      } catch (navError: unknown) {
+        const detail = navError instanceof Error ? navError.message : String(navError);
+        return {
+          route: safeRoute,
+          hydrationErrors,
+          pageErrors,
+          consoleErrors,
+          brokenImages: [],
+          server5xxResponses,
+          isBlankScreen: false,
+          navigationError: sanitizeForTerminal(detail),
+        };
+      }
+
+      await waitForNetworkIdleBounded(page, 3_000);
+      await page.waitForTimeout(250);
+
+      const domHealth = await inspectDomHealth(page, Array.from(failedImageUrls));
+
       return {
-        route,
+        route: safeRoute,
         hydrationErrors,
         pageErrors,
         consoleErrors,
-        brokenImages: [],
+        brokenImages: domHealth.brokenImages.map((src) => sanitizeForTerminal(src)),
         server5xxResponses,
-        isBlankScreen: false,
-        navigationError: sanitizeForTerminal(detail),
+        isBlankScreen: documentStatus === 200 && domHealth.isBlankScreen,
       };
+    } finally {
+      page.off('pageerror', onPageError);
+      page.off('console', onConsole);
+      page.off('response', onResponse);
+      page.off('requestfailed', onRequestFailed);
     }
-
-    await waitForNetworkIdleBounded(page, 3_000);
-    await page.waitForTimeout(250);
-
-    const domHealth = await inspectDomHealth(page);
-
-    return {
-      route,
-      hydrationErrors,
-      pageErrors,
-      consoleErrors,
-      brokenImages: domHealth.brokenImages.map((src) => sanitizeForTerminal(src)),
-      server5xxResponses,
-      isBlankScreen: documentStatus === 200 && domHealth.isBlankScreen,
-    };
   });
 }
 
@@ -250,7 +334,7 @@ export const pageHealthAndHydrationCheck: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: `Visited ${String(routes.length)} public route(s) cleanly with zero hydration errors, JS crashes, broken images, or 5xx responses.`,
-        evidence: `Clean routes: ${routes.join(', ')}`,
+        evidence: `Clean routes: ${routes.map(sanitizeForTerminal).join(', ')}`,
         durationMs: elapsedMs(startedAt),
       };
     }
