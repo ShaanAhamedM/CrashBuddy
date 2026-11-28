@@ -1,12 +1,13 @@
 import { resolve } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
-import { sanityCheckPlugin } from './checks/sanity.js';
+import { registerDefaultChecks } from './checks/index.js';
 import { formatDiscoverySummary } from './core/format-discovery.js';
+import { formatAuditReport, shouldFailCiGate } from './core/format-report.js';
 import { CheckRegistry } from './core/registry.js';
 import { runDiscoverySafely } from './core/run-discovery.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
 import { startNextJsServer, type NextJsServerHandle } from './harness/nextjs-server.js';
-import type { CheckContext, CheckResult } from './types/check.js';
+import type { CheckContext } from './types/check.js';
 
 interface RunCommandOptions {
   readonly url?: string;
@@ -25,11 +26,6 @@ function parsePortOption(value: string): number {
     throw new InvalidArgumentError('Port must be an integer between 1 and 65535.');
   }
   return parsed;
-}
-
-function formatResultLine(result: CheckResult): string {
-  const status = result.passed ? 'PASS' : 'FAIL';
-  return `[${status}] (${result.severity.toUpperCase()}) ${result.id} — ${result.summary} (${result.durationMs}ms)`;
 }
 
 export function createCli(): Command {
@@ -89,29 +85,12 @@ export function createCli(): Command {
         };
 
         const registry = new CheckRegistry();
-        registry.register(sanityCheckPlugin);
+        registerDefaultChecks(registry);
 
         const results = await registry.runAll(ctx);
+        process.stdout.write(`${formatAuditReport(results)}\n\n`);
 
-        for (const result of results) {
-          process.stdout.write(`${formatResultLine(result)}\n`);
-          if (!result.passed) {
-            process.stdout.write(`  Evidence: ${result.evidence}\n`);
-            if (result.affectedTarget !== undefined) {
-              process.stdout.write(`  Target:   ${result.affectedTarget}\n`);
-            }
-            if (result.fixHint !== undefined) {
-              process.stdout.write(`  Fix Hint: ${result.fixHint}\n`);
-            }
-          }
-        }
-
-        const failedCount = results.filter((r) => !r.passed).length;
-        process.stdout.write(
-          `\nCompleted ${results.length} check(s): ${results.length - failedCount} passed, ${failedCount} failed.\n`,
-        );
-
-        if (failedCount > 0) {
+        if (shouldFailCiGate(results)) {
           process.exitCode = 1;
         }
       } finally {
