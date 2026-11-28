@@ -26,8 +26,11 @@ function isExcludedLoadSegment(urlPath: string): boolean {
       const lower = segment.toLowerCase();
       return (
         lower === 'admin' ||
+        lower === 'admins' ||
         lower.startsWith('admin-') ||
         lower.endsWith('-admin') ||
+        lower.startsWith('admin_') ||
+        lower.endsWith('_admin') ||
         lower.includes('webhook')
       );
     });
@@ -73,7 +76,7 @@ function selectLoadTargets(
 }
 
 function formatMetricsSummary(urlPath: string, metrics: AutocannonBurstMetrics): string {
-  return `GET ${urlPath} -> ${metrics.requestsPerSec} req/s, p99=${metrics.p99LatencyMs}ms, 2xx=${metrics.status2xx}, 4xx=${metrics.status4xx}, 5xx=${metrics.status5xx}, timeouts=${metrics.timeouts}, errors=${metrics.errors}`;
+  return `GET ${sanitizeForTerminal(urlPath)} -> ${metrics.requestsPerSec} req/s, p99=${metrics.p99LatencyMs}ms, 2xx=${metrics.status2xx}, 4xx=${metrics.status4xx}, 5xx=${metrics.status5xx}, timeouts=${metrics.timeouts}, errors=${metrics.errors}`;
 }
 
 /** Creates the API and page load stability check with configurable burst parameters. */
@@ -84,6 +87,25 @@ export function createApiLoadStabilityCheck(
   const durationSeconds = options.durationSeconds ?? DEFAULT_DURATION_SECONDS;
   const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
   const maxApiTargets = options.maxApiTargets ?? DEFAULT_MAX_API_TARGETS;
+
+  if (!Number.isSafeInteger(connections) || connections < 1) {
+    throw new RangeError(`connections must be a positive integer, received ${String(connections)}.`);
+  }
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    throw new RangeError(
+      `durationSeconds must be a positive finite number, received ${String(durationSeconds)}.`,
+    );
+  }
+  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+    throw new RangeError(
+      `timeoutSeconds must be a positive finite number, received ${String(timeoutSeconds)}.`,
+    );
+  }
+  if (!Number.isSafeInteger(maxApiTargets) || maxApiTargets < 0) {
+    throw new RangeError(
+      `maxApiTargets must be a non-negative integer, received ${String(maxApiTargets)}.`,
+    );
+  }
 
   return {
     id: CHECK_ID,
@@ -114,6 +136,7 @@ export function createApiLoadStabilityCheck(
       const failureReasons: string[] = [];
 
       for (const urlPath of targets) {
+        const safePath = sanitizeForTerminal(urlPath);
         try {
           const metrics = await runAutocannonBurst({
             baseUrl: req.localUrl,
@@ -126,16 +149,21 @@ export function createApiLoadStabilityCheck(
 
           metricLines.push(formatMetricsSummary(urlPath, metrics));
 
-          if (metrics.status5xx > 0 || metrics.timeouts > 0 || metrics.errors > 0) {
-            failedTargets.add(urlPath);
+          if (
+            metrics.totalRequests === 0 ||
+            metrics.status5xx > 0 ||
+            metrics.timeouts > 0 ||
+            metrics.errors > 0
+          ) {
+            failedTargets.add(safePath);
             failureReasons.push(
-              `GET ${urlPath} had 5xx=${metrics.status5xx}, timeouts=${metrics.timeouts}, errors=${metrics.errors}`,
+              `GET ${safePath} had total=${metrics.totalRequests}, 5xx=${metrics.status5xx}, timeouts=${metrics.timeouts}, errors=${metrics.errors}`,
             );
           }
         } catch (error: unknown) {
           const detail = error instanceof Error ? error.message : String(error);
-          failedTargets.add(urlPath);
-          failureReasons.push(`GET ${urlPath} failed: ${sanitizeForTerminal(detail)}`);
+          failedTargets.add(safePath);
+          failureReasons.push(`GET ${safePath} failed: ${sanitizeForTerminal(detail)}`);
         }
       }
 

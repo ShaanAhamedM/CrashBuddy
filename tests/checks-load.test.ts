@@ -3,23 +3,28 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { registerDefaultChecks } from '../src/checks/index.js';
 import { createApiLoadStabilityCheck } from '../src/checks/load/api-load-stability.js';
-import { doubleSpendRaceCheck } from '../src/checks/load/double-spend-race.js';
+import { runAutocannonBurst } from '../src/checks/load/autocannon-runner.js';
+import {
+  createDoubleSpendRaceCheck,
+  doubleSpendRaceCheck,
+} from '../src/checks/load/double-spend-race.js';
 import { isLoopbackHostname, requireLoadTargetUrl } from '../src/checks/load/local-guard.js';
 import { createMissingRateLimitCheck } from '../src/checks/load/missing-rate-limit.js';
-import { unboundedPayloadSizeCheck } from '../src/checks/load/unbounded-payload-size.js';
+import { createUnboundedPayloadSizeCheck } from '../src/checks/load/unbounded-payload-size.js';
 import { CheckRegistry } from '../src/core/registry.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import { ServerLogSpy } from '../src/harness/log-spy.js';
 import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextjs-server.js';
 import type { CheckContext, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
+import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 
 const VICTIM_APP_DIR = resolve(import.meta.dirname, '..', 'test-fixtures', 'victim-app');
 const activeMockServers: Server[] = [];
 
 async function startMockServer(
   handler: RequestListener,
-): Promise<{ readonly url: string }> {
+): Promise<{ readonly server: Server; readonly url: string }> {
   const server = createServer(handler);
   activeMockServers.push(server);
   const port = await new Promise<number>((resolvePort, rejectPort) => {
@@ -33,7 +38,7 @@ async function startMockServer(
       resolvePort(addr.port);
     });
   });
-  return { url: `http://127.0.0.1:${port}` };
+  return { server, url: `http://127.0.0.1:${port}` };
 }
 
 function makeDiscovery(
@@ -61,51 +66,92 @@ afterEach(async () => {
   while (activeMockServers.length > 0) {
     const server = activeMockServers.pop();
     if (server !== undefined && server.listening) {
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+      await new Promise<void>((resolveClose) => {
+        server.close(() => resolveClose());
+        server.closeAllConnections();
+      });
     }
   }
+  await cleanupTempDirs();
 });
 
 describe('local-only load safety guard', () => {
-  it('recognizes loopback hostnames accurately', () => {
-    expect(isLoopbackHostname('127.0.0.1')).toBe(true);
-    expect(isLoopbackHostname('localhost')).toBe(true);
-    expect(isLoopbackHostname('[::1]')).toBe(true);
-    expect(isLoopbackHostname('::1')).toBe(true);
-    expect(isLoopbackHostname('localhost.attacker.tld')).toBe(false);
-    expect(isLoopbackHostname('example.com')).toBe(false);
+  it('recognizes full IPv4/IPv6 loopback ranges and rejects bypass attempts and malformed brackets', () => {
+    for (const valid of [
+      '127.0.0.1',
+      '127.0.0.2',
+      '127.255.255.254',
+      'localhost',
+      'LOCALHOST.',
+      '::1',
+      '[::1]',
+      '0:0:0:0:0:0:0:1',
+      '[0000:0000:0000:0000:0000:0000:0000:0001]',
+      '::ffff:127.0.0.1',
+      '[::ffff:127.0.0.2]',
+      '[::ffff:7f00:1]',
+    ]) {
+      expect(isLoopbackHostname(valid), `Expected loopback: ${valid}`).toBe(true);
+    }
+
+    for (const invalid of [
+      '',
+      'localhost.evil.com',
+      'evil.localhost',
+      '127.0.0.1.evil.com',
+      '127.0.0.256',
+      '[::1',
+      '::1]',
+      '[localhost]',
+      '0.0.0.0',
+      '::',
+      '[::]',
+      '::ffff:169.254.169.254',
+      '::ffff:10.0.0.1',
+      'example.com',
+    ]) {
+      expect(isLoopbackHostname(invalid), `Expected non-loopback: ${invalid}`).toBe(false);
+    }
   });
 
   it('skips load checks for remote URLs unless --allow-remote-load is set', () => {
-    const baseCtx: CheckContext = {
-      targetPath: '/tmp/app',
-      localUrl: 'https://prod.example.com',
-      discoveredRoutes: [],
-      discovery: makeDiscovery('/tmp/app'),
-    };
+    for (const remoteUrl of [
+      'https://prod.example.com',
+      'http://localhost.evil.com:3000',
+      'http://0.0.0.0:3000',
+    ]) {
+      const baseCtx: CheckContext = {
+        targetPath: '/tmp/app',
+        localUrl: remoteUrl,
+        discoveredRoutes: [],
+        discovery: makeDiscovery('/tmp/app'),
+      };
 
-    const blocked = requireLoadTargetUrl(baseCtx, 'concurrency/test', performance.now());
-    expect(blocked.ok).toBe(false);
-    if (!blocked.ok) {
-      expect(blocked.skippedResult.passed).toBe(true);
-      expect(blocked.skippedResult.skipped).toBe(true);
-      expect(blocked.skippedResult.severity).toBe('info');
-      expect(blocked.skippedResult.summary).toContain('--allow-remote-load');
+      const blocked = requireLoadTargetUrl(baseCtx, 'concurrency/test', performance.now());
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) {
+        expect(blocked.skippedResult.passed).toBe(true);
+        expect(blocked.skippedResult.skipped).toBe(true);
+        expect(blocked.skippedResult.severity).toBe('info');
+        expect(blocked.skippedResult.summary).toContain('--allow-remote-load');
+      }
+
+      const allowed = requireLoadTargetUrl(
+        { ...baseCtx, allowRemoteLoad: true },
+        'concurrency/test',
+        performance.now(),
+      );
+      expect(allowed.ok).toBe(true);
     }
-
-    const allowed = requireLoadTargetUrl(
-      { ...baseCtx, allowRemoteLoad: true },
-      'concurrency/test',
-      performance.now(),
-    );
-    expect(allowed.ok).toBe(true);
   });
 
-  it('allows loopback hosts without --allow-remote-load', () => {
+  it('allows loopback hosts including 127.0.0.2 and IPv6 without --allow-remote-load', () => {
     for (const localUrl of [
       'http://127.0.0.1:4000',
+      'http://127.0.0.2:4000',
       'http://localhost:3000',
       'http://[::1]:3000',
+      'http://[::ffff:127.0.0.1]:3000',
     ]) {
       const check = requireLoadTargetUrl(
         {
@@ -117,15 +163,69 @@ describe('local-only load safety guard', () => {
         'concurrency/test',
         performance.now(),
       );
-      expect(check.ok).toBe(true);
+      expect(check.ok, `Expected allowed: ${localUrl}`).toBe(true);
     }
   });
 });
 
+describe('autocannon-runner safety and option validation', () => {
+  it('validates burst options and rejects invalid values upfront', async () => {
+    await expect(
+      runAutocannonBurst({ baseUrl: 'http://127.0.0.1:3000', path: '/', connections: 0, amount: 5 }),
+    ).rejects.toThrowError(RangeError);
+    await expect(
+      runAutocannonBurst({ baseUrl: 'http://127.0.0.1:3000', path: '/', connections: 2, amount: 0 }),
+    ).rejects.toThrowError(RangeError);
+    await expect(
+      runAutocannonBurst({
+        baseUrl: 'http://127.0.0.1:3000',
+        path: '/',
+        connections: 2,
+        timeoutSeconds: 0,
+      }),
+    ).rejects.toThrowError(RangeError);
+    expect(() => createDoubleSpendRaceCheck({ concurrency: 1 })).toThrowError(RangeError);
+    expect(() => createMissingRateLimitCheck({ connections: 0 })).toThrowError(RangeError);
+    expect(() => createUnboundedPayloadSizeCheck({ payloadBytes: 0 })).toThrowError(RangeError);
+    expect(() => createApiLoadStabilityCheck({ durationSeconds: 0 })).toThrowError(RangeError);
+  });
+
+  it('aborts hung autocannon bursts via overallTimeoutMs and caller AbortSignal cleanly', async () => {
+    const { url } = await startMockServer((_req, _res) => {
+      // Deliberately never reply to verify watchdog abort and socket teardown.
+    });
+
+    await expect(
+      runAutocannonBurst({
+        baseUrl: url,
+        path: '/',
+        connections: 2,
+        amount: 20,
+        timeoutSeconds: 5,
+        overallTimeoutMs: 200,
+      }),
+    ).rejects.toThrowError(/timed out after 200ms/);
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 120);
+    await expect(
+      runAutocannonBurst({
+        baseUrl: url,
+        path: '/',
+        connections: 2,
+        amount: 20,
+        timeoutSeconds: 5,
+        overallTimeoutMs: 5_000,
+        signal: ac.signal,
+      }),
+    ).rejects.toThrowError(/aborted/);
+  });
+});
+
 describe('concurrency, rate-limit, payload, and load checks against mock servers', () => {
-  it('missing-rate-limit passes when 429 is enforced and fails when brute-force proceeds unchecked', async () => {
+  it('missing-rate-limit passes when 429 is enforced, skips logout/session routes, and ignores Retry-After on 200', async () => {
     let limitedCount = 0;
-    const limited = await startMockServer((req, res) => {
+    const limited = await startMockServer((_req, res) => {
       limitedCount += 1;
       if (limitedCount > 5) {
         res.writeHead(429, { 'retry-after': '60', 'x-ratelimit-remaining': '0' });
@@ -140,18 +240,23 @@ describe('concurrency, rate-limit, payload, and load checks against mock servers
     const passResult = await check.run({
       targetPath: '/tmp/app',
       localUrl: limited.url,
-      discoveredRoutes: ['/api/login'],
+      discoveredRoutes: ['/api/login', '/api/auth/logout', '/api/auth/session'],
       discovery: makeDiscovery('/tmp/app', {
         apiRoutes: [
           { urlPath: '/api/login', filePath: 'app/api/login/route.ts', router: 'app', methods: ['POST'] },
+          { urlPath: '/api/auth/logout', filePath: 'app/api/auth/logout/route.ts', router: 'app', methods: ['POST'] },
+          { urlPath: '/api/auth/session', filePath: 'app/api/auth/session/route.ts', router: 'app', methods: ['POST'] },
         ],
       }),
     });
     expect(passResult.passed).toBe(true);
+    expect(passResult.evidence).not.toContain('/api/auth/logout');
+    expect(passResult.evidence).not.toContain('/api/auth/session');
 
+    // A 200 OK response with a spurious Retry-After header must NOT bypass rate-limit detection.
     const unlimited = await startMockServer((_req, res) => {
-      res.writeHead(401);
-      res.end('Invalid password');
+      res.writeHead(200, { 'retry-after': '10' });
+      res.end('ok');
     });
 
     const failResult = await check.run({
@@ -166,26 +271,26 @@ describe('concurrency, rate-limit, payload, and load checks against mock servers
     });
     expect(failResult.passed).toBe(false);
     expect(failResult.severity).toBe('high');
-    expect(failResult.evidence).toContain('/api/login');
     expect(failResult.evidence).toContain('0 HTTP 429');
   });
 
-  it('double-spend-race passes when atomic locking holds and fails on concurrent over-spend', async () => {
+  it('double-spend-race avoids false positives on safe atomic multi-unit stores, idempotent handlers, and non-JSON responses', async () => {
+    // 1. Safe atomic multi-unit wallet: starts at 100, deducts 25 atomically (4 succeed: 75, 50, 25, 0; 6 rejected).
     let atomicBalance = 100;
-    const atomicServer = await startMockServer((_req, res) => {
-      if (atomicBalance < 60) {
+    const atomicMultiUnit = await startMockServer((_req, res) => {
+      if (atomicBalance < 25) {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Insufficient balance', walletBalance: atomicBalance }));
         return;
       }
-      atomicBalance -= 60;
+      atomicBalance -= 25;
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, walletBalance: atomicBalance }));
     });
 
-    const passResult = await doubleSpendRaceCheck.run({
+    const atomicResult = await doubleSpendRaceCheck.run({
       targetPath: '/tmp/app',
-      localUrl: atomicServer.url,
+      localUrl: atomicMultiUnit.url,
       discoveredRoutes: ['/api/redeem'],
       discovery: makeDiscovery('/tmp/app', {
         apiRoutes: [
@@ -193,64 +298,166 @@ describe('concurrency, rate-limit, payload, and load checks against mock servers
         ],
       }),
     });
-    expect(passResult.passed).toBe(true);
+    expect(atomicResult.passed).toBe(true);
 
+    // 2. Truly idempotent endpoint returning identical state on every request + follow-up.
+    const idempotentServer = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, walletBalance: 75, alreadyProcessed: true }));
+    });
+
+    const idempotentResult = await doubleSpendRaceCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: idempotentServer.url,
+      discoveredRoutes: ['/api/checkout'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          { urlPath: '/api/checkout', filePath: 'app/api/checkout/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+    expect(idempotentResult.passed).toBe(true);
+
+    // 3. Non-JSON / broken-JSON 200 responses must never crash JSON parsing.
+    const plainTextServer = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('{not valid json at all');
+    });
+
+    const plainTextResult = await doubleSpendRaceCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: plainTextServer.url,
+      discoveredRoutes: ['/api/claim'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          { urlPath: '/api/claim', filePath: 'app/api/claim/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+    expect(plainTextResult.passed).toBe(true);
+  });
+
+  it('double-spend-race catches over-deduction, lost-update collisions, and opaque single-use races without Victim-App constants', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'app/api/redeem/route.ts':
+        'export async function POST(req: Request) { const { credits } = await req.json(); return Response.json({ credits }); }\n',
+    });
+
+    // 1. Over-deduction race + verify generic payload (no hardcoded 60 / SAVE50 / user-1).
+    let seenBody = '';
     let racyBalance = 100;
-    const racyServer = await startMockServer((_req, res) => {
-      if (racyBalance < 60) {
-        res.writeHead(409, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Exhausted' }));
-        return;
-      }
+    const racyServer = await startMockServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk: Buffer) => {
+        raw += chunk.toString('utf8');
+      });
+      req.on('end', () => {
+        if (seenBody === '') {
+          seenBody = raw;
+        }
+        if (racyBalance < 25) {
+          res.writeHead(409, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Exhausted' }));
+          return;
+        }
+        setTimeout(() => {
+          racyBalance -= 25;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, walletBalance: racyBalance }));
+        }, 25);
+      });
+    });
+
+    const overDeductResult = await doubleSpendRaceCheck.run({
+      targetPath: root,
+      localUrl: racyServer.url,
+      discoveredRoutes: ['/api/redeem'],
+      discovery: makeDiscovery(root, {
+        apiRoutes: [
+          { urlPath: '/api/redeem', filePath: 'app/api/redeem/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+    expect(overDeductResult.passed).toBe(false);
+    expect(overDeductResult.severity).toBe('critical');
+    expect(seenBody).not.toContain('SAVE50');
+    expect(seenBody).not.toContain('"user-1"');
+    expect(seenBody).not.toContain(':60');
+    expect(seenBody).toContain('"credits":');
+
+    // 2. Lost-update collision without going negative (concurrent requests both read 100 and write 90; follow-up writes 80).
+    let lostUpdateBalance = 100;
+    const lostUpdateServer = await startMockServer((_req, res) => {
+      const snapshot = lostUpdateBalance;
       setTimeout(() => {
-        racyBalance -= 60;
+        lostUpdateBalance = snapshot - 10;
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, walletBalance: racyBalance }));
+        res.end(JSON.stringify({ ok: true, balance: lostUpdateBalance }));
       }, 25);
     });
 
-    const failResult = await doubleSpendRaceCheck.run({
+    const lostUpdateResult = await createDoubleSpendRaceCheck({ concurrency: 4 }).run({
       targetPath: '/tmp/app',
-      localUrl: racyServer.url,
-      discoveredRoutes: ['/api/redeem'],
+      localUrl: lostUpdateServer.url,
+      discoveredRoutes: ['/api/transfer'],
       discovery: makeDiscovery('/tmp/app', {
         apiRoutes: [
-          { urlPath: '/api/redeem', filePath: 'app/api/redeem/route.ts', router: 'app', methods: ['POST'] },
+          { urlPath: '/api/transfer', filePath: 'app/api/transfer/route.ts', router: 'app', methods: ['POST'] },
         ],
       }),
     });
-    expect(failResult.passed).toBe(false);
-    expect(failResult.severity).toBe('critical');
-    expect(failResult.evidence).toContain('/api/redeem');
-  });
+    expect(lostUpdateResult.passed).toBe(false);
+    expect(lostUpdateResult.severity).toBe('critical');
+    expect(lostUpdateResult.evidence).toContain('lost-update collision');
 
-  it('unbounded-payload-size passes on HTTP 413 rejection and fails when 5 MB body is accepted', async () => {
-    const guarded = await startMockServer((req, res) => {
-      const len = Number(req.headers['content-length'] ?? '0');
-      if (len > 4.5 * 1024 * 1024) {
-        res.writeHead(413, { connection: 'close' });
-        res.end('Payload Too Large', () => {
-          req.destroy();
-        });
+    // 3. Opaque single-use coupon race (non-JSON body, 0 rejections during burst, 409 on follow-up).
+    let couponUsed = false;
+    const couponServer = await startMockServer((_req, res) => {
+      if (couponUsed) {
+        res.writeHead(409, { 'content-type': 'text/plain' });
+        res.end('Coupon already used');
         return;
       }
-      res.writeHead(200);
-      res.end('ok');
+      setTimeout(() => {
+        couponUsed = true;
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('redeemed');
+      }, 25);
     });
 
-    const passResult = await unboundedPayloadSizeCheck.run({
+    const couponResult = await createDoubleSpendRaceCheck({ concurrency: 4 }).run({
       targetPath: '/tmp/app',
-      localUrl: guarded.url,
-      discoveredRoutes: ['/api/upload'],
+      localUrl: couponServer.url,
+      discoveredRoutes: ['/api/coupon'],
       discovery: makeDiscovery('/tmp/app', {
         apiRoutes: [
-          { urlPath: '/api/upload', filePath: 'app/api/upload/route.ts', router: 'app', methods: ['POST'] },
+          { urlPath: '/api/coupon', filePath: 'app/api/coupon/route.ts', router: 'app', methods: ['POST'] },
         ],
       }),
     });
-    expect(passResult.passed).toBe(true);
+    expect(couponResult.passed).toBe(false);
+    expect(couponResult.severity).toBe('critical');
+  });
 
-    const unguarded = await startMockServer((req, res) => {
+  it('unbounded-payload-size handles 413, redirects, multi-method PUT, and servers that omit 100 Continue', async () => {
+    // 1. Server that rejects POST with 413, redirects auth-protected route with 307, and does NOT emit 100 Continue on PUT.
+    const server = createServer();
+    activeMockServers.push(server);
+
+    // Override checkContinue without calling res.writeContinue() to prove RFC 9110 fallback works!
+    server.on('checkContinue', (req, res) => {
+      if (req.url === '/api/upload' && req.method === 'POST') {
+        res.writeHead(413, { connection: 'close' });
+        res.end('Payload Too Large', () => req.destroy());
+        return;
+      }
+      if (req.url === '/api/protected-upload') {
+        res.writeHead(307, { location: '/login', connection: 'close' });
+        res.end();
+        return;
+      }
+      // Deliberately omit res.writeContinue() and wait for client fallback to stream body!
       let bytes = 0;
       req.on('data', (chunk: Buffer) => {
         bytes += chunk.byteLength;
@@ -261,19 +468,62 @@ describe('concurrency, rate-limit, payload, and load checks against mock servers
       });
     });
 
-    const failResult = await unboundedPayloadSizeCheck.run({
+    const port = await new Promise<number>((resolvePort, rejectPort) => {
+      server.once('error', rejectPort);
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr === null || typeof addr !== 'object') {
+          rejectPort(new Error('Expected TCP address'));
+          return;
+        }
+        resolvePort(addr.port);
+      });
+    });
+    const url = `http://127.0.0.1:${port}`;
+
+    // Protected redirect + 413 POST should PASS.
+    const smallPayloadCheck = createUnboundedPayloadSizeCheck({
+      payloadBytes: 256 * 1024,
+      timeoutMs: 3_000,
+    });
+    const passResult = await smallPayloadCheck.run({
       targetPath: '/tmp/app',
-      localUrl: unguarded.url,
-      discoveredRoutes: ['/api/upload'],
+      localUrl: url,
+      discoveredRoutes: ['/api/upload', '/api/protected-upload'],
       discovery: makeDiscovery('/tmp/app', {
         apiRoutes: [
           { urlPath: '/api/upload', filePath: 'app/api/upload/route.ts', router: 'app', methods: ['POST'] },
+          {
+            urlPath: '/api/protected-upload',
+            filePath: 'app/api/protected-upload/route.ts',
+            router: 'app',
+            methods: ['POST'],
+          },
         ],
       }),
     });
-    expect(failResult.passed).toBe(false);
-    expect(failResult.severity).toBe('high');
-    expect(failResult.evidence).toContain('POST /api/upload');
+    expect(passResult.passed).toBe(true);
+
+    // PUT on the same route (where server omitted 100 Continue) must NOT deadlock and MUST fail as accepted!
+    const failPutResult = await smallPayloadCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: url,
+      discoveredRoutes: ['/api/upload'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          {
+            urlPath: '/api/upload',
+            filePath: 'app/api/upload/route.ts',
+            router: 'app',
+            methods: ['POST', 'PUT'],
+          },
+        ],
+      }),
+    });
+    expect(failPutResult.passed).toBe(false);
+    expect(failPutResult.severity).toBe('high');
+    expect(failPutResult.evidence).toContain('PUT /api/upload');
+    expect(failPutResult.evidence).not.toContain('POST /api/upload');
   });
 
   it('api-load-stability reports req/s and p99 metrics and fails if new crash logs appear', async () => {

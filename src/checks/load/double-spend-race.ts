@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
-import { isIdent, isPunct, tokenize } from '../../discovery/js-tokenizer.js';
+import { isIdent, isPunct, tokenize, type Token } from '../../discovery/js-tokenizer.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import {
   elapsedMs,
@@ -14,17 +14,33 @@ import { requireLoadTargetUrl } from './local-guard.js';
 
 const CHECK_ID = 'concurrency/double-spend-race';
 const DEFAULT_CONCURRENCY = 10;
+const GENERIC_PROBE_AMOUNT = 25;
+const GENERIC_PROBE_CODE = 'CRASHTEST-COUPON-1';
+const GENERIC_PROBE_USER = 'crashtest-user-1';
 
 const TRANSACTIONAL_SEGMENT_RE =
   /(?:^|[-_])(?:redeem|checkout|claim|coupon|transfer|withdraw|purchase|spend|credit)(?:$|[-_])/i;
 
-const NEGATIVE_STATE_KEY_RE =
+const STATE_COUNTER_KEY_RE =
   /balance|remaining|credit|credits|points|available|stock|inventory/i;
+
+const SINGLE_USE_CONFLICT_RE =
+  /already\s+(?:used|redeemed|claimed|applied|spent|processed)|single[- ]use|one[- ]time|duplicate\s+(?:redemption|claim|coupon|code)/i;
 
 const EXHAUSTED_STATUSES = new Set([400, 409, 422]);
 
 export interface DoubleSpendRaceOptions {
   readonly concurrency?: number;
+}
+
+interface StateFieldReading {
+  readonly key: string;
+  readonly value: number;
+}
+
+interface RaceAssessment {
+  readonly isRace: boolean;
+  readonly reasons: readonly string[];
 }
 
 function isTransactionalRoute(urlPath: string): boolean {
@@ -33,52 +49,103 @@ function isTransactionalRoute(urlPath: string): boolean {
     .some((segment) => TRANSACTIONAL_SEGMENT_RE.test(segment.toLowerCase()));
 }
 
+function collectReferencedBodyKeys(tokens: readonly Token[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    // Pattern 1: `body.field` / `payload.field` / `data.field`
+    if (
+      (isIdent(tokens[i], 'body') || isIdent(tokens[i], 'payload') || isIdent(tokens[i], 'data')) &&
+      isPunct(tokens[i + 1], '.') &&
+      tokens[i + 2]?.kind === 'identifier'
+    ) {
+      const prop = tokens[i + 2]?.value;
+      if (prop !== undefined) {
+        keys.add(prop);
+      }
+      continue;
+    }
+
+    // Pattern 2: `const { amount, code } = await request.json()` or `const { amount } = body`
+    if (
+      (isIdent(tokens[i], 'const') || isIdent(tokens[i], 'let')) &&
+      isPunct(tokens[i + 1], '{')
+    ) {
+      const extractedNames: string[] = [];
+      let closeIdx = -1;
+      for (let k = i + 2; k < tokens.length; k += 1) {
+        if (isPunct(tokens[k], '}')) {
+          closeIdx = k;
+          break;
+        }
+        if (tokens[k]?.kind === 'identifier' && (isPunct(tokens[k - 1], '{') || isPunct(tokens[k - 1], ','))) {
+          const val = tokens[k]?.value;
+          if (val !== undefined) {
+            extractedNames.push(val);
+          }
+        }
+      }
+      if (closeIdx > 0 && isPunct(tokens[closeIdx + 1], '=')) {
+        const rhsSlice = tokens.slice(closeIdx + 2, Math.min(tokens.length, closeIdx + 9));
+        const readsRequestBody = rhsSlice.some(
+          (tok) => isIdent(tok, 'json') || isIdent(tok, 'body'),
+        );
+        if (readsRequestBody) {
+          for (const name of extractedNames) {
+            keys.add(name);
+          }
+        }
+      }
+    }
+  }
+
+  return keys;
+}
+
 async function buildTransactionalPayload(
   rootDir: string,
   filePath: string,
-): Promise<string> {
+): Promise<{ readonly body: string; readonly readWarning?: string }> {
   const payload: Record<string, unknown> = {
-    amount: 60,
+    amount: GENERIC_PROBE_AMOUNT,
     quantity: 1,
-    points: 60,
-    coupon: 'SAVE50',
-    couponCode: 'SAVE50',
-    code: 'SAVE50',
-    userId: 'user-1',
+    points: GENERIC_PROBE_AMOUNT,
+    coupon: GENERIC_PROBE_CODE,
+    couponCode: GENERIC_PROBE_CODE,
+    code: GENERIC_PROBE_CODE,
+    userId: GENERIC_PROBE_USER,
   };
 
+  let readWarning: string | undefined;
   try {
     const source = await readFile(join(rootDir, filePath), 'utf8');
     const tokens = tokenize(source);
-    for (let i = 0; i < tokens.length - 2; i += 1) {
-      const obj = tokens[i];
-      const dot = tokens[i + 1];
-      const prop = tokens[i + 2];
-      if (!isIdent(obj, 'body') || !isPunct(dot, '.') || prop?.kind !== 'identifier') {
-        continue;
-      }
-      const key = prop.value;
+    for (const key of collectReferencedBodyKeys(tokens)) {
       if (key in payload) {
         continue;
       }
       if (/^(?:price|total|value|credits|cost|qty|count)$/i.test(key)) {
-        payload[key] = 60;
+        payload[key] = GENERIC_PROBE_AMOUNT;
       } else if (/^(?:voucher|promo|promocode|accountid|itemid|token)$/i.test(key)) {
-        payload[key] = 'SAVE50';
+        payload[key] = GENERIC_PROBE_CODE;
       }
     }
   } catch (error: unknown) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
-      throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      readWarning = `Could not inspect ${sanitizeForTerminal(filePath)} for payload fields: ${sanitizeForTerminal(detail)}`;
     }
   }
 
-  return JSON.stringify(payload);
+  return {
+    body: JSON.stringify(payload),
+    ...(readWarning !== undefined ? { readWarning } : {}),
+  };
 }
 
-function findNegativeBalanceFields(
+function collectStateCounters(
   value: unknown,
-  found: string[],
+  found: StateFieldReading[],
   visited: Set<unknown> = new Set(),
 ): void {
   if (typeof value !== 'object' || value === null || visited.has(value)) {
@@ -88,42 +155,140 @@ function findNegativeBalanceFields(
 
   if (Array.isArray(value)) {
     for (const item of value) {
-      findNegativeBalanceFields(item, found, visited);
+      collectStateCounters(item, found, visited);
     }
     return;
   }
 
   for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'number' && Number.isFinite(entry) && entry < 0) {
-      if (NEGATIVE_STATE_KEY_RE.test(key)) {
-        found.push(`${key}=${entry}`);
+    if (typeof entry === 'number' && Number.isFinite(entry)) {
+      if (STATE_COUNTER_KEY_RE.test(key)) {
+        found.push({ key, value: entry });
       }
     } else if (typeof entry === 'object' && entry !== null) {
-      findNegativeBalanceFields(entry, found, visited);
+      collectStateCounters(entry, found, visited);
     }
   }
 }
 
-function inspectOverDeduction(responses: readonly HttpProbeResponse[]): string | undefined {
-  for (const res of responses) {
-    const trimmed = res.bodyText.trim();
-    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-      continue;
+function parseStateCountersFromResponse(res: HttpProbeResponse): readonly StateFieldReading[] {
+  const trimmed = res.bodyText.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    const readings: StateFieldReading[] = [];
+    collectStateCounters(parsed, readings);
+    return readings;
+  } catch (error: unknown) {
+    if (error instanceof SyntaxError) {
+      return [];
     }
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      const negatives: string[] = [];
-      findNegativeBalanceFields(parsed, negatives);
-      if (negatives.length > 0) {
-        return `over-deduction detected (${negatives.join(', ')})`;
-      }
-    } catch (error: unknown) {
-      if (!(error instanceof SyntaxError)) {
-        throw error;
+    throw error;
+  }
+}
+
+/**
+ * Evaluates burst + sequential follow-up responses to distinguish true double-spend /
+ * single-use / lost-update races from safe atomic multi-unit stores and idempotent handlers.
+ */
+export function assessRaceResponses(options: {
+  readonly burstResponses: readonly HttpProbeResponse[];
+  readonly followUp: HttpProbeResponse;
+}): RaceAssessment {
+  const succeeded = options.burstResponses.filter(
+    (res) => res.status >= 200 && res.status < 300,
+  );
+  if (succeeded.length < 2) {
+    return { isRace: false, reasons: [] };
+  }
+
+  const reasons: string[] = [];
+  const countersByKey = new Map<string, number[]>();
+  const negativeFindings: string[] = [];
+
+  for (const res of succeeded) {
+    for (const reading of parseStateCountersFromResponse(res)) {
+      const existing = countersByKey.get(reading.key) ?? [];
+      existing.push(reading.value);
+      countersByKey.set(reading.key, existing);
+      if (reading.value < 0) {
+        negativeFindings.push(`${sanitizeForTerminal(reading.key)}=${reading.value}`);
       }
     }
   }
-  return undefined;
+
+  // Proof 1: Any negative balance / remaining / stock / inventory value is conclusive over-deduction.
+  if (negativeFindings.length > 0) {
+    reasons.push(`over-deduction detected (${Array.from(new Set(negativeFindings)).join(', ')})`);
+  }
+
+  const exhaustedAfterBurst = EXHAUSTED_STATUSES.has(options.followUp.status);
+  const followUpCounters = new Map<string, number>();
+  if (options.followUp.status >= 200 && options.followUp.status < 300) {
+    for (const reading of parseStateCountersFromResponse(options.followUp)) {
+      followUpCounters.set(reading.key, reading.value);
+      if (reading.value < 0) {
+        reasons.push(
+          `over-deduction persisted on follow-up (${sanitizeForTerminal(reading.key)}=${reading.value})`,
+        );
+      }
+    }
+  }
+
+  // Proof 2: When numeric state counters ARE returned across >= 2 concurrent 2xx responses:
+  // - Strictly distinct non-negative values (e.g. 75, 50, 25, 0) indicate atomic serialization,
+  //   even if the resource happens to run out before the follow-up.
+  // - Duplicate post-mutation values combined with non-idempotent follow-up behavior (exhausted OR
+  //   further decremented) prove a lost-update / TOCTOU race.
+  if (countersByKey.size > 0) {
+    for (const [key, values] of countersByKey.entries()) {
+      if (values.length < 2) {
+        continue;
+      }
+      const uniqueValues = new Set(values);
+      if (uniqueValues.size < values.length) {
+        const followUpValue = followUpCounters.get(key);
+        const followUpMutated =
+          followUpValue !== undefined && !uniqueValues.has(followUpValue);
+        if (exhaustedAfterBurst || followUpMutated) {
+          reasons.push(
+            `concurrent lost-update collision on ${sanitizeForTerminal(key)} (observed duplicate values: ${values.slice(0, 5).join(', ')})`,
+          );
+        }
+      }
+    }
+
+    if (reasons.length > 0 && exhaustedAfterBurst) {
+      reasons.push(`sequential follow-up rejected with HTTP ${options.followUp.status}`);
+    }
+    return { isRace: reasons.length > 0, reasons };
+  }
+
+  // Proof 3: Opaque responses (no numeric balance/stock counter in JSON, or non-JSON bodies).
+  // Distinguish single-use races from safe atomic multi-unit stores:
+  // - If 0 requests were rejected during the burst (every concurrent request bypassed the guard)
+  //   and the sequential follow-up was immediately rejected, that indicates a single-use TOCTOU race.
+  // - If some requests were rejected during the burst, only flag when the follow-up body explicitly
+  //   indicates a single-use / already-redeemed conflict (not generic multi-unit stock exhaustion).
+  const rejectedDuringBurst = options.burstResponses.filter((res) =>
+    EXHAUSTED_STATUSES.has(res.status),
+  ).length;
+
+  if (exhaustedAfterBurst) {
+    if (rejectedDuringBurst === 0) {
+      reasons.push(
+        `all ${succeeded.length} concurrent requests succeeded with 0 rejections, then sequential follow-up was rejected with HTTP ${options.followUp.status}`,
+      );
+    } else if (SINGLE_USE_CONFLICT_RE.test(options.followUp.bodyText)) {
+      reasons.push(
+        `${succeeded.length} concurrent requests succeeded before single-use conflict on follow-up (HTTP ${options.followUp.status})`,
+      );
+    }
+  }
+
+  return { isRace: reasons.length > 0, reasons };
 }
 
 async function fireSynchronizedBurst(
@@ -164,8 +329,7 @@ async function fireSynchronizedBurst(
     if (item.status === 'fulfilled') {
       responses.push(item.value);
     } else {
-      const reason =
-        item.reason instanceof Error ? item.reason.message : String(item.reason);
+      const reason = item.reason instanceof Error ? item.reason.message : String(item.reason);
       errors.push(sanitizeForTerminal(reason));
     }
   }
@@ -174,10 +338,13 @@ async function fireSynchronizedBurst(
 }
 
 /** Creates the double-spend / single-use race condition check with configurable concurrency. */
-export function createDoubleSpendRaceCheck(
-  options: DoubleSpendRaceOptions = {},
-): CheckPlugin {
+export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {}): CheckPlugin {
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 2) {
+    throw new RangeError(
+      `concurrency must be an integer >= 2, received ${String(concurrency)}.`,
+    );
+  }
 
   return {
     id: CHECK_ID,
@@ -224,10 +391,19 @@ export function createDoubleSpendRaceCheck(
       const raceFindings: string[] = [];
       const affectedTargets: string[] = [];
       const probeErrors: string[] = [];
+      const warnings: string[] = [];
 
       for (const target of targets) {
+        const safePath = sanitizeForTerminal(target.urlPath);
         try {
-          const body = await buildTransactionalPayload(ctx.discovery.rootDir, target.filePath);
+          const { body, readWarning } = await buildTransactionalPayload(
+            ctx.discovery.rootDir,
+            target.filePath,
+          );
+          if (readWarning !== undefined) {
+            warnings.push(readWarning);
+          }
+
           const burst = await fireSynchronizedBurst(
             req.localUrl,
             target.urlPath,
@@ -236,7 +412,7 @@ export function createDoubleSpendRaceCheck(
           );
 
           if (burst.errors.length > 0 && burst.responses.length === 0) {
-            probeErrors.push(`POST ${target.urlPath}: ${burst.errors[0]}`);
+            probeErrors.push(`POST ${safePath}: ${burst.errors[0]}`);
             continue;
           }
 
@@ -245,12 +421,11 @@ export function createDoubleSpendRaceCheck(
           );
           if (succeeded.length < 2) {
             if (burst.errors.length > 0) {
-              probeErrors.push(`POST ${target.urlPath}: ${burst.errors[0]}`);
+              probeErrors.push(`POST ${safePath}: ${burst.errors[0]}`);
             }
             continue;
           }
 
-          const overDeduction = inspectOverDeduction(succeeded);
           const followUp = await probeHttp({
             baseUrl: req.localUrl,
             path: target.urlPath,
@@ -258,34 +433,39 @@ export function createDoubleSpendRaceCheck(
             headers: { 'content-type': 'application/json' },
             body,
           });
-          const exhaustedAfterBurst = EXHAUSTED_STATUSES.has(followUp.status);
 
-          if (overDeduction !== undefined || exhaustedAfterBurst) {
-            const reasons: string[] = [];
-            if (overDeduction !== undefined) {
-              reasons.push(overDeduction);
-            }
-            if (exhaustedAfterBurst) {
-              reasons.push(`sequential follow-up rejected with HTTP ${followUp.status}`);
-            }
+          const assessment = assessRaceResponses({
+            burstResponses: burst.responses,
+            followUp,
+          });
+
+          if (assessment.isRace) {
             raceFindings.push(
-              `POST ${target.urlPath} allowed ${succeeded.length}/${concurrency} concurrent 2xx mutations (${reasons.join('; ')})`,
+              `POST ${safePath} allowed ${succeeded.length}/${concurrency} concurrent 2xx mutations (${assessment.reasons.join('; ')})`,
             );
-            affectedTargets.push(target.urlPath);
+            affectedTargets.push(safePath);
+          } else if (burst.errors.length > 0) {
+            probeErrors.push(
+              `POST ${safePath}: ${burst.errors.length} burst request(s) failed (${burst.errors[0]})`,
+            );
           }
         } catch (error: unknown) {
           const detail = error instanceof Error ? error.message : String(error);
-          probeErrors.push(`POST ${target.urlPath}: ${sanitizeForTerminal(detail)}`);
+          probeErrors.push(`POST ${safePath}: ${sanitizeForTerminal(detail)}`);
         }
       }
 
       if (raceFindings.length > 0) {
+        const evidenceParts = [
+          ...raceFindings,
+          ...(probeErrors.length > 0 ? [`Probe errors: ${probeErrors.join('; ')}`] : []),
+        ];
         return {
           id: CHECK_ID,
           passed: false,
           severity: 'critical',
           summary: `Double-spend or single-use race condition detected on ${raceFindings.length} route(s).`,
-          evidence: raceFindings.join('; '),
+          evidence: evidenceParts.join('; '),
           affectedTarget: affectedTargets.join(', '),
           fixHint:
             'Wrap balance checks and deductions in atomic database transactions (`UPDATE ... WHERE balance >= amount`) or row-level locks (`SELECT ... FOR UPDATE`), plus idempotency keys.',
@@ -310,7 +490,10 @@ export function createDoubleSpendRaceCheck(
         passed: true,
         severity: 'info',
         summary: `Tested ${targets.length} transactional route(s) with ${concurrency} simultaneous requests without double-spend.`,
-        evidence: `Race-tested ${targets.map((t) => `POST ${t.urlPath}`).join(', ')}.`,
+        evidence: [
+          `Race-tested ${targets.map((t) => `POST ${sanitizeForTerminal(t.urlPath)}`).join(', ')}.`,
+          ...warnings,
+        ].join(' '),
         durationMs: elapsedMs(startedAt),
       };
     },

@@ -10,6 +10,18 @@ const CHECK_ID = 'concurrency/missing-rate-limit';
 const AUTH_BURST_SEGMENT_RE =
   /^(?:login|signin|sign-in|auth|register|signup|sign-up|reset-password|forgot-password|otp|verify)$/;
 
+const AUTH_SUBSEGMENT_RE =
+  /(?:^|[-_])(?:login|signin|sign-in|signup|sign-up|reset-password|forgot-password|otp)(?:$|[-_])/;
+
+const NON_BRUTEFORCE_TERMINAL_SEGMENTS = new Set([
+  'logout',
+  'signout',
+  'sign-out',
+  'session',
+  'csrf',
+  'providers',
+]);
+
 const AUTH_PROBE_BODY = JSON.stringify({
   email: 'probe@crashtest.invalid',
   password: 'wrong-password',
@@ -22,21 +34,29 @@ export interface MissingRateLimitOptions {
 }
 
 function isAuthBurstRoute(urlPath: string): boolean {
-  return urlPath
+  const segments = urlPath
     .split('/')
-    .some((segment) => {
-      const lower = segment.toLowerCase();
-      return (
-        AUTH_BURST_SEGMENT_RE.test(lower) ||
-        /(?:^|[-_])(?:login|signin|sign-in|signup|sign-up|reset-password|forgot-password|otp)(?:$|[-_])/.test(
-          lower,
-        )
-      );
-    });
+    .map((segment) => segment.toLowerCase())
+    .filter((segment) => segment.length > 0);
+  if (segments.length === 0) {
+    return false;
+  }
+
+  const lastSegment = segments[segments.length - 1];
+  if (lastSegment !== undefined && NON_BRUTEFORCE_TERMINAL_SEGMENTS.has(lastSegment)) {
+    return false;
+  }
+
+  return segments.some(
+    (segment) => AUTH_BURST_SEGMENT_RE.test(segment) || AUTH_SUBSEGMENT_RE.test(segment),
+  );
 }
 
-function hasRateLimitHeaders(headers: Readonly<Record<string, string>>): boolean {
-  if (headers['retry-after'] !== undefined) {
+function hasEnforcedRateLimitHeaders(
+  status: number,
+  headers: Readonly<Record<string, string>>,
+): boolean {
+  if (status >= 400 && headers['retry-after'] !== undefined) {
     return true;
   }
   const xRemaining = headers['x-ratelimit-remaining']?.trim();
@@ -54,6 +74,18 @@ export function createMissingRateLimitCheck(
   const connections = options.connections ?? 10;
   const amount = options.amount ?? 35;
   const timeoutSeconds = options.timeoutSeconds ?? 5;
+
+  if (!Number.isSafeInteger(connections) || connections < 1) {
+    throw new RangeError(`connections must be a positive integer, received ${String(connections)}.`);
+  }
+  if (!Number.isSafeInteger(amount) || amount < 1) {
+    throw new RangeError(`amount must be a positive integer, received ${String(amount)}.`);
+  }
+  if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+    throw new RangeError(
+      `timeoutSeconds must be a positive finite number, received ${String(timeoutSeconds)}.`,
+    );
+  }
 
   return {
     id: CHECK_ID,
@@ -101,6 +133,7 @@ export function createMissingRateLimitCheck(
       const probeErrors: string[] = [];
 
       for (const urlPath of targets) {
+        const safePath = sanitizeForTerminal(urlPath);
         try {
           const metrics = await runAutocannonBurst({
             baseUrl: req.localUrl,
@@ -124,16 +157,22 @@ export function createMissingRateLimitCheck(
           const total5xx = metrics.status5xx + (followUp.status >= 500 ? 1 : 0);
           if (total5xx > 0) {
             findings.push(
-              `POST ${urlPath} returned ${total5xx} HTTP 5xx error(s) under ${amount}-request burst`,
+              `POST ${safePath} returned ${total5xx} HTTP 5xx error(s) under ${amount}-request burst`,
             );
-            affectedTargets.push(urlPath);
+            affectedTargets.push(safePath);
             continue;
+          }
+
+          if (metrics.errors > 0 || metrics.timeouts > 0) {
+            probeErrors.push(
+              `POST ${safePath}: errors=${metrics.errors}, timeouts=${metrics.timeouts}`,
+            );
           }
 
           const enforced =
             metrics.status429 > 0 ||
             followUp.status === 429 ||
-            hasRateLimitHeaders(followUp.headers);
+            hasEnforcedRateLimitHeaders(followUp.status, followUp.headers);
 
           const nonRouteMiss4xx = Math.max(
             0,
@@ -145,17 +184,13 @@ export function createMissingRateLimitCheck(
 
           if (!enforced && processedCount > 0) {
             findings.push(
-              `POST ${urlPath} processed ${processedCount} rapid requests with 0 HTTP 429 responses (2xx=${metrics.status2xx}, 4xx=${metrics.status4xx}, ${metrics.requestsPerSec} req/s)`,
+              `POST ${safePath} processed ${processedCount} rapid requests with 0 HTTP 429 responses (2xx=${metrics.status2xx}, 4xx=${metrics.status4xx}, ${metrics.requestsPerSec} req/s)`,
             );
-            affectedTargets.push(urlPath);
-          } else if (processedCount === 0 && (metrics.errors > 0 || metrics.timeouts > 0)) {
-            probeErrors.push(
-              `POST ${urlPath}: errors=${metrics.errors}, timeouts=${metrics.timeouts}`,
-            );
+            affectedTargets.push(safePath);
           }
         } catch (error: unknown) {
           const detail = error instanceof Error ? error.message : String(error);
-          probeErrors.push(`POST ${urlPath}: ${sanitizeForTerminal(detail)}`);
+          probeErrors.push(`POST ${safePath}: ${sanitizeForTerminal(detail)}`);
         }
       }
 
@@ -194,7 +229,7 @@ export function createMissingRateLimitCheck(
         passed: true,
         severity: 'info',
         summary: `All ${targets.length} auth endpoint(s) enforced rate limiting under burst load.`,
-        evidence: `Burst-tested ${targets.map((p) => `POST ${p}`).join(', ')} (${amount} requests, ${connections} connections).`,
+        evidence: `Burst-tested ${targets.map((p) => `POST ${sanitizeForTerminal(p)}`).join(', ')} (${amount} requests, ${connections} connections).`,
         durationMs: elapsedMs(startedAt),
       };
     },

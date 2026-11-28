@@ -12,12 +12,20 @@ const DEFAULT_PAYLOAD_BYTES = 5 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const CHUNK_BYTES = 64 * 1024;
 const MAX_RESPONSE_PREVIEW_BYTES = 8 * 1024;
+const CONTINUE_FALLBACK_DELAY_MS = 300;
+const WRITE_ERROR_GRACE_MS = 25;
+
+// Single immutable 64 KB chunk reused across all oversized payload streams (zero 5 MB allocation).
+const SHARED_PAYLOAD_CHUNK: Buffer = Buffer.alloc(CHUNK_BYTES, 0x61);
 
 const PAYLOAD_ROUTE_SEGMENT_RE =
   /(?:^|[-_])(?:upload|uploads|import|file|files|media|attachment|attachments|payload|ingest)(?:$|[-_])/i;
 
 const MUTATION_METHODS = ['POST', 'PUT', 'PATCH'] as const;
-const ACCEPTED_REJECTION_STATUSES = new Set([400, 401, 403, 413, 415, 422]);
+
+const SAFE_REJECTION_STATUSES = new Set([
+  301, 302, 303, 307, 308, 400, 401, 403, 404, 405, 413, 415, 422, 429,
+]);
 
 export interface UnboundedPayloadSizeOptions {
   readonly payloadBytes?: number;
@@ -35,16 +43,11 @@ function isUploadLikeRoute(urlPath: string): boolean {
     .some((segment) => PAYLOAD_ROUTE_SEGMENT_RE.test(segment.toLowerCase()));
 }
 
-function pickUploadMethod(route: DiscoveredApiRoute): string | undefined {
+function collectUploadMethods(route: DiscoveredApiRoute): readonly string[] {
   if (route.router === 'pages') {
-    return 'POST';
+    return ['POST'];
   }
-  for (const method of MUTATION_METHODS) {
-    if (route.methods.includes(method)) {
-      return method;
-    }
-  }
-  return undefined;
+  return MUTATION_METHODS.filter((method) => route.methods.includes(method));
 }
 
 function formatMegabytes(bytes: number): string {
@@ -60,18 +63,28 @@ async function sendOversizedPayload(options: {
 }): Promise<PayloadProbeResult> {
   const targetUrl = resolveSafeProbeUrl(options.baseUrl, options.path);
   const requestFn = targetUrl.protocol === 'https:' ? httpsRequest : httpRequest;
-  const fullChunk = Buffer.alloc(CHUNK_BYTES, 0x61);
 
   return new Promise<PayloadProbeResult>((resolve, reject) => {
     let settled = false;
     let stopWriting = false;
+    let writingStarted = false;
     let responseReceived = false;
     let pendingWriteErrorTimer: NodeJS.Timeout | undefined;
+    let continueFallbackTimer: NodeJS.Timeout | undefined;
+    let overallTimer: NodeJS.Timeout | undefined;
 
-    const clearWriteErrorTimer = (): void => {
+    const clearAllTimers = (): void => {
       if (pendingWriteErrorTimer !== undefined) {
         clearTimeout(pendingWriteErrorTimer);
         pendingWriteErrorTimer = undefined;
+      }
+      if (continueFallbackTimer !== undefined) {
+        clearTimeout(continueFallbackTimer);
+        continueFallbackTimer = undefined;
+      }
+      if (overallTimer !== undefined) {
+        clearTimeout(overallTimer);
+        overallTimer = undefined;
       }
     };
 
@@ -81,17 +94,20 @@ async function sendOversizedPayload(options: {
       }
       settled = true;
       stopWriting = true;
-      clearWriteErrorTimer();
+      clearAllTimers();
+      req.destroy();
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
-    const finishSuccess = (result: PayloadProbeResult): void => {
+    const finishSuccess = (result: PayloadProbeResult, res?: IncomingMessage): void => {
       if (settled) {
         return;
       }
       settled = true;
       stopWriting = true;
-      clearWriteErrorTimer();
+      clearAllTimers();
+      res?.destroy();
+      req.destroy();
       resolve(result);
     };
 
@@ -99,6 +115,7 @@ async function sendOversizedPayload(options: {
       targetUrl,
       {
         method: options.method,
+        agent: false,
         headers: {
           'content-type': 'text/plain',
           'content-length': String(options.payloadBytes),
@@ -109,31 +126,55 @@ async function sendOversizedPayload(options: {
       (res: IncomingMessage) => {
         responseReceived = true;
         stopWriting = true;
+        if (continueFallbackTimer !== undefined) {
+          clearTimeout(continueFallbackTimer);
+          continueFallbackTimer = undefined;
+        }
+
         const previewChunks: Buffer[] = [];
         let previewBytes = 0;
 
         res.on('data', (chunk: Buffer) => {
-          if (previewBytes >= MAX_RESPONSE_PREVIEW_BYTES) {
+          if (settled) {
             return;
           }
           const remaining = MAX_RESPONSE_PREVIEW_BYTES - previewBytes;
-          const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
-          previewChunks.push(slice);
-          previewBytes += slice.byteLength;
+          if (remaining > 0) {
+            const slice = chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk;
+            previewChunks.push(slice);
+            previewBytes += slice.byteLength;
+          }
+          // Stop reading immediately once the bounded preview cap is reached (avoids draining
+          // a 5 MB echoed response body over the socket).
+          if (previewBytes >= MAX_RESPONSE_PREVIEW_BYTES) {
+            finishSuccess(
+              {
+                status: res.statusCode ?? 0,
+                bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
+              },
+              res,
+            );
+          }
         });
 
         res.on('end', () => {
-          finishSuccess({
-            status: res.statusCode ?? 0,
-            bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
-          });
+          finishSuccess(
+            {
+              status: res.statusCode ?? 0,
+              bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
+            },
+            res,
+          );
         });
 
         res.on('close', () => {
-          finishSuccess({
-            status: res.statusCode ?? 0,
-            bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
-          });
+          finishSuccess(
+            {
+              status: res.statusCode ?? 0,
+              bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
+            },
+            res,
+          );
         });
 
         res.on('error', (resError: NodeJS.ErrnoException) => {
@@ -142,10 +183,13 @@ async function sendOversizedPayload(options: {
             res.statusCode > 0 &&
             (resError.code === 'ECONNRESET' || resError.code === 'EPIPE')
           ) {
-            finishSuccess({
-              status: res.statusCode,
-              bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
-            });
+            finishSuccess(
+              {
+                status: res.statusCode,
+                bodyPreview: Buffer.concat(previewChunks).toString('utf8'),
+              },
+              res,
+            );
             return;
           }
           finishError(resError);
@@ -153,15 +197,20 @@ async function sendOversizedPayload(options: {
       },
     );
 
-    req.setTimeout(options.timeoutMs, () => {
-      const timeoutErr = new Error(
-        `Oversized payload request timed out after ${options.timeoutMs}ms`,
-      );
-      req.destroy(timeoutErr);
-      finishError(timeoutErr);
-    });
+    const onTimeout = (): void => {
+      finishError(new Error(`Oversized payload request timed out after ${options.timeoutMs}ms`));
+    };
+
+    // Enforce both socket inactivity timeout AND overall wall-clock deadline so slow-trickling
+    // servers cannot stall the probe past timeoutMs.
+    req.setTimeout(options.timeoutMs, onTimeout);
+    overallTimer = setTimeout(onTimeout, options.timeoutMs);
+    overallTimer.unref();
 
     req.on('error', (reqError: NodeJS.ErrnoException) => {
+      if (settled) {
+        return;
+      }
       if (reqError.code === 'EPIPE' || reqError.code === 'ECONNRESET') {
         stopWriting = true;
         if (responseReceived) {
@@ -174,7 +223,8 @@ async function sendOversizedPayload(options: {
             if (!responseReceived) {
               finishError(reqError);
             }
-          }, 25);
+          }, WRITE_ERROR_GRACE_MS);
+          pendingWriteErrorTimer.unref();
         }
         return;
       }
@@ -192,7 +242,8 @@ async function sendOversizedPayload(options: {
       }
 
       const remaining = options.payloadBytes - sent;
-      const chunk = remaining >= CHUNK_BYTES ? fullChunk : fullChunk.subarray(0, remaining);
+      const chunk =
+        remaining >= CHUNK_BYTES ? SHARED_PAYLOAD_CHUNK : SHARED_PAYLOAD_CHUNK.subarray(0, remaining);
       sent += chunk.byteLength;
       const canContinue = req.write(chunk);
 
@@ -208,11 +259,27 @@ async function sendOversizedPayload(options: {
       }
     };
 
-    req.once('continue', () => {
-      if (!stopWriting && !settled) {
-        setImmediate(writeNextChunk);
+    const startWriting = (): void => {
+      if (writingStarted || stopWriting || settled) {
+        return;
       }
-    });
+      writingStarted = true;
+      if (continueFallbackTimer !== undefined) {
+        clearTimeout(continueFallbackTimer);
+        continueFallbackTimer = undefined;
+      }
+      setImmediate(writeNextChunk);
+    };
+
+    req.once('continue', startWriting);
+
+    // Per RFC 9110 §10.1.1, clients sending `Expect: 100-continue` must not wait indefinitely
+    // if a server/proxy omits `100 Continue`; proceed with streaming after a brief grace window.
+    continueFallbackTimer = setTimeout(
+      startWriting,
+      Math.min(CONTINUE_FALLBACK_DELAY_MS, Math.max(50, Math.floor(options.timeoutMs / 4))),
+    );
+    continueFallbackTimer.unref();
   });
 }
 
@@ -222,6 +289,15 @@ export function createUnboundedPayloadSizeCheck(
 ): CheckPlugin {
   const payloadBytes = options.payloadBytes ?? DEFAULT_PAYLOAD_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  if (!Number.isSafeInteger(payloadBytes) || payloadBytes < 1) {
+    throw new RangeError(
+      `payloadBytes must be a positive integer, received ${String(payloadBytes)}.`,
+    );
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(`timeoutMs must be a positive finite number, received ${String(timeoutMs)}.`);
+  }
 
   return {
     id: CHECK_ID,
@@ -238,18 +314,16 @@ export function createUnboundedPayloadSizeCheck(
       const seen = new Set<string>();
 
       for (const route of ctx.discovery.apiRoutes) {
-        if (isRouteIgnored(route.urlPath, ctx.ignoredRoutes)) {
-          continue;
-        }
-        const method = pickUploadMethod(route);
-        if (method === undefined || !isUploadLikeRoute(route.urlPath)) {
+        if (isRouteIgnored(route.urlPath, ctx.ignoredRoutes) || !isUploadLikeRoute(route.urlPath)) {
           continue;
         }
         const materialized = materializeRoutePath(route.urlPath);
-        const key = `${method} ${materialized}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          targets.push({ method, urlPath: materialized });
+        for (const method of collectUploadMethods(route)) {
+          const key = `${method} ${materialized}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            targets.push({ method, urlPath: materialized });
+          }
         }
       }
 
@@ -270,6 +344,7 @@ export function createUnboundedPayloadSizeCheck(
       const sizeLabel = formatMegabytes(payloadBytes);
 
       for (const target of targets) {
+        const safeTarget = `${target.method} ${sanitizeForTerminal(target.urlPath)}`;
         try {
           const result = await sendOversizedPayload({
             baseUrl: req.localUrl,
@@ -281,23 +356,23 @@ export function createUnboundedPayloadSizeCheck(
 
           if (result.status >= 200 && result.status < 300) {
             findings.push(
-              `${target.method} ${target.urlPath} accepted a ${sizeLabel} payload with HTTP ${result.status} (exceeds Vercel 4.5 MB limit with no app-level size guard)`,
+              `${safeTarget} accepted a ${sizeLabel} payload with HTTP ${result.status} (exceeds Vercel 4.5 MB limit with no app-level size guard)`,
             );
-            affectedTargets.push(`${target.method} ${target.urlPath}`);
+            affectedTargets.push(safeTarget);
           } else if (result.status >= 500) {
             findings.push(
-              `${target.method} ${target.urlPath} crashed with HTTP ${result.status} on a ${sizeLabel} payload`,
+              `${safeTarget} crashed with HTTP ${result.status} on a ${sizeLabel} payload`,
             );
-            affectedTargets.push(`${target.method} ${target.urlPath}`);
-          } else if (!ACCEPTED_REJECTION_STATUSES.has(result.status)) {
+            affectedTargets.push(safeTarget);
+          } else if (!SAFE_REJECTION_STATUSES.has(result.status)) {
             findings.push(
-              `${target.method} ${target.urlPath} returned unexpected HTTP ${result.status} on a ${sizeLabel} payload`,
+              `${safeTarget} returned unexpected HTTP ${result.status} on a ${sizeLabel} payload`,
             );
-            affectedTargets.push(`${target.method} ${target.urlPath}`);
+            affectedTargets.push(safeTarget);
           }
         } catch (error: unknown) {
           const detail = error instanceof Error ? error.message : String(error);
-          probeErrors.push(`${target.method} ${target.urlPath}: ${sanitizeForTerminal(detail)}`);
+          probeErrors.push(`${safeTarget}: ${sanitizeForTerminal(detail)}`);
         }
       }
 
@@ -336,7 +411,7 @@ export function createUnboundedPayloadSizeCheck(
         passed: true,
         severity: 'info',
         summary: `All ${targets.length} upload/ingest route(s) rejected an oversized ${sizeLabel} payload safely.`,
-        evidence: `Tested ${targets.map((t) => `${t.method} ${t.urlPath}`).join(', ')} with ${sizeLabel}.`,
+        evidence: `Tested ${targets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')} with ${sizeLabel}.`,
         durationMs: elapsedMs(startedAt),
       };
     },
