@@ -1,8 +1,11 @@
+import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createBrowserSession, type BrowserSession } from '../checks/browser/launcher.js';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
 import { parseHttpBaseUrl } from '../checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
+import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
+import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
@@ -25,6 +28,7 @@ export interface AuditRunOptions {
   readonly onlyChecks?: readonly string[];
   readonly allowRemoteLoad?: boolean;
   readonly auth?: AuthConfig;
+  readonly signal?: AbortSignal;
   readonly onLog?: (message: string) => void;
   readonly onWarn?: (message: string) => void;
   readonly plugins?: readonly CheckPlugin[];
@@ -41,6 +45,76 @@ export interface AuditRunResult {
   readonly durationMs: number;
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createAuditAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : 'CrashTest audit aborted.',
+  );
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function throwIfAuditAborted(signal: AbortSignal | undefined): void {
+  if (signal !== undefined && signal.aborted) {
+    throw createAuditAbortError(signal);
+  }
+}
+
+/**
+ * Validates that a target directory path contains no control/NUL characters, exists on disk,
+ * and resolves to a directory rather than a regular file or missing path.
+ */
+export async function validateTargetDirectory(rawTargetDir: string): Promise<string> {
+  if (hasControlChar(rawTargetDir)) {
+    throw new Error('Target directory path cannot contain control or NUL characters.');
+  }
+
+  const trimmed = rawTargetDir.trim();
+  if (trimmed === '') {
+    throw new Error('Target directory path cannot be empty.');
+  }
+
+  const resolvedPath = resolve(trimmed);
+  let stats;
+  try {
+    stats = await stat(resolvedPath);
+  } catch (statError: unknown) {
+    const safePath = redactAuthSecretsFromText(redactSecretsInText(resolvedPath));
+    if (isFsMissingError(statError)) {
+      throw new Error(`Target directory "${safePath}" does not exist.`, { cause: statError });
+    }
+    const code = getFsErrorCode(statError) ?? 'STAT_ERROR';
+    throw new Error(
+      `Unable to access target directory "${safePath}" (${sanitizeForTerminal(code)}).`,
+      { cause: statError },
+    );
+  }
+
+  if (!stats.isDirectory()) {
+    const safePath = redactAuthSecretsFromText(redactSecretsInText(resolvedPath));
+    throw new Error(`Target path "${safePath}" is not a directory.`);
+  }
+
+  return resolvedPath;
+}
+
 /**
  * Parses comma-separated and/or repeated `--only` check ID values into deduplicated IDs.
  */
@@ -52,6 +126,9 @@ export function parseOnlyCheckIds(rawValues: readonly string[]): readonly string
   const parsed: string[] = [];
   const seen = new Set<string>();
   for (const rawValue of rawValues) {
+    if (hasControlChar(rawValue)) {
+      throw new Error('--only check IDs cannot contain control characters.');
+    }
     for (const part of rawValue.split(',')) {
       const trimmed = part.trim();
       if (trimmed !== '' && !seen.has(trimmed)) {
@@ -138,10 +215,16 @@ function formatAuthContextBanner(auth: AuthConfig): string {
  */
 export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult> {
   const startedAt = performance.now();
+  const signal = options.signal;
+
+  throwIfAuditAborted(signal);
 
   if (options.url !== undefined) {
     parseHttpBaseUrl(options.url.trim());
   }
+
+  const normalizedIgnoreRoutes =
+    options.ignoreRoutes !== undefined ? parseIgnoreRoutesOption(options.ignoreRoutes) : [];
 
   const allPlugins = options.plugins ?? DEFAULT_CHECK_PLUGINS;
   const selectedPlugins = selectCheckPlugins(allPlugins, options.onlyChecks);
@@ -157,11 +240,20 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       process.stderr.write(message);
     });
 
-  const targetPath = resolve(options.targetDir);
-  const { discovery, failure: discoveryFailure } = await runDiscoverySafely(targetPath);
+  const targetPath = await validateTargetDirectory(options.targetDir);
+
+  throwIfAuditAborted(signal);
+
+  const { discovery, failure: rawDiscoveryFailure } = await runDiscoverySafely(targetPath);
+  const discoveryFailure =
+    rawDiscoveryFailure !== undefined
+      ? redactAuthSecretsFromText(redactSecretsInText(rawDiscoveryFailure), options.auth)
+      : undefined;
   if (discoveryFailure !== undefined) {
-    warn(`${sanitizeForTerminal(discoveryFailure)}\n`);
+    warn(`${discoveryFailure}\n`);
   }
+
+  throwIfAuditAborted(signal);
 
   const discoveredRoutes = Array.from(
     new Set([
@@ -187,13 +279,32 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
   let effectiveUrl: string | undefined = options.url?.trim();
   let scrubbedResults: CheckResult[];
 
+  // If aborted mid-audit (e.g., MCP client disconnect/cancel), proactively begin shutting down
+  // Chromium and the local Next.js server immediately so cleanup beats client SIGKILL deadlines.
+  let abortBrowserClose: Promise<void> | undefined;
+  let abortServerStop: Promise<void> | undefined;
+  const onAbort = (): void => {
+    if (browserSession !== undefined && abortBrowserClose === undefined) {
+      abortBrowserClose = browserSession.close();
+      // Attach rejection observer so proactive teardown never triggers unhandledRejection before finally awaits it.
+      void abortBrowserClose.catch(() => undefined);
+    }
+    if (serverHandle !== undefined && abortServerStop === undefined) {
+      abortServerStop = serverHandle.stop({ gracePeriodMs: 1_000, forceKillWaitMs: 500 });
+      void abortServerStop.catch(() => undefined);
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
   try {
     if (startLocalServer) {
+      throwIfAuditAborted(signal);
       log?.('Starting local Next.js production server...\n');
       serverHandle = await startNextJsServer({
         rootDir: targetPath,
         ...(options.port !== undefined ? { port: options.port } : {}),
         ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
+        ...(signal !== undefined ? { signal } : {}),
       });
       effectiveUrl = serverHandle.url;
       log?.(`Local Server: ${sanitizeForTerminal(serverHandle.url)}\n\n`);
@@ -205,6 +316,8 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       log?.('Browser Checks: skipped (--no-browser)\n\n');
     }
 
+    throwIfAuditAborted(signal);
+
     if (needsBrowserSession && effectiveUrl !== undefined) {
       browserSession = createBrowserSession();
     }
@@ -213,36 +326,45 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       targetPath,
       ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
       ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
-      ...(options.ignoreRoutes !== undefined && options.ignoreRoutes.length > 0
-        ? { ignoredRoutes: options.ignoreRoutes }
-        : {}),
+      ...(normalizedIgnoreRoutes.length > 0 ? { ignoredRoutes: normalizedIgnoreRoutes } : {}),
       ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
       ...(!browserEnabled ? { skipBrowser: true } : {}),
       ...(browserSession !== undefined ? { browserSession } : {}),
       ...(options.auth !== undefined ? { auth: options.auth } : {}),
+      ...(signal !== undefined ? { signal } : {}),
       discoveredRoutes,
       discovery,
     };
 
-    const rawResults = await registry.runAll(ctx);
+    const rawResults = await registry.runAll(ctx, signal);
+    throwIfAuditAborted(signal);
     scrubbedResults = rawResults.map((result) => scrubCheckResult(result, options.auth));
   } finally {
+    signal?.removeEventListener('abort', onAbort);
+
     if (browserSession !== undefined) {
       try {
-        await browserSession.close();
+        await (abortBrowserClose ?? browserSession.close());
       } catch (browserError: unknown) {
         const detail = browserError instanceof Error ? browserError.message : String(browserError);
-        warn(`Warning: failed to stop Chromium cleanly: ${sanitizeForTerminal(detail)}\n`);
+        const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
+        warn(`Warning: failed to stop Chromium cleanly: ${safeDetail}\n`);
         cleanupFailed = true;
       }
     }
     if (serverHandle !== undefined) {
       try {
-        await serverHandle.stop();
+        await (
+          abortServerStop ??
+          serverHandle.stop(
+            isSignalAborted(signal) ? { gracePeriodMs: 1_000, forceKillWaitMs: 500 } : undefined,
+          )
+        );
         log?.('Local Next.js server stopped.\n');
       } catch (stopError: unknown) {
         const detail = stopError instanceof Error ? stopError.message : String(stopError);
-        warn(`Warning: failed to stop local Next.js server cleanly: ${sanitizeForTerminal(detail)}\n`);
+        const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
+        warn(`Warning: failed to stop local Next.js server cleanly: ${safeDetail}\n`);
         cleanupFailed = true;
       }
     }

@@ -32,6 +32,8 @@ export interface CheckContext {
   readonly browserSession?: BrowserSession;
   /** Optional authenticated user identities for cross-account IDOR and private cache checks. */
   readonly auth?: AuthConfig;
+  /** Optional abort signal fired when an audit is cancelled or the host process shuts down. */
+  readonly signal?: AbortSignal;
   /** Static Next.js project discovery metadata. */
   readonly discovery: DiscoveredProject;
 }

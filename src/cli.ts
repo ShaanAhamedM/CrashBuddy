@@ -1,12 +1,14 @@
 import { Command, InvalidArgumentError } from 'commander';
+import { redactSecretsInText } from './checks/browser/secret-scanner.js';
 import { formatCheckCatalog, getRegisteredCheckCatalog } from './checks/catalog.js';
 import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
 import { parseOnlyCheckIds, runAudit } from './core/audit-runner.js';
-import { loadAndMergeAuthConfig } from './core/auth-config.js';
+import { loadAndMergeAuthConfig, redactAuthSecretsFromText } from './core/auth-config.js';
 import {
   formatFixDossier,
   formatJsonAuditReport,
+  validateDossierFilePath,
   writeFixDossier,
 } from './core/format-dossier.js';
 import { formatAuditReport } from './core/format-report.js';
@@ -49,13 +51,18 @@ function parseUrlOption(value: string): string {
     parseHttpBaseUrl(trimmed);
   } catch (error: unknown) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new InvalidArgumentError(detail);
+    throw new InvalidArgumentError(redactAuthSecretsFromText(redactSecretsInText(detail)));
   }
   return trimmed;
 }
 
 function collectIgnoreRoutes(value: string, previous: readonly string[]): readonly string[] {
-  return parseIgnoreRoutesOption([...previous, value]);
+  try {
+    return parseIgnoreRoutesOption([...previous, value]);
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new InvalidArgumentError(detail);
+  }
 }
 
 function collectOnlyChecks(value: string, previous: readonly string[]): readonly string[] {
@@ -71,19 +78,73 @@ function collectRepeatedOption(value: string, previous: readonly string[]): read
   return [...previous, value];
 }
 
+/**
+ * Temporarily redirects all stdout-writing `console.*` methods to `stderr` so `--json` mode
+ * can never be corrupted by incidental console logging from dependencies or checks.
+ */
+async function withConsoleRedirectedToStderr<T>(fn: () => Promise<T>): Promise<T> {
+  const origLog = console.log;
+  const origInfo = console.info;
+  const origDebug = console.debug;
+  const origWarn = console.warn;
+  const origDir = console.dir;
+  const origTable = console.table;
+  const origTrace = console.trace;
+
+  const toStderr = (...args: readonly unknown[]): void => {
+    console.error(...args);
+  };
+
+  console.log = toStderr;
+  console.info = toStderr;
+  console.debug = toStderr;
+  console.warn = toStderr;
+  console.dir = (item?: unknown): void => {
+    console.error(item);
+  };
+  console.table = (tabularData?: unknown): void => {
+    console.error(tabularData);
+  };
+  console.trace = toStderr;
+
+  try {
+    return await fn();
+  } finally {
+    console.log = origLog;
+    console.info = origInfo;
+    console.debug = origDebug;
+    console.warn = origWarn;
+    console.dir = origDir;
+    console.table = origTable;
+    console.trace = origTrace;
+  }
+}
+
 export function createCli(): Command {
   const program = new Command();
+
+  const redactedOutputConfig = {
+    writeErr: (str: string): void => {
+      const safe = str
+        .split('\n')
+        .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
+        .join('\n');
+      process.stderr.write(safe);
+    },
+  };
 
   program
     .name('crashtest')
     .description(
       'Production-readiness auditing, load-testing, and browser chaos CLI for Vercel/Next.js apps',
     )
-    .version('0.1.0');
+    .version('0.1.0')
+    .configureOutput(redactedOutputConfig);
 
   program
     .command('list')
     .description('List all registered CrashTest check IDs, categories, and descriptions')
+    .configureOutput(redactedOutputConfig)
     .action(() => {
       process.stdout.write(`${formatCheckCatalog(getRegisteredCheckCatalog())}\n`);
     });
@@ -91,6 +152,7 @@ export function createCli(): Command {
   program
     .command('mcp')
     .description('Start the local CrashTest Model Context Protocol (MCP) server over stdio')
+    .configureOutput(redactedOutputConfig)
     .action(async () => {
       await runStdioMcpServer();
     });
@@ -98,6 +160,7 @@ export function createCli(): Command {
   program
     .command('run')
     .description('Execute registered CrashTest checks against a target project')
+    .configureOutput(redactedOutputConfig)
     .argument('[target]', 'Path to target repository', '.')
     .option(
       '-u, --url <url>',
@@ -149,8 +212,8 @@ export function createCli(): Command {
       [],
     )
     .action(async (target: string, options: RunCommandOptions) => {
-      if (options.dossier !== undefined && options.dossier.trim() === '') {
-        throw new Error('--dossier file path cannot be empty.');
+      if (options.dossier !== undefined) {
+        await validateDossierFilePath(options.dossier);
       }
 
       const auth: AuthConfig | undefined = await loadAndMergeAuthConfig({
@@ -161,49 +224,64 @@ export function createCli(): Command {
       });
 
       const jsonMode = options.json === true;
-      const audit = await runAudit({
-        targetDir: target,
-        ...(options.url !== undefined ? { url: options.url } : {}),
-        server: options.server,
-        browser: options.browser,
-        ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
-        ...(options.port !== undefined ? { port: options.port } : {}),
-        ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
-        ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
-        ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
-        ...(auth !== undefined ? { auth } : {}),
-        ...(!jsonMode
-          ? {
-              onLog: (message: string) => {
-                process.stdout.write(message);
-              },
-            }
-          : {}),
-      });
-
-      if (options.dossier !== undefined) {
-        const markdown = formatFixDossier(audit, {
-          targetInput: target,
-          noServer: !options.server,
-          noBrowser: !options.browser,
+      const executeRun = async (): Promise<void> => {
+        const audit = await runAudit({
+          targetDir: target,
+          ...(options.url !== undefined ? { url: options.url } : {}),
+          server: options.server,
+          browser: options.browser,
+          ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
+          ...(options.port !== undefined ? { port: options.port } : {}),
           ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
-          ...(options.authConfig !== undefined ? { authConfigPath: options.authConfig } : {}),
+          ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
+          ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
           ...(auth !== undefined ? { auth } : {}),
+          onWarn: (message: string) => {
+            const safeMsg = message
+              .split('\n')
+              .map((line) => redactAuthSecretsFromText(redactSecretsInText(line), auth))
+              .join('\n');
+            process.stderr.write(safeMsg);
+          },
+          ...(!jsonMode
+            ? {
+                onLog: (message: string) => {
+                  process.stdout.write(message);
+                },
+              }
+            : {}),
         });
-        const savedPath = await writeFixDossier(options.dossier, markdown);
-        if (!jsonMode) {
-          process.stdout.write(`Fix Dossier written to: ${sanitizeForTerminal(savedPath)}\n\n`);
+
+        if (options.dossier !== undefined) {
+          const markdown = formatFixDossier(audit, {
+            targetInput: target,
+            noServer: !options.server,
+            noBrowser: !options.browser,
+            ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
+            ...(options.authConfig !== undefined ? { authConfigPath: options.authConfig } : {}),
+            ...(auth !== undefined ? { auth } : {}),
+          });
+          const savedPath = await writeFixDossier(options.dossier, markdown);
+          if (!jsonMode) {
+            process.stdout.write(`Fix Dossier written to: ${sanitizeForTerminal(savedPath)}\n\n`);
+          }
         }
-      }
+
+        if (jsonMode) {
+          process.stdout.write(formatJsonAuditReport(audit, auth));
+        } else {
+          process.stdout.write(`${formatAuditReport(audit.results)}\n\n`);
+        }
+
+        if (!audit.launchGatePassed || audit.cleanupFailed) {
+          process.exitCode = 1;
+        }
+      };
 
       if (jsonMode) {
-        process.stdout.write(formatJsonAuditReport(audit, auth));
+        await withConsoleRedirectedToStderr(executeRun);
       } else {
-        process.stdout.write(`${formatAuditReport(audit.results)}\n\n`);
-      }
-
-      if (!audit.launchGatePassed || audit.cleanupFailed) {
-        process.exitCode = 1;
+        await executeRun();
       }
     });
 
@@ -217,6 +295,10 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
-  process.stderr.write(`crashtest: fatal error: ${sanitizeForTerminal(detail)}\n`);
+  const safeDetail = detail
+    .split('\n')
+    .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
+    .join('\n');
+  process.stderr.write(`crashtest: fatal error: ${safeDetail}\n`);
   process.exitCode = 1;
 });

@@ -6,7 +6,46 @@ export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-const UNSAFE_PATH_CHARS_RE = /[\r\n\0\\]/;
+const BLOCKED_METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  '169.254.170.2',
+  'metadata.google.internal',
+  'metadata.goog',
+  'fd00:ec2::254',
+  '::ffff:169.254.169.254',
+  '::ffff:a9fe:a9fe',
+  '::ffff:169.254.170.2',
+  '::ffff:a9fe:aa02',
+]);
+const URL_USERINFO_RE = /\b(https?:\/\/)([^/\s"'@]+)@/gi;
+const URL_QUERY_RE = /([?&])([^=&\s"'#]+)=([^&\s"'#]+)/g;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scrubUrlForError(rawUrl: string): string {
+  const scrubbed = rawUrl
+    .replace(URL_USERINFO_RE, '$1[REDACTED]@')
+    .replace(URL_QUERY_RE, (_match, sep: string, key: string) => `${sep}${key}=[REDACTED]`);
+  const hashIdx = scrubbed.indexOf('#');
+  const withoutFrag = hashIdx >= 0 ? `${scrubbed.slice(0, hashIdx)}#[REDACTED]` : scrubbed;
+  return sanitizeForTerminal(withoutFrag);
+}
+
+function normalizeHostname(hostname: string): string {
+  const lower = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (lower.startsWith('[') && lower.endsWith(']')) {
+    return lower.slice(1, -1);
+  }
+  return lower;
+}
 
 export interface HttpProbeRequest {
   readonly baseUrl: string;
@@ -36,18 +75,38 @@ export function elapsedMs(startedAt: number): number {
   return Math.max(0, Math.round(performance.now() - startedAt));
 }
 
-/** Validates that a URL string is a well-formed http:// or https:// URL. */
+/** Validates that a URL string is a well-formed http:// or https:// URL without embedded credentials or metadata SSRF hosts. */
 export function parseHttpBaseUrl(rawUrl: string): URL {
+  if (hasControlChar(rawUrl)) {
+    throw new Error(`Invalid base URL "${scrubUrlForError(rawUrl)}": control characters are not allowed.`);
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch (error: unknown) {
-    throw new Error(`Invalid base URL "${sanitizeForTerminal(rawUrl)}".`, { cause: error });
+    throw new Error(`Invalid base URL "${scrubUrlForError(rawUrl)}".`, { cause: error });
   }
 
   if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
     throw new Error(
-      `Unsupported protocol "${sanitizeForTerminal(parsed.protocol)}" in base URL "${sanitizeForTerminal(rawUrl)}"; only http: and https: are allowed.`,
+      `Unsupported protocol "${sanitizeForTerminal(parsed.protocol)}" in base URL "${scrubUrlForError(rawUrl)}"; only http: and https: are allowed.`,
+    );
+  }
+
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(
+      'Base URL must not embed credentials (user:pass@); pass auth headers via --auth-config or --user-a-header instead.',
+    );
+  }
+
+  const normalizedHost = normalizeHostname(parsed.hostname);
+  if (normalizedHost === '') {
+    throw new Error(`Invalid base URL "${scrubUrlForError(rawUrl)}": missing hostname.`);
+  }
+  if (BLOCKED_METADATA_HOSTS.has(normalizedHost)) {
+    throw new Error(
+      `Refusing blocked cloud metadata host "${sanitizeForTerminal(normalizedHost)}" in base URL.`,
     );
   }
 
@@ -62,8 +121,8 @@ export function parseHttpBaseUrl(rawUrl: string): URL {
 export function resolveSafeProbeUrl(baseUrl: string, path: string): URL {
   const base = parseHttpBaseUrl(baseUrl);
 
-  if (UNSAFE_PATH_CHARS_RE.test(path)) {
-    throw new Error(`Refusing unsafe probe path "${sanitizeForTerminal(path)}".`);
+  if (hasControlChar(path) || path.includes('\\')) {
+    throw new Error(`Refusing unsafe probe path "${scrubUrlForError(path)}".`);
   }
   if (path.startsWith('//') || SCHEME_PREFIX_RE.test(path)) {
     throw new Error(

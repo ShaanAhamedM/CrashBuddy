@@ -1,7 +1,24 @@
+import { sanitizeForTerminal } from '../core/terminal-text.js';
 import { materializeRoutePath } from './http-probe.js';
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Normalizes a route path or trailing wildcard pattern (e.g., 'api/reset/' -> '/api/reset'). */
 export function normalizeRoutePattern(raw: string): string | undefined {
+  if (hasControlChar(raw) || raw.includes('\\')) {
+    throw new Error(
+      `Invalid ignore route pattern "${sanitizeForTerminal(raw)}": control characters and backslashes are not allowed.`,
+    );
+  }
+
   const trimmed = raw.trim();
   if (trimmed === '') {
     return undefined;

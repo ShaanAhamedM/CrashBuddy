@@ -7,6 +7,7 @@ import {
   spawnManagedProcess,
   waitWithTimeout,
   type ManagedProcess,
+  type StopProcessOptions,
 } from './process-tree.js';
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
@@ -22,13 +23,36 @@ export interface NextJsServerOptions {
   readonly startupTimeoutMs?: number;
   readonly buildTimeoutMs?: number;
   readonly maxLogLines?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface NextJsServerHandle {
   readonly url: string;
   readonly port: number;
   readonly logs: ServerLogSpy;
-  stop(): Promise<void>;
+  stop(options?: StopProcessOptions): Promise<void>;
+}
+
+function createServerAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : 'Next.js server startup aborted.',
+  );
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function throwIfServerAborted(signal: AbortSignal | undefined): void {
+  if (signal !== undefined && signal.aborted) {
+    throw createServerAbortError(signal);
+  }
 }
 
 function formatRecentStderr(logs: ServerLogSpy, limit: number = 15): string {
@@ -124,7 +148,10 @@ async function waitForServerReady(options: {
   readonly startupTimeoutMs: number;
   readonly logs: ServerLogSpy;
   readonly managed: ManagedProcess;
+  readonly signal?: AbortSignal;
 }): Promise<void> {
+  throwIfServerAborted(options.signal);
+
   const deadline = performance.now() + options.startupTimeoutMs;
   const exitAbort = new AbortController();
   if (options.managed.state.exited) {
@@ -135,45 +162,78 @@ async function waitForServerReady(options: {
     });
   }
 
+  const onCallerAbort = (): void => {
+    exitAbort.abort();
+  };
+  let abortPromise: Promise<void> | undefined;
+  if (options.signal !== undefined) {
+    const callerSignal = options.signal;
+    abortPromise = new Promise<void>((resolveAbort) => {
+      const handleAbort = (): void => {
+        onCallerAbort();
+        resolveAbort();
+      };
+      if (isSignalAborted(callerSignal)) {
+        handleAbort();
+      } else {
+        callerSignal.addEventListener('abort', handleAbort, { once: true });
+      }
+    });
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
   let lastError: unknown;
 
-  while (performance.now() < deadline) {
-    if (options.managed.state.exited) {
-      break;
-    }
-
-    const remainingBeforeProbe = deadline - performance.now();
-    if (remainingBeforeProbe <= 0) {
-      break;
-    }
-
-    try {
-      await probeHttpReady({
-        host: options.host,
-        port: options.port,
-        timeoutMs: Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingBeforeProbe),
-        exitSignal: exitAbort.signal,
-      });
-
-      if (options.managed.state.exited) {
-        break;
-      }
-      return;
-    } catch (pollError: unknown) {
-      lastError = pollError;
+  try {
+    while (performance.now() < deadline) {
+      throwIfServerAborted(options.signal);
       if (options.managed.state.exited) {
         break;
       }
 
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) {
+      const remainingBeforeProbe = deadline - performance.now();
+      if (remainingBeforeProbe <= 0) {
         break;
       }
 
-      const sleepMs = Math.min(POLL_INTERVAL_MS, remaining);
-      await waitWithTimeout(options.managed.exitPromise, sleepMs);
+      try {
+        await probeHttpReady({
+          host: options.host,
+          port: options.port,
+          timeoutMs: Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingBeforeProbe),
+          exitSignal: exitAbort.signal,
+        });
+
+        throwIfServerAborted(options.signal);
+        if (options.managed.state.exited) {
+          break;
+        }
+        return;
+      } catch (pollError: unknown) {
+        throwIfServerAborted(options.signal);
+        lastError = pollError;
+        if (options.managed.state.exited) {
+          break;
+        }
+
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          break;
+        }
+
+        const sleepMs = Math.min(POLL_INTERVAL_MS, remaining);
+        const sleepRace =
+          abortPromise !== undefined
+            ? Promise.race([options.managed.exitPromise, abortPromise])
+            : options.managed.exitPromise;
+        await waitWithTimeout(sleepRace, sleepMs);
+      }
     }
+  } finally {
+    options.signal?.removeEventListener('abort', onCallerAbort);
   }
+
+  throwIfServerAborted(options.signal);
 
   if (options.managed.state.exited) {
     const errorMsg =
@@ -200,7 +260,10 @@ async function launchServerAttempt(options: {
   readonly port: number;
   readonly startupTimeoutMs: number;
   readonly maxLogLines?: number;
+  readonly signal?: AbortSignal;
 }): Promise<{ readonly handle: NextJsServerHandle } | { readonly retryablePortConflict: true; readonly error: Error }> {
+  throwIfServerAborted(options.signal);
+
   const url = `http://${options.host}:${options.port}`;
   const logs = new ServerLogSpy(options.maxLogLines);
 
@@ -227,11 +290,11 @@ async function launchServerAttempt(options: {
   );
 
   let stopPromise: Promise<void> | undefined;
-  const stop = (): Promise<void> => {
+  const stop = (stopOptions?: StopProcessOptions): Promise<void> => {
     if (stopPromise !== undefined) {
       return stopPromise;
     }
-    stopPromise = managed.stop().then(() => {
+    stopPromise = managed.stop(stopOptions).then(() => {
       logs.flush();
     });
     return stopPromise;
@@ -245,11 +308,13 @@ async function launchServerAttempt(options: {
       startupTimeoutMs: options.startupTimeoutMs,
       logs,
       managed,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
   } catch (error: unknown) {
-    await stop();
+    const aborted = isSignalAborted(options.signal);
+    await stop(aborted ? { gracePeriodMs: 1_000, forceKillWaitMs: 500 } : undefined);
     const err = error instanceof Error ? error : new Error(String(error), { cause: error });
-    if (managed.state.exited && stderrIndicatesPortInUse(logs)) {
+    if (!aborted && managed.state.exited && stderrIndicatesPortInUse(logs)) {
       return { retryablePortConflict: true, error: err };
     }
     throw err;
@@ -289,6 +354,8 @@ export async function startNextJsServer(
     new ServerLogSpy(options.maxLogLines);
   }
 
+  throwIfServerAborted(options.signal);
+
   const nextCommand = await resolveNextCommand(resolvedRoot);
 
   // Use a dedicated log buffer for `next build` so build warnings/output never
@@ -300,7 +367,10 @@ export async function startNextJsServer(
     forceBuild: options.forceBuild === true,
     logs: buildLogs,
     ...(options.buildTimeoutMs !== undefined ? { buildTimeoutMs: options.buildTimeoutMs } : {}),
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
   });
+
+  throwIfServerAborted(options.signal);
 
   if (options.port !== undefined) {
     await assertPortAvailable(options.port, host);
@@ -311,6 +381,7 @@ export async function startNextJsServer(
       port: options.port,
       startupTimeoutMs,
       ...(options.maxLogLines !== undefined ? { maxLogLines: options.maxLogLines } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
     if ('handle' in attempt) {
       return attempt.handle;
@@ -322,6 +393,7 @@ export async function startNextJsServer(
   // binds the socket; retry with a fresh port if another process grabs it in between.
   let lastConflictError: Error | undefined;
   for (let attemptIndex = 0; attemptIndex < MAX_EPHEMERAL_PORT_ATTEMPTS; attemptIndex += 1) {
+    throwIfServerAborted(options.signal);
     const port = await findFreePort(host);
     const attempt = await launchServerAttempt({
       rootDir: resolvedRoot,
@@ -330,6 +402,7 @@ export async function startNextJsServer(
       port,
       startupTimeoutMs,
       ...(options.maxLogLines !== undefined ? { maxLogLines: options.maxLogLines } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
     if ('handle' in attempt) {
       return attempt.handle;

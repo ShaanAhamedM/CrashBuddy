@@ -1,27 +1,44 @@
-import { readFile } from 'node:fs/promises';
+import { chmod, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { formatCheckCatalog, getRegisteredCheckCatalog } from '../src/checks/catalog.js';
+import { parseHttpBaseUrl } from '../src/checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
+import { parseIgnoreRoutesOption } from '../src/checks/route-filter.js';
 import {
   parseOnlyCheckIds,
   runAudit,
   scrubCheckResult,
   selectCheckPlugins,
+  validateTargetDirectory,
   type AuditRunResult,
 } from '../src/core/audit-runner.js';
 import {
   formatFixDossier,
   formatJsonAuditReport,
   formatTargetedRerunCommand,
+  validateDossierFilePath,
   writeFixDossier,
 } from '../src/core/format-dossier.js';
+import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
 import type { AuthConfig } from '../src/types/auth.js';
-import type { CheckResult } from '../src/types/check.js';
+import type { CheckPlugin, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
-import { cleanupTempDirs, createTempDir } from './helpers/fixtures.js';
+import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 
 const VICTIM_APP_DIR = resolve(import.meta.dirname, '..', 'test-fixtures', 'victim-app');
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseJsonRecord(jsonText: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(jsonText);
+  if (!isPlainRecord(parsed)) {
+    throw new Error('Expected JSON object.');
+  }
+  return parsed;
+}
 
 afterEach(async () => {
   await cleanupTempDirs();
@@ -180,7 +197,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
   it('produces valid, redacted JSON report output with deterministic scorecard', () => {
     const { audit, auth } = buildSampleAudit();
     const jsonText = formatJsonAuditReport(audit, auth);
-    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    const parsed = parseJsonRecord(jsonText);
 
     expect(parsed['launchGate']).toBe('FAIL');
     expect(parsed['effectiveUrl']).toBe('http://127.0.0.1:3000/?session=[REDACTED]');
@@ -255,4 +272,200 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     const onDisk = await readFile(saved, 'utf8');
     expect(onDisk).toBe(markdown);
   });
+});
+
+describe('Step 6 hostile-review regression tests (validation, redaction, Markdown safety, abort cleanup)', () => {
+  it('validates targetDir, dossier paths, ignoreRoutes, and base URLs against traversal, SSRF, and credential leaks', async () => {
+    const tmpDir = await createTempDir();
+    await writeFixtureFiles(tmpDir, {
+      'regular-file.txt': 'not a directory',
+    });
+    const regularFile = join(tmpDir, 'regular-file.txt');
+    const missingDir = join(tmpDir, 'does-not-exist');
+
+    // targetDir validation
+    await expect(validateTargetDirectory('')).rejects.toThrow(/cannot be empty/);
+    await expect(validateTargetDirectory(`${tmpDir}\0evil`)).rejects.toThrow(/control or NUL/);
+    await expect(validateTargetDirectory(missingDir)).rejects.toThrow(/does not exist/);
+    await expect(validateTargetDirectory(regularFile)).rejects.toThrow(/not a directory/);
+
+    // dossier path validation
+    await expect(validateDossierFilePath('')).rejects.toThrow(/cannot be empty/);
+    await expect(validateDossierFilePath(`${tmpDir}/out\0.md`)).rejects.toThrow(/control or NUL/);
+    await expect(validateDossierFilePath(tmpDir)).rejects.toThrow(/is a directory/);
+    await expect(validateDossierFilePath(join(regularFile, 'dossier.md'))).rejects.toThrow(
+      /not a directory/,
+    );
+    await expect(writeFixDossier(tmpDir, '# Dossier')).rejects.toThrow(/is a directory/);
+
+    // ignoreRoutes validation
+    expect(() => parseIgnoreRoutesOption(['/api/ok\r\nX-Evil: 1'])).toThrow(/control characters/);
+    expect(() => parseIgnoreRoutesOption(['/api/ok\\evil'])).toThrow(/backslashes/);
+
+    // URL validation: file://, control chars, embedded userinfo, and cloud metadata SSRF
+    expect(() => parseHttpBaseUrl('file:///etc/passwd')).toThrow(/Unsupported protocol/);
+    expect(() => parseHttpBaseUrl('http://127.0.0.1:3000/\r\nX-Inject: 1')).toThrow(
+      /control characters/,
+    );
+
+    let credUrlErr: unknown;
+    try {
+      parseHttpBaseUrl('http://alice:super_secret_url_pw_999@127.0.0.1:3000/?api_key=qp_secret_1');
+    } catch (err: unknown) {
+      credUrlErr = err;
+    }
+    expect(credUrlErr).toBeInstanceOf(Error);
+    if (credUrlErr instanceof Error) {
+      expect(credUrlErr.message).toContain('must not embed credentials');
+      expect(credUrlErr.message).not.toContain('super_secret_url_pw_999');
+      expect(credUrlErr.message).not.toContain('qp_secret_1');
+    }
+
+    expect(() => parseHttpBaseUrl('http://169.254.169.254/latest/meta-data/')).toThrow(
+      /blocked cloud metadata host/,
+    );
+    expect(() => parseHttpBaseUrl('http://169.254.170.2/v2/credentials')).toThrow(
+      /blocked cloud metadata host/,
+    );
+    expect(() => parseHttpBaseUrl('http://metadata.google.internal/computeMetadata/v1/')).toThrow(
+      /blocked cloud metadata host/,
+    );
+    expect(() => parseHttpBaseUrl('http://[::ffff:169.254.169.254]/latest/meta-data/')).toThrow(
+      /blocked cloud metadata host/,
+    );
+  });
+
+  it('scrubs URL userinfo/secrets across JSON & dossier outputs and blocks Markdown fence/heading injection', () => {
+    const auth: AuthConfig = {
+      userA: {
+        headers: { Authorization: 'Bearer auth_secret_in_path_777' },
+      },
+    };
+    const discovery = {
+      ...createEmptyDiscovery('/tmp/app-with-sk_live_FAKE_PATH_SECRET_111'),
+      isNextJs: true,
+      routerType: 'app' as const,
+      proxyFile: 'src/proxy-sk_live_FAKE_PROXY_SECRET_222.ts',
+    };
+    const audit: AuditRunResult = {
+      targetPath: '/tmp/app-with-sk_live_FAKE_PATH_SECRET_111',
+      effectiveUrl: 'https://alice:url_pass_secret_333@preview.example.com/?token=qp_tok_444#frag=555',
+      discovery,
+      discoveryFailure: 'Warning: failed with https://bob:fail_pass_666@host/?k=fail_q_777',
+      results: [
+        {
+          id: 'config/markdown-test',
+          passed: false,
+          severity: 'high',
+          summary: 'Broken header\n## INJECTED HEADING',
+          evidence: 'Proof line',
+          affectedTarget: '/api/orders/1',
+          fixHint: 'Fix line 1\n## FAKE SECTION\n- malicious',
+          durationMs: 3,
+        },
+      ],
+      launchGatePassed: false,
+      cleanupFailed: false,
+      durationMs: 10,
+    };
+
+    const jsonText = formatJsonAuditReport(audit, auth);
+    expect(jsonText).not.toContain('url_pass_secret_333');
+    expect(jsonText).not.toContain('qp_tok_444');
+    expect(jsonText).not.toContain('frag=555');
+    expect(jsonText).not.toContain('FAKE_PATH_SECRET_111');
+    expect(jsonText).not.toContain('FAKE_PROXY_SECRET_222');
+    expect(jsonText).not.toContain('fail_pass_666');
+    expect(jsonText).not.toContain('fail_q_777');
+    expect(jsonText).toContain('https://[REDACTED]@preview.example.com/?token=[REDACTED]#[REDACTED]');
+
+    const dossier = formatFixDossier(audit, {
+      targetInput: 'dir-with-```fence-breakout-and-auth_secret_in_path_777',
+      authConfigPath: 'cfg-```-auth_secret_in_path_777.json',
+      auth,
+    });
+    expect(dossier).not.toContain('auth_secret_in_path_777');
+    expect(dossier).not.toContain('FAKE_PATH_SECRET_111');
+    // Verify dynamic fence length > 3 prevents closing the bash fence early.
+    expect(dossier).toContain('````bash');
+    // Verify embedded newlines in summary and fixHint cannot create standalone Markdown headings.
+    expect(dossier).not.toMatch(/^## INJECTED HEADING$/m);
+    expect(dossier).not.toMatch(/^## FAKE SECTION$/m);
+  });
+
+  it('aborts runAudit immediately on AbortSignal and leaves zero orphaned server processes', async () => {
+    // 1. Pre-aborted signal must fail before executing any check.
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('cancelled before start'));
+    let checkRan = false;
+    const probePlugin: CheckPlugin = {
+      id: 'test/abort-probe',
+      name: 'Abort Probe',
+      category: 'config',
+      run(): Promise<CheckResult> {
+        checkRan = true;
+        return Promise.resolve({
+          id: 'test/abort-probe',
+          passed: true,
+          severity: 'info',
+          summary: 'ok',
+          evidence: 'ok',
+          durationMs: 1,
+        });
+      },
+    };
+    await expect(
+      runAudit({
+        targetDir: VICTIM_APP_DIR,
+        server: false,
+        browser: false,
+        plugins: [probePlugin],
+        signal: preAborted.signal,
+      }),
+    ).rejects.toThrow(/cancelled before start/);
+    expect(checkRan).toBe(false);
+
+    // 2. Mid-startup abort against a synthetic Next.js server fixture that never becomes ready
+    // must kill the spawned child tree immediately and leave 0 active managed processes.
+    const fakeNextDir = await createTempDir();
+    await writeFixtureFiles(fakeNextDir, {
+      'package.json': JSON.stringify({
+        name: 'slow-next-fixture',
+        dependencies: { next: '16.0.0' },
+      }),
+      'src/app/page.tsx': 'export default function Page() { return null; }\n',
+      '.next/BUILD_ID': 'fake-build-id\n',
+      'node_modules/next/package.json': JSON.stringify({
+        name: 'next',
+        bin: { next: 'dist/bin/next' },
+      }),
+      'node_modules/next/dist/bin/next': [
+        '#!/usr/bin/env node',
+        '// Deliberately stall without binding a port so startup waits until aborted.',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    });
+    await chmod(join(fakeNextDir, 'node_modules/next/dist/bin/next'), 0o755);
+
+    const midAbort = new AbortController();
+    const abortTimer = setTimeout(() => {
+      midAbort.abort(new Error('client disconnected mid-startup'));
+    }, 250);
+
+    try {
+      await expect(
+        runAudit({
+          targetDir: fakeNextDir,
+          server: true,
+          browser: false,
+          onlyChecks: ['config/workspace-sanity'],
+          signal: midAbort.signal,
+        }),
+      ).rejects.toThrow(/client disconnected mid-startup/);
+    } finally {
+      clearTimeout(abortTimer);
+    }
+
+    expect(getActiveManagedProcessCount()).toBe(0);
+  }, 15_000);
 });

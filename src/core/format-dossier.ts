@@ -1,7 +1,7 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
-import { compareOrdinal } from '../discovery/fs-utils.js';
+import { compareOrdinal, getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CheckResult, CheckSeverity } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
@@ -27,6 +27,24 @@ interface AuditScorecardCounts {
   readonly failed: number;
   readonly skipped: number;
   readonly severities: Readonly<Record<CheckSeverity, number>>;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scrubReportText(value: string, auth?: AuthConfig): string {
+  return redactAuthSecretsFromText(redactSecretsInText(value), auth);
+}
+
+function collapseSingleLineMarkdown(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
 function computeScorecard(results: readonly CheckResult[]): AuditScorecardCounts {
@@ -62,34 +80,39 @@ function computeScorecard(results: readonly CheckResult[]): AuditScorecardCounts
   };
 }
 
-function sanitizeDiscoveryForReport(discovery: DiscoveredProject): Record<string, unknown> {
+function sanitizeDiscoveryForReport(
+  discovery: DiscoveredProject,
+  auth?: AuthConfig,
+): Record<string, unknown> {
   return {
     isNextJs: discovery.isNextJs,
     ...(discovery.nextVersion !== undefined
-      ? { nextVersion: sanitizeForTerminal(discovery.nextVersion) }
+      ? { nextVersion: scrubReportText(discovery.nextVersion, auth) }
       : {}),
     routerType: discovery.routerType,
     hasSrcDir: discovery.hasSrcDir,
     pageRoutes: discovery.pageRoutes.map((route) => ({
-      urlPath: redactRouteForDisplay(route.urlPath),
+      urlPath: scrubReportText(redactRouteForDisplay(route.urlPath), auth),
       router: route.router,
       isDynamic: route.isDynamic,
     })),
     apiRoutes: discovery.apiRoutes.map((apiRoute) => ({
-      urlPath: redactRouteForDisplay(apiRoute.urlPath),
+      urlPath: scrubReportText(redactRouteForDisplay(apiRoute.urlPath), auth),
       router: apiRoute.router,
       methods: apiRoute.methods,
     })),
-    serverActionFiles: discovery.serverActionFiles.map((filePath) => sanitizeForTerminal(filePath)),
+    serverActionFiles: discovery.serverActionFiles.map((filePath) =>
+      scrubReportText(filePath, auth),
+    ),
     ...(discovery.proxyFile !== undefined
-      ? { proxyFile: sanitizeForTerminal(discovery.proxyFile) }
+      ? { proxyFile: scrubReportText(discovery.proxyFile, auth) }
       : {}),
     ...(discovery.nextConfigFile !== undefined
-      ? { nextConfigFile: sanitizeForTerminal(discovery.nextConfigFile) }
+      ? { nextConfigFile: scrubReportText(discovery.nextConfigFile, auth) }
       : {}),
     envFiles: discovery.envFiles.map((envFile) => ({
-      filePath: sanitizeForTerminal(envFile.filePath),
-      keys: envFile.keys.map((keyName) => sanitizeForTerminal(keyName)),
+      filePath: scrubReportText(envFile.filePath, auth),
+      keys: envFile.keys.map((keyName) => scrubReportText(keyName, auth)),
     })),
     issuesCount: discovery.issues.length,
   };
@@ -144,8 +167,9 @@ export function formatTargetedRerunCommand(options: {
   readonly noBrowser?: boolean;
   readonly ignoreRoutes?: readonly string[];
   readonly authConfigPath?: string;
+  readonly auth?: AuthConfig;
 }): string {
-  const cleanTarget = redactAuthSecretsFromText(redactSecretsInText(options.targetInput));
+  const cleanTarget = scrubReportText(options.targetInput, options.auth);
   const cleanCheckId = sanitizeForTerminal(options.checkId);
   const parts: string[] = [
     'crashtest',
@@ -163,14 +187,14 @@ export function formatTargetedRerunCommand(options: {
   }
   if (options.ignoreRoutes !== undefined && options.ignoreRoutes.length > 0) {
     const cleanRoutes = options.ignoreRoutes
-      .map((route) => redactRouteForDisplay(route))
+      .map((route) => scrubReportText(redactRouteForDisplay(route), options.auth))
       .join(',');
     parts.push('--ignore-routes', quoteShellArgIfNeeded(cleanRoutes));
   }
   if (options.authConfigPath !== undefined && options.authConfigPath.trim() !== '') {
     parts.push(
       '--auth-config',
-      quoteShellArgIfNeeded(sanitizeForTerminal(options.authConfigPath.trim())),
+      quoteShellArgIfNeeded(scrubReportText(options.authConfigPath.trim(), options.auth)),
     );
   }
 
@@ -184,18 +208,21 @@ export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig):
   const scrubbedResults = audit.results.map((result) => scrubCheckResult(result, auth));
   const scorecard = computeScorecard(scrubbedResults);
   const safeEffectiveUrl =
-    audit.effectiveUrl !== undefined
-      ? redactAuthSecretsFromText(redactSecretsInText(audit.effectiveUrl), auth)
+    audit.effectiveUrl !== undefined ? scrubReportText(audit.effectiveUrl, auth) : undefined;
+  const safeDiscoveryFailure =
+    audit.discoveryFailure !== undefined
+      ? scrubReportText(audit.discoveryFailure, auth)
       : undefined;
 
   const payload = {
-    targetPath: redactAuthSecretsFromText(redactSecretsInText(audit.targetPath), auth),
+    targetPath: scrubReportText(audit.targetPath, auth),
     ...(safeEffectiveUrl !== undefined ? { effectiveUrl: safeEffectiveUrl } : {}),
+    ...(safeDiscoveryFailure !== undefined ? { discoveryFailure: safeDiscoveryFailure } : {}),
     launchGate: audit.launchGatePassed ? 'PASS' : 'FAIL',
     cleanupFailed: audit.cleanupFailed,
     durationMs: audit.durationMs,
     scorecard,
-    discovery: sanitizeDiscoveryForReport(audit.discovery),
+    discovery: sanitizeDiscoveryForReport(audit.discovery, auth),
     results: scrubbedResults,
   };
 
@@ -211,10 +238,7 @@ export function formatFixDossier(
 ): string {
   const scrubbedResults = audit.results.map((result) => scrubCheckResult(result, rerunContext.auth));
   const scorecard = computeScorecard(scrubbedResults);
-  const safeTargetPath = redactAuthSecretsFromText(
-    redactSecretsInText(audit.targetPath),
-    rerunContext.auth,
-  );
+  const safeTargetPath = scrubReportText(audit.targetPath, rerunContext.auth);
   const gateStatus = audit.launchGatePassed ? 'PASS' : 'FAIL';
 
   const sections: string[] = [
@@ -244,8 +268,10 @@ export function formatFixDossier(
     for (const item of group) {
       const targetLine =
         item.affectedTarget !== undefined ? formatInlineCode(item.affectedTarget) : '(project-wide)';
-      const fixHint =
-        item.fixHint ?? 'Inspect the affected target and resolve the reported issue.';
+      const summaryLine = collapseSingleLineMarkdown(item.summary);
+      const fixHintLine = collapseSingleLineMarkdown(
+        item.fixHint ?? 'Inspect the affected target and resolve the reported issue.',
+      );
       const proofText = item.evidence.trim() !== '' ? item.evidence : '(no proof captured)';
       const proofFence = buildSafeCodeFence(proofText);
       const rerunCommand = formatTargetedRerunCommand({
@@ -259,23 +285,25 @@ export function formatFixDossier(
         ...(rerunContext.authConfigPath !== undefined
           ? { authConfigPath: rerunContext.authConfigPath }
           : {}),
+        ...(rerunContext.auth !== undefined ? { auth: rerunContext.auth } : {}),
       });
+      const rerunFence = buildSafeCodeFence(rerunCommand);
 
       sections.push(
         '',
         `### [${severity.toUpperCase()}] ${item.id}`,
         '',
-        `- **Summary**: ${item.summary}`,
+        `- **Summary**: ${summaryLine}`,
         `- **Affected Target**: ${targetLine}`,
-        `- **Fix Hint**: ${fixHint}`,
+        `- **Fix Hint**: ${fixHintLine}`,
         '- **Proof**:',
         `${proofFence}text`,
         proofText,
         proofFence,
         '- **Verify Fix**:',
-        '```bash',
+        `${rerunFence}bash`,
         rerunCommand,
-        '```',
+        rerunFence,
       );
     }
   }
@@ -284,16 +312,78 @@ export function formatFixDossier(
 }
 
 /**
- * Writes the Markdown Fix Dossier to disk, creating parent directories if needed.
+ * Validates that a `--dossier` output path contains no control/NUL chars and does not point to an
+ * existing directory (or beneath an existing regular file).
  */
-export async function writeFixDossier(filePath: string, content: string): Promise<string> {
+export async function validateDossierFilePath(filePath: string): Promise<string> {
+  if (hasControlChar(filePath)) {
+    throw new Error('--dossier file path cannot contain control or NUL characters.');
+  }
+
   const trimmed = filePath.trim();
   if (trimmed === '') {
     throw new Error('--dossier file path cannot be empty.');
   }
 
   const resolvedPath = resolve(trimmed);
-  await mkdir(dirname(resolvedPath), { recursive: true });
-  await writeFile(resolvedPath, content, 'utf8');
+  try {
+    const existing = await stat(resolvedPath);
+    if (existing.isDirectory()) {
+      throw new Error(
+        `--dossier path "${sanitizeForTerminal(resolvedPath)}" is a directory; provide a file path.`,
+      );
+    }
+  } catch (statError: unknown) {
+    if (!isFsMissingError(statError)) {
+      if (statError instanceof Error && statError.message.startsWith('--dossier path ')) {
+        throw statError;
+      }
+      const code = getFsErrorCode(statError) ?? 'STAT_ERROR';
+      throw new Error(
+        `Unable to inspect --dossier path "${sanitizeForTerminal(resolvedPath)}" (${sanitizeForTerminal(code)}).`,
+        { cause: statError },
+      );
+    }
+  }
+
+  const parentDir = dirname(resolvedPath);
+  try {
+    const parentStat = await stat(parentDir);
+    if (!parentStat.isDirectory()) {
+      throw new Error(
+        `--dossier parent path "${sanitizeForTerminal(parentDir)}" is not a directory.`,
+      );
+    }
+  } catch (parentError: unknown) {
+    if (!isFsMissingError(parentError)) {
+      if (parentError instanceof Error && parentError.message.startsWith('--dossier parent path ')) {
+        throw parentError;
+      }
+      const code = getFsErrorCode(parentError) ?? 'STAT_ERROR';
+      throw new Error(
+        `Unable to inspect --dossier parent directory "${sanitizeForTerminal(parentDir)}" (${sanitizeForTerminal(code)}).`,
+        { cause: parentError },
+      );
+    }
+  }
+
+  return resolvedPath;
+}
+
+/**
+ * Writes the Markdown Fix Dossier to disk, creating parent directories if needed.
+ */
+export async function writeFixDossier(filePath: string, content: string): Promise<string> {
+  const resolvedPath = await validateDossierFilePath(filePath);
+  try {
+    await mkdir(dirname(resolvedPath), { recursive: true });
+    await writeFile(resolvedPath, content, 'utf8');
+  } catch (writeError: unknown) {
+    const code = getFsErrorCode(writeError) ?? 'WRITE_ERROR';
+    throw new Error(
+      `Failed to write Fix Dossier to "${sanitizeForTerminal(resolvedPath)}" (${sanitizeForTerminal(code)}).`,
+      { cause: writeError },
+    );
+  }
   return resolvedPath;
 }

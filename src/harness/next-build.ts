@@ -24,6 +24,29 @@ export interface EnsureNextBuildOptions {
   readonly forceBuild: boolean;
   readonly logs: ServerLogSpy;
   readonly buildTimeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+function createBuildAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : '"next build" aborted.',
+  );
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function throwIfBuildAborted(signal: AbortSignal | undefined): void {
+  if (signal !== undefined && signal.aborted) {
+    throw createBuildAbortError(signal);
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -171,12 +194,18 @@ export async function ensureNextProductionBuild(options: EnsureNextBuildOptions)
     );
   }
 
+  throwIfBuildAborted(options.signal);
+
   const buildIdPath = join(options.rootDir, '.next', 'BUILD_ID');
   if (!options.forceBuild && (await regularFileExists(buildIdPath))) {
     return;
   }
 
+  throwIfBuildAborted(options.signal);
+
   await cleanDotNextDirectory(options.rootDir);
+
+  throwIfBuildAborted(options.signal);
 
   const managed = spawnManagedProcess(
     options.nextCommand.command,
@@ -200,8 +229,36 @@ export async function ensureNextProductionBuild(options: EnsureNextBuildOptions)
     },
   );
 
+  let aborted = false;
+  let onAbort: (() => void) | undefined;
+  const abortPromise =
+    options.signal !== undefined
+      ? new Promise<void>((resolveAbort) => {
+          onAbort = (): void => {
+            aborted = true;
+            resolveAbort();
+          };
+          if (isSignalAborted(options.signal)) {
+            onAbort();
+          } else {
+            options.signal?.addEventListener('abort', onAbort, { once: true });
+          }
+        })
+      : undefined;
+
   try {
-    const exitedInTime = await waitWithTimeout(managed.exitPromise, buildTimeoutMs);
+    const waitTarget =
+      abortPromise !== undefined
+        ? Promise.race([managed.exitPromise, abortPromise])
+        : managed.exitPromise;
+    const exitedInTime = await waitWithTimeout(waitTarget, buildTimeoutMs);
+    if (aborted || isSignalAborted(options.signal)) {
+      await managed.stop({ gracePeriodMs: 1_000, forceKillWaitMs: 500 });
+      options.logs.flush();
+      throw options.signal !== undefined
+        ? createBuildAbortError(options.signal)
+        : new Error('"next build" aborted.');
+    }
     if (!exitedInTime) {
       await managed.stop();
       options.logs.flush();
@@ -214,7 +271,14 @@ export async function ensureNextProductionBuild(options: EnsureNextBuildOptions)
     // Give stdout/stderr a short window to finish draining before stopping any lingering build workers.
     await waitWithTimeout(managed.closePromise, BUILD_STDIO_DRAIN_WAIT_MS);
   } finally {
-    await managed.stop();
+    if (options.signal !== undefined && onAbort !== undefined) {
+      options.signal.removeEventListener('abort', onAbort);
+    }
+    await managed.stop(
+      aborted || isSignalAborted(options.signal)
+        ? { gracePeriodMs: 1_000, forceKillWaitMs: 500 }
+        : undefined,
+    );
     options.logs.flush();
   }
 

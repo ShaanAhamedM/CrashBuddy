@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { Console } from 'node:console';
+import { Writable } from 'node:stream';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -10,12 +11,24 @@ import {
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
 import { getRegisteredCheckCatalog } from '../checks/catalog.js';
 import { parseHttpBaseUrl } from '../checks/http-probe.js';
+import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
 import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
-import { parseOnlyCheckIds, runAudit } from '../core/audit-runner.js';
+import {
+  parseOnlyCheckIds,
+  runAudit,
+  selectCheckPlugins,
+  validateTargetDirectory,
+  type AuditRunOptions,
+  type AuditRunResult,
+} from '../core/audit-runner.js';
+import { redactAuthSecretsFromText } from '../core/auth-config.js';
 import { formatFixDossier, formatJsonAuditReport } from '../core/format-dossier.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
 import { discoverNextJsProject } from '../discovery/nextjs.js';
+import { waitWithTimeout } from '../harness/process-tree.js';
 import type { DiscoveredProject } from '../types/discovery.js';
+
+const MCP_SHUTDOWN_DRAIN_TIMEOUT_MS = 3_000;
 
 const CRASHTEST_TOOLS: readonly Tool[] = [
   {
@@ -124,6 +137,129 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
   },
 ];
 
+export interface CrashTestMcpServerHooks {
+  readonly onRequestStart?: () => void;
+  readonly onRequestEnd?: () => void;
+  readonly runAuditImpl?: (options: AuditRunOptions) => Promise<AuditRunResult>;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scrubMcpText(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
+    .join('\n');
+}
+
+function createAbortError(signal: AbortSignal, fallbackMessage: string): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== '' ? reason : fallbackMessage,
+  );
+}
+
+/**
+ * Abort-aware FIFO serialization queue ensuring concurrent `crashtest_audit` /
+ * `crashtest_verify_check` calls never race over `.next/` builds, local server ports,
+ * or duplicate Chromium processes.
+ */
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+class AuditExecutionQueue {
+  private active = false;
+  private readonly waiters: {
+    readonly start: () => void;
+    readonly cancel: (error: Error) => void;
+  }[] = [];
+
+  public async run<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
+    if (isSignalAborted(signal)) {
+      throw signal !== undefined
+        ? createAbortError(signal, 'MCP audit request cancelled before starting.')
+        : new Error('MCP audit request cancelled before starting.');
+    }
+
+    if (this.active) {
+      await new Promise<void>((resolveTurn, rejectTurn) => {
+        let settled = false;
+        const cleanup = (): void => {
+          signal?.removeEventListener('abort', onAbort);
+        };
+        const waiter = {
+          start: (): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            cleanup();
+            resolveTurn();
+          },
+          cancel: (error: Error): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            cleanup();
+            rejectTurn(error);
+          },
+        };
+        const onAbort = (): void => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx >= 0) {
+            this.waiters.splice(idx, 1);
+          }
+          waiter.cancel(
+            signal !== undefined
+              ? createAbortError(signal, 'MCP audit request cancelled while queued.')
+              : new Error('MCP audit request cancelled while queued.'),
+          );
+        };
+
+        this.waiters.push(waiter);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    } else {
+      this.active = true;
+    }
+
+    if (isSignalAborted(signal)) {
+      this.release();
+      throw signal !== undefined
+        ? createAbortError(signal, 'MCP audit request cancelled before execution.')
+        : new Error('MCP audit request cancelled before execution.');
+    }
+
+    try {
+      return await task();
+    } finally {
+      this.release();
+    }
+  }
+
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next !== undefined) {
+      next.start();
+    } else {
+      this.active = false;
+    }
+  }
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -151,6 +287,11 @@ function readRequiredString(
   if (typeof val !== 'string' || val.trim() === '') {
     throw new Error(`Argument "${key}" for tool "${toolName}" must be a non-empty string.`);
   }
+  if (hasControlChar(val)) {
+    throw new Error(
+      `Argument "${key}" for tool "${toolName}" cannot contain control or NUL characters.`,
+    );
+  }
   return val.trim();
 }
 
@@ -165,6 +306,11 @@ function readOptionalString(
   }
   if (typeof val !== 'string' || val.trim() === '') {
     throw new Error(`Optional argument "${key}" for tool "${toolName}" must be a non-empty string.`);
+  }
+  if (hasControlChar(val)) {
+    throw new Error(
+      `Optional argument "${key}" for tool "${toolName}" cannot contain control or NUL characters.`,
+    );
   }
   return val.trim();
 }
@@ -201,6 +347,11 @@ function readOptionalStringArray(
     if (typeof item !== 'string' || item.trim() === '') {
       throw new Error(
         `Every element of "${key}" for tool "${toolName}" must be a non-empty string.`,
+      );
+    }
+    if (hasControlChar(item)) {
+      throw new Error(
+        `Elements of "${key}" for tool "${toolName}" cannot contain control or NUL characters.`,
       );
     }
     items.push(item.trim());
@@ -250,7 +401,16 @@ function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
 
   const targetDir = readRequiredString(rawArgs, 'targetDir', 'crashtest_audit');
   const rawOnlyChecks = readOptionalStringArray(rawArgs, 'onlyChecks', 'crashtest_audit');
-  const onlyChecks = rawOnlyChecks !== undefined ? parseOnlyCheckIds(rawOnlyChecks) : undefined;
+  let onlyChecks: readonly string[] | undefined;
+  if (rawOnlyChecks !== undefined) {
+    if (rawOnlyChecks.length === 0) {
+      throw new Error(
+        'Optional argument "onlyChecks" for tool "crashtest_audit" must contain at least one check ID when provided.',
+      );
+    }
+    onlyChecks = parseOnlyCheckIds(rawOnlyChecks);
+    selectCheckPlugins(DEFAULT_CHECK_PLUGINS, onlyChecks);
+  }
   const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashtest_audit');
   const ignoreRoutes =
     rawIgnoreRoutes !== undefined ? parseIgnoreRoutesOption(rawIgnoreRoutes) : undefined;
@@ -294,10 +454,13 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
 
   const targetDir = readRequiredString(rawArgs, 'targetDir', 'crashtest_verify_check');
   const rawCheckId = readRequiredString(rawArgs, 'checkId', 'crashtest_verify_check');
-  const parsedIds = parseOnlyCheckIds([rawCheckId]);
-  if (parsedIds.length !== 1 || parsedIds[0] === undefined) {
-    throw new Error('Argument "checkId" for tool "crashtest_verify_check" must specify one check ID.');
+  if (rawCheckId.includes(',') || /\s/.test(rawCheckId)) {
+    throw new Error(
+      'Argument "checkId" for tool "crashtest_verify_check" must be a single exact check ID without commas or whitespace.',
+    );
   }
+  selectCheckPlugins(DEFAULT_CHECK_PLUGINS, [rawCheckId]);
+
   const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashtest_verify_check');
   const ignoreRoutes =
     rawIgnoreRoutes !== undefined ? parseIgnoreRoutesOption(rawIgnoreRoutes) : undefined;
@@ -307,7 +470,7 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
 
   return {
     targetDir,
-    checkId: parsedIds[0],
+    checkId: rawCheckId,
     ...(ignoreRoutes !== undefined ? { ignoreRoutes } : {}),
     ...(noServer !== undefined ? { noServer } : {}),
     ...(noBrowser !== undefined ? { noBrowser } : {}),
@@ -317,38 +480,38 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
 
 function sanitizeDiscoveryPayload(discovery: DiscoveredProject): DiscoveredProject {
   return {
-    rootDir: redactSecretsInText(discovery.rootDir),
+    rootDir: scrubMcpText(discovery.rootDir),
     isNextJs: discovery.isNextJs,
     ...(discovery.nextVersion !== undefined
-      ? { nextVersion: redactSecretsInText(discovery.nextVersion) }
+      ? { nextVersion: scrubMcpText(discovery.nextVersion) }
       : {}),
     routerType: discovery.routerType,
     hasSrcDir: discovery.hasSrcDir,
     pageRoutes: discovery.pageRoutes.map((route) => ({
-      urlPath: sanitizeForTerminal(route.urlPath),
-      filePath: sanitizeForTerminal(route.filePath),
+      urlPath: scrubMcpText(route.urlPath),
+      filePath: scrubMcpText(route.filePath),
       router: route.router,
       isDynamic: route.isDynamic,
     })),
     apiRoutes: discovery.apiRoutes.map((apiRoute) => ({
-      urlPath: sanitizeForTerminal(apiRoute.urlPath),
-      filePath: sanitizeForTerminal(apiRoute.filePath),
+      urlPath: scrubMcpText(apiRoute.urlPath),
+      filePath: scrubMcpText(apiRoute.filePath),
       router: apiRoute.router,
       methods: apiRoute.methods,
     })),
-    serverActionFiles: discovery.serverActionFiles.map((filePath) => sanitizeForTerminal(filePath)),
+    serverActionFiles: discovery.serverActionFiles.map((filePath) => scrubMcpText(filePath)),
     ...(discovery.proxyFile !== undefined
-      ? { proxyFile: sanitizeForTerminal(discovery.proxyFile) }
+      ? { proxyFile: scrubMcpText(discovery.proxyFile) }
       : {}),
     ...(discovery.nextConfigFile !== undefined
-      ? { nextConfigFile: sanitizeForTerminal(discovery.nextConfigFile) }
+      ? { nextConfigFile: scrubMcpText(discovery.nextConfigFile) }
       : {}),
     envFiles: discovery.envFiles.map((envFile) => ({
-      filePath: sanitizeForTerminal(envFile.filePath),
-      keys: envFile.keys.map((keyName) => sanitizeForTerminal(keyName)),
+      filePath: scrubMcpText(envFile.filePath),
+      keys: envFile.keys.map((keyName) => scrubMcpText(keyName)),
     })),
     issues: discovery.issues.map((issue) => ({
-      path: sanitizeForTerminal(issue.path),
+      path: scrubMcpText(issue.path),
       operation: issue.operation,
       code: sanitizeForTerminal(issue.code),
     })),
@@ -356,20 +519,25 @@ function sanitizeDiscoveryPayload(discovery: DiscoveredProject): DiscoveredProje
 }
 
 function writeDiagnosticToStderr(message: string): void {
-  const sanitized = message
-    .split('\n')
-    .map((line) => redactSecretsInText(line))
-    .join('\n');
-  process.stderr.write(sanitized);
+  process.stderr.write(scrubMcpText(message));
+}
+
+interface ToolExecutionContext {
+  readonly signal: AbortSignal;
+  readonly auditQueue: AuditExecutionQueue;
+  readonly runAuditImpl: (options: AuditRunOptions) => Promise<AuditRunResult>;
+  readonly trackActiveTask: <T>(task: Promise<T>) => Promise<T>;
 }
 
 async function handleToolCall(
   name: string,
   rawArgs: unknown,
+  execCtx: ToolExecutionContext,
 ): Promise<CallToolResult> {
   if (name === 'crashtest_discover') {
     const { targetDir } = parseDiscoverArgs(rawArgs);
-    const discovery = await discoverNextJsProject(resolve(targetDir));
+    const resolvedDir = await validateTargetDirectory(targetDir);
+    const discovery = await discoverNextJsProject(resolvedDir);
     const safeDiscovery = sanitizeDiscoveryPayload(discovery);
     return {
       content: [{ type: 'text', text: JSON.stringify(safeDiscovery, null, 2) }],
@@ -386,19 +554,26 @@ async function handleToolCall(
 
   if (name === 'crashtest_audit') {
     const args = parseAuditArgs(rawArgs);
-    const audit = await runAudit({
-      targetDir: args.targetDir,
-      ...(args.url !== undefined ? { url: args.url } : {}),
-      server: args.noServer !== true,
-      browser: args.noBrowser !== true,
-      ...(args.forceBuild !== undefined ? { forceBuild: args.forceBuild } : {}),
-      ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
-      ...(args.onlyChecks !== undefined ? { onlyChecks: args.onlyChecks } : {}),
-      // Enforce loopback-only safety for load checks triggered via MCP.
-      allowRemoteLoad: false,
-      onLog: writeDiagnosticToStderr,
-      onWarn: writeDiagnosticToStderr,
-    });
+    const resolvedDir = await validateTargetDirectory(args.targetDir);
+
+    const audit = await execCtx.trackActiveTask(
+      execCtx.auditQueue.run(execCtx.signal, () =>
+        execCtx.runAuditImpl({
+          targetDir: resolvedDir,
+          ...(args.url !== undefined ? { url: args.url } : {}),
+          server: args.noServer !== true,
+          browser: args.noBrowser !== true,
+          ...(args.forceBuild !== undefined ? { forceBuild: args.forceBuild } : {}),
+          ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
+          ...(args.onlyChecks !== undefined ? { onlyChecks: args.onlyChecks } : {}),
+          // Enforce loopback-only safety for load checks triggered via MCP.
+          allowRemoteLoad: false,
+          signal: execCtx.signal,
+          onLog: writeDiagnosticToStderr,
+          onWarn: writeDiagnosticToStderr,
+        }),
+      ),
+    );
 
     const jsonReport = formatJsonAuditReport(audit);
     const dossier = formatFixDossier(audit, {
@@ -418,22 +593,29 @@ async function handleToolCall(
 
   if (name === 'crashtest_verify_check') {
     const args = parseVerifyCheckArgs(rawArgs);
-    const audit = await runAudit({
-      targetDir: args.targetDir,
-      server: args.noServer !== true,
-      browser: args.noBrowser !== true,
-      ...(args.forceBuild !== undefined ? { forceBuild: args.forceBuild } : {}),
-      ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
-      onlyChecks: [args.checkId],
-      allowRemoteLoad: false,
-      onLog: writeDiagnosticToStderr,
-      onWarn: writeDiagnosticToStderr,
-    });
+    const resolvedDir = await validateTargetDirectory(args.targetDir);
+
+    const audit = await execCtx.trackActiveTask(
+      execCtx.auditQueue.run(execCtx.signal, () =>
+        execCtx.runAuditImpl({
+          targetDir: resolvedDir,
+          server: args.noServer !== true,
+          browser: args.noBrowser !== true,
+          ...(args.forceBuild !== undefined ? { forceBuild: args.forceBuild } : {}),
+          ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
+          onlyChecks: [args.checkId],
+          allowRemoteLoad: false,
+          signal: execCtx.signal,
+          onLog: writeDiagnosticToStderr,
+          onWarn: writeDiagnosticToStderr,
+        }),
+      ),
+    );
 
     const summaryPayload = {
-      targetPath: redactSecretsInText(audit.targetPath),
+      targetPath: scrubMcpText(audit.targetPath),
       ...(audit.effectiveUrl !== undefined
-        ? { effectiveUrl: redactSecretsInText(audit.effectiveUrl) }
+        ? { effectiveUrl: scrubMcpText(audit.effectiveUrl) }
         : {}),
       checkId: args.checkId,
       launchGate: audit.launchGatePassed ? 'PASS' : 'FAIL',
@@ -461,12 +643,27 @@ async function handleToolCall(
 }
 
 /**
- * Creates a configured CrashTest MCP Server instance ready to attach to any MCP Transport.
+ * Creates a configured CrashTest MCP Server instance with FIFO audit serialization and
+ * disconnect/cancellation abort propagation to guarantee zero orphaned child processes.
  */
-export function createCrashTestMcpServer(hooks?: {
-  readonly onRequestStart?: () => void;
-  readonly onRequestEnd?: () => void;
-}): Server {
+export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Server {
+  const shutdownController = new AbortController();
+  const auditQueue = new AuditExecutionQueue();
+  const activeAuditTasks = new Set<Promise<unknown>>();
+  const runAuditImpl = hooks?.runAuditImpl ?? runAudit;
+
+  const trackActiveTask = <T>(task: Promise<T>): Promise<T> => {
+    const settledTracker = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    activeAuditTasks.add(settledTracker);
+    void settledTracker.finally(() => {
+      activeAuditTasks.delete(settledTracker);
+    });
+    return task;
+  };
+
   const server = new Server(
     {
       name: 'crashtest',
@@ -479,6 +676,28 @@ export function createCrashTestMcpServer(hooks?: {
     },
   );
 
+  const abortAllActiveWork = (reasonMessage: string): void => {
+    if (!shutdownController.signal.aborted) {
+      shutdownController.abort(new Error(reasonMessage));
+    }
+  };
+
+  server.onclose = (): void => {
+    abortAllActiveWork('MCP transport closed.');
+  };
+
+  const origServerClose = server.close.bind(server);
+  server.close = async (): Promise<void> => {
+    abortAllActiveWork('MCP server shutting down.');
+    if (activeAuditTasks.size > 0) {
+      await waitWithTimeout(
+        Promise.allSettled(Array.from(activeAuditTasks)),
+        MCP_SHUTDOWN_DRAIN_TIMEOUT_MS,
+      );
+    }
+    await origServerClose();
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     hooks?.onRequestStart?.();
     try {
@@ -488,11 +707,17 @@ export function createCrashTestMcpServer(hooks?: {
     }
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     hooks?.onRequestStart?.();
     const toolName = request.params.name;
+    const combinedSignal = AbortSignal.any([extra.signal, shutdownController.signal]);
     try {
-      return await handleToolCall(toolName, request.params.arguments);
+      return await handleToolCall(toolName, request.params.arguments, {
+        signal: combinedSignal,
+        auditQueue,
+        runAuditImpl,
+        trackActiveTask,
+      });
     } catch (toolError: unknown) {
       const detail = toolError instanceof Error ? toolError.message : String(toolError);
       return {
@@ -500,7 +725,7 @@ export function createCrashTestMcpServer(hooks?: {
         content: [
           {
             type: 'text',
-            text: redactSecretsInText(detail),
+            text: scrubMcpText(detail),
           },
         ],
       };
@@ -512,28 +737,98 @@ export function createCrashTestMcpServer(hooks?: {
   return server;
 }
 
+export interface StdioStdoutGuard {
+  /** Dedicated Writable bound exclusively to the original stdout write function for JSON-RPC frames. */
+  readonly protocolStdout: Writable;
+  /** Restores original process.stdout.write and console.* methods. */
+  restore(): void;
+}
+
 /**
- * Starts the local CrashTest MCP server over stdio, routing all console logs strictly to stderr
- * so stdout stays exclusively reserved for JSON-RPC frames.
+ * Isolates real stdout (fd 1) behind `protocolStdout` for MCP JSON-RPC frames while routing all
+ * incidental `process.stdout.write` and `console.*` writes to `stderr` so framing can never break.
  */
-export async function runStdioMcpServer(): Promise<void> {
+export function installStdioStdoutGuard(
+  targetStdout: Writable = process.stdout,
+  targetStderr: Writable = process.stderr,
+): StdioStdoutGuard {
+  const origStdoutWrite = targetStdout.write.bind(targetStdout);
+  const origStdoutWriteDescriptor = Object.getOwnPropertyDescriptor(targetStdout, 'write');
   const origConsoleLog = console.log;
   const origConsoleInfo = console.info;
   const origConsoleDebug = console.debug;
   const origConsoleWarn = console.warn;
+  const origConsoleDir = console.dir;
+  const origConsoleTable = console.table;
+  const origConsoleTrace = console.trace;
 
-  console.log = (...args: readonly unknown[]): void => {
-    console.error(...args);
+  const protocolStdout = new Writable({
+    write(
+      chunk: unknown,
+      encoding: BufferEncoding,
+      callback: (error?: Error | null) => void,
+    ): void {
+      const data =
+        typeof chunk === 'string' || chunk instanceof Uint8Array
+          ? chunk
+          : Buffer.from(String(chunk), encoding);
+      try {
+        origStdoutWrite(data, (err?: Error | null) => {
+          callback(err ?? null);
+        });
+      } catch (writeError: unknown) {
+        callback(
+          writeError instanceof Error
+            ? writeError
+            : new Error(String(writeError), { cause: writeError }),
+        );
+      }
+    },
+  });
+
+  // Route ALL direct targetStdout.write and console.* calls to targetStderr while MCP owns stdout.
+  targetStdout.write = targetStderr.write.bind(targetStderr);
+  const stderrConsole = new Console({ stdout: targetStderr, stderr: targetStderr });
+  console.log = stderrConsole.log.bind(stderrConsole);
+  console.info = stderrConsole.info.bind(stderrConsole);
+  console.debug = stderrConsole.debug.bind(stderrConsole);
+  console.warn = stderrConsole.warn.bind(stderrConsole);
+  console.dir = stderrConsole.dir.bind(stderrConsole);
+  console.table = stderrConsole.table.bind(stderrConsole);
+  console.trace = stderrConsole.trace.bind(stderrConsole);
+
+  let restored = false;
+  return {
+    protocolStdout,
+    restore(): void {
+      if (restored) {
+        return;
+      }
+      restored = true;
+      if (origStdoutWriteDescriptor !== undefined) {
+        Object.defineProperty(targetStdout, 'write', origStdoutWriteDescriptor);
+      } else {
+        Reflect.deleteProperty(targetStdout, 'write');
+      }
+      console.log = origConsoleLog;
+      console.info = origConsoleInfo;
+      console.debug = origConsoleDebug;
+      console.warn = origConsoleWarn;
+      console.dir = origConsoleDir;
+      console.table = origConsoleTable;
+      console.trace = origConsoleTrace;
+    },
   };
-  console.info = (...args: readonly unknown[]): void => {
-    console.error(...args);
-  };
-  console.debug = (...args: readonly unknown[]): void => {
-    console.error(...args);
-  };
-  console.warn = (...args: readonly unknown[]): void => {
-    console.error(...args);
-  };
+}
+
+/**
+ * Starts the local CrashTest MCP server over stdio. Reserving raw fd 1 exclusively for
+ * `StdioServerTransport` via a dedicated Writable stream guarantees that neither `console.*`
+ * nor accidental `process.stdout.write` calls can ever corrupt JSON-RPC framing.
+ */
+export async function runStdioMcpServer(): Promise<void> {
+  const stdoutGuard = installStdioStdoutGuard();
+  const { protocolStdout } = stdoutGuard;
 
   let activeRequests = 0;
   let stdinClosed = false;
@@ -542,33 +837,6 @@ export async function runStdioMcpServer(): Promise<void> {
   const donePromise = new Promise<void>((res) => {
     resolveDone = res;
   });
-
-  const shutdown = (): Promise<void> => {
-    if (closePromise !== undefined) {
-      return closePromise;
-    }
-    closePromise = (async () => {
-      try {
-        await server.close();
-      } catch (closeError: unknown) {
-        const detail = closeError instanceof Error ? closeError.message : String(closeError);
-        process.stderr.write(`Warning: failed closing MCP server: ${sanitizeForTerminal(detail)}\n`);
-      } finally {
-        resolveDone?.();
-      }
-    })();
-    return closePromise;
-  };
-
-  const maybeShutdownAfterStdinClose = (): void => {
-    if (stdinClosed && activeRequests === 0) {
-      setImmediate(() => {
-        if (stdinClosed && activeRequests === 0) {
-          void shutdown();
-        }
-      });
-    }
-  };
 
   const server = createCrashTestMcpServer({
     onRequestStart: () => {
@@ -580,7 +848,34 @@ export async function runStdioMcpServer(): Promise<void> {
     },
   });
 
-  const transport = new StdioServerTransport();
+  const shutdown = (): Promise<void> => {
+    if (closePromise !== undefined) {
+      return closePromise;
+    }
+    closePromise = (async () => {
+      try {
+        await server.close();
+      } catch (closeError: unknown) {
+        const detail = closeError instanceof Error ? closeError.message : String(closeError);
+        process.stderr.write(`Warning: failed closing MCP server: ${scrubMcpText(detail)}\n`);
+      } finally {
+        resolveDone?.();
+      }
+    })();
+    return closePromise;
+  };
+
+  function maybeShutdownAfterStdinClose(): void {
+    if (stdinClosed && activeRequests === 0) {
+      setImmediate(() => {
+        if (stdinClosed && activeRequests === 0) {
+          void shutdown();
+        }
+      });
+    }
+  }
+
+  const transport = new StdioServerTransport(process.stdin, protocolStdout);
 
   const onSignal = (): void => {
     void shutdown();
@@ -591,11 +886,23 @@ export async function runStdioMcpServer(): Promise<void> {
     maybeShutdownAfterStdinClose();
   };
 
+  const onStdoutError = (error: Error): void => {
+    process.stderr.write(`MCP stdout error: ${scrubMcpText(error.message)}\n`);
+    void shutdown();
+  };
+
+  const onStdoutClose = (): void => {
+    void shutdown();
+  };
+
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
   process.once('SIGHUP', onSignal);
   process.stdin.once('end', onStdinEnd);
   process.stdin.once('close', onStdinEnd);
+  process.stdout.on('error', onStdoutError);
+  process.stdout.once('close', onStdoutClose);
+  protocolStdout.on('error', onStdoutError);
 
   try {
     await server.connect(transport);
@@ -609,9 +916,7 @@ export async function runStdioMcpServer(): Promise<void> {
     const prevTransportError = transport.onerror;
     transport.onerror = (error: Error): void => {
       prevTransportError?.(error);
-      process.stderr.write(
-        `MCP transport error: ${redactSecretsInText(error.message)}\n`,
-      );
+      process.stderr.write(`MCP transport error: ${scrubMcpText(error.message)}\n`);
     };
 
     await donePromise;
@@ -621,9 +926,9 @@ export async function runStdioMcpServer(): Promise<void> {
     process.off('SIGHUP', onSignal);
     process.stdin.off('end', onStdinEnd);
     process.stdin.off('close', onStdinEnd);
-    console.log = origConsoleLog;
-    console.info = origConsoleInfo;
-    console.debug = origConsoleDebug;
-    console.warn = origConsoleWarn;
+    process.stdout.off('error', onStdoutError);
+    process.stdout.off('close', onStdoutClose);
+    protocolStdout.off('error', onStdoutError);
+    stdoutGuard.restore();
   }
 }

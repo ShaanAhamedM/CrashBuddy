@@ -8,6 +8,7 @@ import { sanitizeForTerminal } from './terminal-text.js';
 const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+const URL_USERINFO_RE = /\b(https?:\/\/)([^/\s"'@]+)@/gi;
 const URL_QUERY_RE = /([?&])([^=&\s"'#]+)=([^&\s"'#]+)/g;
 const URL_FRAGMENT_RE = /(https?:\/\/[^\s"']*#|\/[^\s"']*#)[^\s"']+/g;
 const AUTH_SCHEME_VALUE_RE = /^(?:Bearer|Basic|Token|ApiKey)\s+(\S+)$/i;
@@ -212,6 +213,7 @@ function collectHeaderSecretTokens(headerName: string, headerValue: string, targ
  */
 export function redactAuthSecretsFromText(text: string, auth?: AuthConfig): string {
   let scrubbed = text
+    .replace(URL_USERINFO_RE, '$1[REDACTED]@')
     .replace(URL_QUERY_RE, (_match, sep: string, key: string) => {
       return `${sep}${key}=[REDACTED]`;
     })

@@ -8,6 +8,18 @@ function formatThrownError(error: unknown): string {
   return `Non-Error value thrown: ${String(error)}`;
 }
 
+function createAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : 'CrashTest check execution aborted.',
+  );
+}
+
 export class CheckRegistry {
   private readonly plugins = new Map<string, CheckPlugin>();
 
@@ -22,9 +34,13 @@ export class CheckRegistry {
     return Array.from(this.plugins.values());
   }
 
-  public async runAll(ctx: CheckContext): Promise<CheckResult[]> {
+  public async runAll(ctx: CheckContext, signal?: AbortSignal): Promise<CheckResult[]> {
+    const effectiveSignal = signal ?? ctx.signal;
     const results: CheckResult[] = [];
     for (const plugin of this.plugins.values()) {
+      if (effectiveSignal?.aborted === true) {
+        throw createAbortError(effectiveSignal);
+      }
       const result = await this.executeIsolated(plugin, ctx);
       results.push(result);
     }
