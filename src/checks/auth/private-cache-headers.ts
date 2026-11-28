@@ -1,11 +1,37 @@
-import { redactHeaderSummary } from '../../core/auth-config.js';
+import { redactHeaderSummary, redactRouteForDisplay } from '../../core/auth-config.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
-import { elapsedMs, probeHttp, requireLocalUrl } from '../http-probe.js';
+import { elapsedMs, probeHttp, requireLocalUrl, type HttpProbeResponse } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 
 interface CacheControlDirectives {
   readonly map: ReadonlyMap<string, string | undefined>;
+}
+
+interface SafeProbeOutcome {
+  readonly response?: HttpProbeResponse;
+  readonly errorDetail?: string;
+}
+
+async function probeGetSafely(
+  baseUrl: string,
+  path: string,
+  headers?: Readonly<Record<string, string>>,
+): Promise<SafeProbeOutcome> {
+  try {
+    const response = await probeHttp({
+      baseUrl,
+      path,
+      method: 'GET',
+      ...(headers !== undefined ? { headers } : {}),
+    });
+    return { response };
+  } catch (probeError: unknown) {
+    const rawMsg = probeError instanceof Error ? probeError.message : String(probeError);
+    return {
+      errorDetail: `${redactRouteForDisplay(path)}: ${sanitizeForTerminal(rawMsg)}`,
+    };
+  }
 }
 
 function parseCacheControl(rawHeader: string | undefined): CacheControlDirectives {
@@ -137,56 +163,95 @@ export const privateCacheHeadersCheck: CheckPlugin = {
     const authHeaderNamesLower = Array.from(
       new Set(Object.keys(userA.headers).map((name) => name.trim().toLowerCase()).filter(Boolean)),
     );
+    const explicitOwnedSet = new Set(
+      (userA.ownedRoutes ?? []).map((ownedRoute) =>
+        ownedRoute.startsWith('/') ? ownedRoute : `/${ownedRoute}`,
+      ),
+    );
 
     const highIssues: string[] = [];
     const mediumIssues: string[] = [];
     const affectedRoutes = new Set<string>();
     const verifiedRoutes: string[] = [];
+    const probeFailures: string[] = [];
 
     for (const route of candidateRoutes) {
-      const resp = await probeHttp({
-        baseUrl: requirement.localUrl,
-        path: route,
-        method: 'GET',
-        headers: userA.headers,
-      });
+      const isExplicitOwned = explicitOwnedSet.has(route);
+      const [outcomeA, outcomeAnon] = isExplicitOwned
+        ? [await probeGetSafely(requirement.localUrl, route, userA.headers), undefined]
+        : await Promise.all([
+            probeGetSafely(requirement.localUrl, route, userA.headers),
+            probeGetSafely(requirement.localUrl, route),
+          ]);
 
-      if (resp.status < 200 || resp.status >= 300) {
+      if (outcomeA.errorDetail !== undefined) {
+        probeFailures.push(outcomeA.errorDetail);
         continue;
       }
-      verifiedRoutes.push(route);
+      const resp = outcomeA.response;
+      if (resp === undefined || resp.status < 200 || resp.status >= 300) {
+        continue;
+      }
 
       const rawCacheControl = resp.headers['cache-control'];
       const rawVary = resp.headers['vary'];
       const directives = parseCacheControl(rawCacheControl).map;
       const varyTokens = parseVaryHeaderTokens(rawVary);
 
+      if (!isExplicitOwned && outcomeAnon?.response !== undefined) {
+        const respAnon = outcomeAnon.response;
+        const variesByAuth =
+          varyTokens.has('*') ||
+          varyTokens.has('cookie') ||
+          varyTokens.has('authorization') ||
+          authHeaderNamesLower.some((name) => varyTokens.has(name));
+
+        if (
+          respAnon.status >= 200 &&
+          respAnon.status < 300 &&
+          resp.bodyText === respAnon.bodyText &&
+          resp.headers['set-cookie'] === undefined &&
+          !variesByAuth
+        ) {
+          continue;
+        }
+      }
+
+      verifiedRoutes.push(route);
+
       const hasPublic = directives.has('public');
       const hasPrivate = directives.has('private');
       const hasNoStore = directives.has('no-store');
-      const hasSMaxAge = directives.has('s-maxage');
+      const sMaxAgeSeconds = parseNonNegativeSeconds(directives.get('s-maxage'));
+      const hasPositiveSMaxAge =
+        directives.has('s-maxage') && (sMaxAgeSeconds === undefined || sMaxAgeSeconds > 0);
       const maxAgeSeconds = parseNonNegativeSeconds(directives.get('max-age'));
       const hasPositiveCaching =
         (maxAgeSeconds !== undefined && maxAgeSeconds > 0) ||
         directives.has('immutable') ||
         directives.has('stale-while-revalidate');
 
+      const safeRoute = redactRouteForDisplay(route);
       const cacheDesc =
         rawCacheControl !== undefined ? sanitizeForTerminal(rawCacheControl) : '[missing]';
       const varyDesc = rawVary !== undefined ? sanitizeForTerminal(rawVary) : '[missing]';
 
-      if (hasPublic || (hasSMaxAge && !hasNoStore) || (hasPositiveCaching && !hasPrivate && !hasNoStore)) {
-        affectedRoutes.add(sanitizeForTerminal(route));
+      if (
+        hasPublic ||
+        (hasPositiveSMaxAge && !hasNoStore) ||
+        (hasPositiveCaching && !hasPrivate && !hasNoStore)
+      ) {
+        affectedRoutes.add(safeRoute);
         highIssues.push(
-          `${sanitizeForTerminal(route)}: HTTP ${String(resp.status)} allows shared/CDN caching on authenticated response (Cache-Control: ${cacheDesc}; authHeaders=[${headerSummaryA}])`,
+          `${safeRoute}: HTTP ${String(resp.status)} allows shared/CDN caching on authenticated response (Cache-Control: ${cacheDesc}; authHeaders=[${headerSummaryA}])`,
         );
         continue;
       }
 
       if (!hasPrivate && !hasNoStore) {
-        affectedRoutes.add(sanitizeForTerminal(route));
+        affectedRoutes.add(safeRoute);
         mediumIssues.push(
-          `${sanitizeForTerminal(route)}: HTTP ${String(resp.status)} omits both "private" and "no-store" in Cache-Control (Cache-Control: ${cacheDesc}; authHeaders=[${headerSummaryA}])`,
+          `${safeRoute}: HTTP ${String(resp.status)} omits both "private" and "no-store" in Cache-Control (Cache-Control: ${cacheDesc}; authHeaders=[${headerSummaryA}])`,
         );
         continue;
       }
@@ -194,9 +259,9 @@ export const privateCacheHeadersCheck: CheckPlugin = {
       if (!hasNoStore && hasPositiveCaching && !varyTokens.has('*')) {
         const missingVaryHeaders = authHeaderNamesLower.filter((name) => !varyTokens.has(name));
         if (missingVaryHeaders.length > 0) {
-          affectedRoutes.add(sanitizeForTerminal(route));
+          affectedRoutes.add(safeRoute);
           mediumIssues.push(
-            `${sanitizeForTerminal(route)}: HTTP ${String(resp.status)} allows private caching (Cache-Control: ${cacheDesc}) without Vary covering auth header(s) [${missingVaryHeaders.map((h) => sanitizeForTerminal(h)).join(', ')}] (Vary: ${varyDesc})`,
+            `${safeRoute}: HTTP ${String(resp.status)} allows private caching (Cache-Control: ${cacheDesc}) without Vary covering auth header(s) [${missingVaryHeaders.map((h) => sanitizeForTerminal(h)).join(', ')}] (Vary: ${varyDesc})`,
           );
         }
       }
@@ -218,13 +283,15 @@ export const privateCacheHeadersCheck: CheckPlugin = {
     }
 
     if (verifiedRoutes.length === 0) {
+      const failureSuffix =
+        probeFailures.length > 0 ? ` Probe errors: ${probeFailures.slice(0, 3).join('; ')}.` : '';
       return {
         id: 'auth/private-cache-headers',
         passed: true,
         skipped: true,
         severity: 'info',
-        summary: `Skipped authenticated cache-header check (0 of ${String(candidateRoutes.length)} GET route(s) returned 2xx for userA).`,
-        evidence: `Checked with userA headers [${headerSummaryA}]: ${candidateRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}`,
+        summary: `Skipped authenticated cache-header check (0 of ${String(candidateRoutes.length)} GET route(s) returned auth-specific 2xx responses for userA).`,
+        evidence: `Checked with userA headers [${headerSummaryA}]: ${candidateRoutes.map((r) => redactRouteForDisplay(r)).join(', ')}.${failureSuffix}`,
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -234,7 +301,7 @@ export const privateCacheHeadersCheck: CheckPlugin = {
       passed: true,
       severity: 'info',
       summary: `Verified ${String(verifiedRoutes.length)} authenticated GET route(s) enforce non-shared private/no-store Cache-Control headers.`,
-      evidence: `Verified routes (userA [${headerSummaryA}]): ${verifiedRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}`,
+      evidence: `Verified routes (userA [${headerSummaryA}]): ${verifiedRoutes.map((r) => redactRouteForDisplay(r)).join(', ')}`,
       durationMs: elapsedMs(startedAt),
     };
   },

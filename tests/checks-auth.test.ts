@@ -15,6 +15,7 @@ import {
   normalizeOwnedRoutePath,
   parseHeaderFlagValue,
   redactHeaderSummary,
+  redactRouteForDisplay,
 } from '../src/core/auth-config.js';
 import { CheckRegistry } from '../src/core/registry.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
@@ -447,6 +448,116 @@ describe('Step 5 mock HTTP server IDOR and Cache-Control checks', () => {
     expect(safeRes.passed).toBe(true);
     expect(safeRes.skipped).not.toBe(true);
     expect(safeRes.severity).toBe('info');
+  });
+
+  it('redacts owned-route query values, avoids public catalog false positives, and handles __proto__ JSON keys safely', async () => {
+    expect(redactRouteForDisplay('/api/orders/order-1?api_key=super_secret_qp_777')).toBe(
+      '/api/orders/order-1?api_key=[REDACTED]',
+    );
+    expect(redactRouteForDisplay('/api/orders/order-1?baretoken')).toBe(
+      '/api/orders/order-1?[REDACTED]',
+    );
+
+    const protoPayload = '{"__proto__":{"polluted":true},"id":"inv-1","total":50}';
+    const protoLeak = compareOwnedResourceLeak(protoPayload, protoPayload);
+    expect(protoLeak.leaked).toBe(true);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+
+    const { url } = await startMockServer((req, res) => {
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const authHeader = req.headers.authorization;
+
+      if (reqUrl.pathname === '/api/products') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'public, s-maxage=3600',
+        });
+        res.end('{"data":[{"id":"prod-1","name":"Public Widget"}]}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/products/prod-1') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'public, s-maxage=3600',
+        });
+        res.end('{"id":"prod-1","name":"Public Widget","price":25}');
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/private-ok') {
+        if (authHeader === 'Bearer secret-A-token') {
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'cache-control': 'private, no-store, s-maxage=0',
+          });
+          res.end('{"ok":true,"account":"A"}');
+          return;
+        }
+        res.writeHead(401);
+        res.end('{"error":"unauthorized"}');
+        return;
+      }
+
+      if (
+        reqUrl.pathname === '/api/orders/order-1' &&
+        reqUrl.searchParams.get('api_key') === 'super_secret_qp_777' &&
+        (authHeader === 'Bearer secret-A-token' || authHeader === 'Bearer secret-B-token')
+      ) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"id":"order-1","total":499,"owner":"user-a"}');
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('{"error":"not found"}');
+    });
+
+    const queryLeakCtx: CheckContext = {
+      targetPath: '/tmp/query-leak-mock',
+      localUrl: url,
+      auth: {
+        userA: {
+          headers: { Authorization: 'Bearer secret-A-token' },
+          ownedRoutes: ['/api/orders/order-1?api_key=super_secret_qp_777'],
+        },
+        userB: { headers: { Authorization: 'Bearer secret-B-token' } },
+      },
+      discoveredRoutes: ['/api/orders/[id]'],
+      discovery: makeApiDiscovery([{ path: '/api/orders/[id]', methods: ['GET'] }]),
+    };
+
+    const queryLeakRes = await idorCrossAccountCheck.run(queryLeakCtx);
+    expect(queryLeakRes.passed).toBe(false);
+    expect(queryLeakRes.severity).toBe('critical');
+    expect(queryLeakRes.evidence).toContain('/api/orders/order-1?api_key=[REDACTED]');
+    expect(queryLeakRes.affectedTarget).toContain('/api/orders/order-1?api_key=[REDACTED]');
+    expect(JSON.stringify(queryLeakRes)).not.toContain('super_secret_qp_777');
+
+    const publicCatalogCtx: CheckContext = {
+      targetPath: '/tmp/public-catalog-mock',
+      localUrl: url,
+      auth: {
+        userA: { headers: { Authorization: 'Bearer secret-A-token' } },
+        userB: { headers: { Authorization: 'Bearer secret-B-token' } },
+      },
+      discoveredRoutes: ['/api/products', '/api/products/[id]', '/api/private-ok'],
+      discovery: makeApiDiscovery([
+        { path: '/api/products', methods: ['GET'] },
+        { path: '/api/products/[id]', methods: ['GET'] },
+        { path: '/api/private-ok', methods: ['GET'] },
+      ]),
+    };
+
+    const publicIdorRes = await idorCrossAccountCheck.run(publicCatalogCtx);
+    expect(publicIdorRes.passed).toBe(true);
+    expect(publicIdorRes.skipped).toBe(true);
+
+    const publicCacheRes = await privateCacheHeadersCheck.run(publicCatalogCtx);
+    expect(publicCacheRes.passed).toBe(true);
+    expect(publicCacheRes.skipped).not.toBe(true);
+    expect(publicCacheRes.evidence).toContain('/api/private-ok');
+    expect(publicCacheRes.evidence).not.toContain('/api/products');
   });
 });
 

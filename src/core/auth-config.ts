@@ -79,6 +79,33 @@ function deduplicateStrings(values: readonly string[]): readonly string[] {
 }
 
 /**
+ * Formats a route path safely for terminal output and evidence by redacting any query parameter values.
+ */
+export function redactRouteForDisplay(routePath: string): string {
+  const queryIndex = routePath.indexOf('?');
+  if (queryIndex === -1) {
+    return sanitizeForTerminal(routePath);
+  }
+
+  const pathname = sanitizeForTerminal(routePath.slice(0, queryIndex));
+  const rawQuery = routePath.slice(queryIndex + 1);
+  if (rawQuery === '') {
+    return pathname;
+  }
+
+  const redactedParams = rawQuery.split('&').map((segment) => {
+    const eqIndex = segment.indexOf('=');
+    if (eqIndex === -1) {
+      return '[REDACTED]';
+    }
+    const key = sanitizeForTerminal(segment.slice(0, eqIndex));
+    return `${key}=[REDACTED]`;
+  });
+
+  return `${pathname}?${redactedParams.join('&')}`;
+}
+
+/**
  * Formats an authenticated header map safely by emitting header names only (never values).
  */
 export function redactHeaderSummary(headers: Readonly<Record<string, string>>): string {
@@ -119,20 +146,21 @@ export function parseHeaderFlagValue(raw: string): ParsedHeaderEntry {
  */
 export function normalizeOwnedRoutePath(raw: string): string {
   const trimmed = raw.trim();
+  const safeDisplay = redactRouteForDisplay(trimmed);
   if (trimmed === '') {
     throw new Error('Owned route path cannot be empty.');
   }
   if (/[\r\n\0\\]/.test(trimmed)) {
-    throw new Error(`Invalid owned route path "${sanitizeForTerminal(trimmed)}": unsafe characters.`);
+    throw new Error(`Invalid owned route path "${safeDisplay}": unsafe characters.`);
   }
   if (trimmed.includes('*')) {
     throw new Error(
-      `Invalid owned route path "${sanitizeForTerminal(trimmed)}": wildcards are not supported; specify concrete GET endpoints.`,
+      `Invalid owned route path "${safeDisplay}": wildcards are not supported; specify concrete GET endpoints.`,
     );
   }
   if (trimmed.startsWith('//') || SCHEME_PREFIX_RE.test(trimmed)) {
     throw new Error(
-      `Invalid owned route path "${sanitizeForTerminal(trimmed)}": specify a same-origin relative path, not a full URL.`,
+      `Invalid owned route path "${safeDisplay}": specify a same-origin relative path, not a full URL.`,
     );
   }
 

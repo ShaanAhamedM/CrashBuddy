@@ -205,7 +205,12 @@ function stripVolatileTopLevelKeys(record: Record<string, unknown>): Record<stri
   const retained: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(record)) {
     if (!VOLATILE_TOP_LEVEL_KEYS.has(key.toLowerCase())) {
-      retained[key] = val;
+      Object.defineProperty(retained, key, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
   }
   return Object.keys(retained).length > 0 ? retained : record;
