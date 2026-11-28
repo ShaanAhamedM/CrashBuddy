@@ -6,6 +6,8 @@ export type AutocannonHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export interface AutocannonBurstOptions {
   readonly baseUrl: string;
   readonly path: string;
+  /** Optional list of paths cycled across connections within a single burst. */
+  readonly paths?: readonly string[];
   readonly method?: AutocannonHttpMethod;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
@@ -85,6 +87,16 @@ export async function runAutocannonBurst(
   options: AutocannonBurstOptions,
 ): Promise<AutocannonBurstMetrics> {
   const safeUrl = resolveSafeProbeUrl(options.baseUrl, options.path).toString();
+  const safeRequests: autocannon.Request[] | undefined =
+    options.paths !== undefined && options.paths.length > 0
+      ? options.paths.map((candidatePath) => {
+          const resolved = resolveSafeProbeUrl(options.baseUrl, candidatePath);
+          return {
+            method: options.method ?? 'GET',
+            path: `${resolved.pathname}${resolved.search}`,
+          };
+        })
+      : undefined;
   validatePositiveInt(options.connections, 'connections');
 
   const timeoutSeconds = options.timeoutSeconds ?? 5;
@@ -151,6 +163,7 @@ export async function runAutocannonBurst(
       method: options.method ?? 'GET',
       connections: options.connections,
       timeout: timeoutSeconds,
+      ...(safeRequests !== undefined ? { requests: safeRequests } : {}),
       ...(options.amount !== undefined ? { amount: options.amount } : {}),
       ...(options.durationSeconds !== undefined ? { duration: options.durationSeconds } : {}),
       ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
