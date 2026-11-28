@@ -22,10 +22,14 @@ const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
     'Sends unsigned payloads to payment webhook endpoints to detect missing signature checks.',
   'auth/fail-open-proxy-bypass':
     'Tests Next.js proxy/middleware bypass headers and matcher fail-open edge cases.',
+  'auth/rsc-overfetch-leak':
+    'Audits Next.js HTML Flight chunks and RSC: 1 streams for serialized sensitive backend fields.',
   'auth/idor-cross-account':
     'Compares userA, userB, and unauthenticated GET responses on owned routes for IDOR leaks.',
   'auth/private-cache-headers':
     'Audits Cache-Control and Vary headers on authenticated GET API responses.',
+  'concurrency/single-packet-race':
+    'Synchronizes 15 raw TCP sockets 1 byte before completion to catch sub-millisecond TOCTOU races.',
   'concurrency/double-spend-race':
     'Fires concurrent bursts against stateful redemption/wallet/order endpoints for race conditions.',
   'concurrency/missing-rate-limit':
@@ -34,6 +38,10 @@ const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
     'Audits CORS credential/wildcard combinations, X-Powered-By exposure, and security headers.',
   'chaos/malformed-json-stack-leak':
     'Sends broken/unexpected JSON payloads to mutation APIs to catch 5xx crashes and stack leaks.',
+  'chaos/abrupt-tcp-disconnect':
+    'Resets partial HTTP/1.1 TCP sockets mid-upload to expose wedged handlers and stream crashes.',
+  'chaos/parser-and-redos-bombs':
+    'Fires null-byte/Unicode, 250-level nested JSON, prototype-pollution, and ReDoS bombs.',
   'chaos/unbounded-payload-size':
     'Tests upload/body-accepting routes with oversized payloads against serverless size limits.',
   'concurrency/api-load-stability':
@@ -54,6 +62,8 @@ const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
     'Rage-clicks safe enabled buttons to uncover 5xx failures, JS crashes, and missing double-submit guards.',
   'browser/mobile-and-network-chaos':
     'Tests 390x844 mobile viewport overflow and UI crash resilience under simulated API 503 outages.',
+  'browser/client-state-torture':
+    'Tortures public pages with QuotaExceededError storage failures, UTC+14/UTC-10 timezones, and Slow-3G + 4x CPU.',
 };
 
 /**

@@ -3,6 +3,7 @@ import type { CheckPlugin } from '../types/check.js';
 import { idorCrossAccountCheck } from './auth/idor-cross-account.js';
 import { privateCacheHeadersCheck } from './auth/private-cache-headers.js';
 import { clientBundleLeaksCheck } from './browser/client-bundle-leaks.js';
+import { clientStateTortureCheck } from './browser/client-state-torture.js';
 import { interactiveUiChaosCheck } from './browser/interactive-ui-chaos.js';
 import { mobileAndNetworkChaosCheck } from './browser/mobile-and-network-chaos.js';
 import { pageHealthAndHydrationCheck } from './browser/page-health-and-hydration.js';
@@ -22,6 +23,10 @@ import { unverifiedWebhooksCheck } from './runtime/unverified-webhooks.js';
 import { sanityCheckPlugin } from './sanity.js';
 import { leakedClientSecretsCheck } from './static/leaked-client-secrets.js';
 import { unprotectedServerActionsCheck } from './static/unprotected-server-actions.js';
+import { abruptTcpDisconnectCheck } from './torture/abrupt-tcp-disconnect.js';
+import { parserAndRedosBombsCheck } from './torture/parser-and-redos-bombs.js';
+import { rscOverfetchLeakCheck } from './torture/rsc-overfetch-leak.js';
+import { singlePacketRaceCheck } from './torture/single-packet-race.js';
 
 export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   sanityCheckPlugin,
@@ -30,13 +35,17 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   openAdminRoutesCheck,
   unverifiedWebhooksCheck,
   failOpenProxyBypassCheck,
+  rscOverfetchLeakCheck,
   idorCrossAccountCheck,
   privateCacheHeadersCheck,
   // Stateful concurrency checks run before malformed-JSON chaos fuzzing so wallet/resource state is intact.
+  singlePacketRaceCheck,
   doubleSpendRaceCheck,
   missingRateLimitCheck,
   corsAndHeadersCheck,
   malformedJsonStackLeakCheck,
+  abruptTcpDisconnectCheck,
+  parserAndRedosBombsCheck,
   unboundedPayloadSizeCheck,
   apiLoadStabilityCheck,
   readOnlyFilesystemCheck,
@@ -47,6 +56,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   clientBundleLeaksCheck,
   interactiveUiChaosCheck,
   mobileAndNetworkChaosCheck,
+  clientStateTortureCheck,
 ];
 
 /** Registers all built-in CrashTest check plugins on the given registry. */
