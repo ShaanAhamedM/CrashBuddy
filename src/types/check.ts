@@ -29,6 +29,8 @@ export interface CheckResult {
   readonly id: string;
   /** True when the check passed without detecting an issue. */
   readonly passed: boolean;
+  /** True when the check was skipped (e.g., runtime check without a running server). */
+  readonly skipped?: boolean;
   /** Impact level of the check finding. */
   readonly severity: CheckSeverity;
   /** Concise human-readable summary of the outcome. */
