@@ -38,6 +38,14 @@ const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
     'Tests upload/body-accepting routes with oversized payloads against serverless size limits.',
   'concurrency/api-load-stability':
     'Runs bounded concurrency bursts across read routes to measure throughput, p99 latency, and errors.',
+  'cage/read-only-filesystem':
+    'Flags runtime writes outside os.tmpdir() and .next/ that crash with EROFS on serverless platforms.',
+  'cage/outbound-api-chaos':
+    'Injects upstream 503, 429, and latency stalls to expose unhandled 500 crashes and missing AbortSignal timeouts.',
+  'cage/n-plus-one-waterfall':
+    'Counts external outbound HTTP/fetch calls per request to detect N+1 request waterfalls.',
+  'cage/memory-and-event-loop':
+    'Runs a 3-phase traffic wave inside a V8 heap cap to catch memory leaks, OOMs, and event-loop freezes.',
   'browser/page-health-and-hydration':
     'Renders public pages in headless Chromium to catch React hydration mismatches, JS crashes, and broken images.',
   'browser/client-bundle-leaks':

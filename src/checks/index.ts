@@ -6,6 +6,10 @@ import { clientBundleLeaksCheck } from './browser/client-bundle-leaks.js';
 import { interactiveUiChaosCheck } from './browser/interactive-ui-chaos.js';
 import { mobileAndNetworkChaosCheck } from './browser/mobile-and-network-chaos.js';
 import { pageHealthAndHydrationCheck } from './browser/page-health-and-hydration.js';
+import { memoryAndEventLoopCheck } from './cage/memory-and-event-loop.js';
+import { nPlusOneWaterfallCheck } from './cage/n-plus-one-waterfall.js';
+import { outboundApiChaosCheck } from './cage/outbound-api-chaos.js';
+import { readOnlyFilesystemCheck } from './cage/read-only-filesystem.js';
 import { apiLoadStabilityCheck } from './load/api-load-stability.js';
 import { doubleSpendRaceCheck } from './load/double-spend-race.js';
 import { missingRateLimitCheck } from './load/missing-rate-limit.js';
@@ -35,6 +39,10 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   malformedJsonStackLeakCheck,
   unboundedPayloadSizeCheck,
   apiLoadStabilityCheck,
+  readOnlyFilesystemCheck,
+  outboundApiChaosCheck,
+  nPlusOneWaterfallCheck,
+  memoryAndEventLoopCheck,
   pageHealthAndHydrationCheck,
   clientBundleLeaksCheck,
   interactiveUiChaosCheck,

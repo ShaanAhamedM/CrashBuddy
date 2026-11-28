@@ -29,6 +29,8 @@ export interface VictimStore {
   coupons: Record<string, VictimCoupon>;
   loginAttempts: number;
   feedbacks: string[];
+  reportSnapshots: string[];
+  lastHeavyReportAt: number;
 }
 
 declare global {
@@ -91,6 +93,8 @@ function createInitialStore(): VictimStore {
     },
     loginAttempts: 0,
     feedbacks: [],
+    reportSnapshots: [],
+    lastHeavyReportAt: 0,
   };
 }
 

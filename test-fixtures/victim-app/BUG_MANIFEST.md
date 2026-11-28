@@ -69,3 +69,18 @@ This app (`test-fixtures/victim-app`) is a deliberately vulnerable Next.js App R
   2. `<img src="/does-not-exist.png">` produces a `404` broken image load.
   3. `useEffect` logs a `console.error` immediately on mount.
   4. Clicking **Buy Now** calls `POST /api/broken-checkout`, which fails with HTTP `500`.
+
+## Bug 13: Serverless Read-Only Filesystem Write
+- **Where:** `POST /api/upload` (`src/app/api/upload/route.ts`)
+- **Bug Type:** Persistent Local Disk Write Outside `/tmp` (`cage`)
+- **How to Trigger:** Send `POST /api/upload`. In addition to buffering the unbounded payload (Bug 8), it writes `./uploads/last-upload.json` inside the project root directory, which will throw `EROFS: read-only file system` in Vercel / AWS Lambda production.
+
+## Bug 14: Unbounded Global Memory Retention & Event-Loop Freeze
+- **Where:** `GET /api/heavy-report` (`src/app/api/heavy-report/route.ts`)
+- **Bug Type:** Memory Leak & Synchronous CPU Blocking Loop (`cage`)
+- **How to Trigger:** Drive concurrent load against `GET /api/heavy-report`. Each request retains a heap snapshot in `store.reportSnapshots` without eviction while periodically executing a synchronous ~225ms blocking CPU loop that stalls the Node.js event loop (`p99 > 200ms`).
+
+## Bug 15: Unhandled External API Outage & Missing Timeout
+- **Where:** `GET /api/external-pricing` (`src/app/api/external-pricing/route.ts`)
+- **Bug Type:** External Outbound Fault Vulnerability (`cage`)
+- **How to Trigger:** Calls `fetch('https://pricing.crashtest.invalid/v1/rates')` with no `AbortSignal.timeout()` and no `!res.ok` HTTP status guard. Falls back when offline in local dev, but stalls for the full upstream timeout under latency injection and crashes with an unhandled HTTP `500 TypeError` when upstream returns `503` or `429`.
