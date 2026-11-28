@@ -1,5 +1,6 @@
 import type { BrowserSession } from '../checks/browser/launcher.js';
 import type { ServerLogSpy } from '../harness/log-spy.js';
+import type { AuthConfig } from './auth.js';
 import type { DiscoveredProject } from './discovery.js';
 
 export type CheckCategory =
@@ -29,6 +30,8 @@ export interface CheckContext {
   readonly skipBrowser?: boolean;
   /** Optional shared Chromium browser session reused across browser checks. */
   readonly browserSession?: BrowserSession;
+  /** Optional authenticated user identities for cross-account IDOR and private cache checks. */
+  readonly auth?: AuthConfig;
   /** Static Next.js project discovery metadata. */
   readonly discovery: DiscoveredProject;
 }

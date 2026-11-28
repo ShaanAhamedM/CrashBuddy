@@ -4,12 +4,14 @@ import { createBrowserSession, type BrowserSession } from './checks/browser/laun
 import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { registerDefaultChecks } from './checks/index.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
+import { loadAndMergeAuthConfig, redactHeaderSummary } from './core/auth-config.js';
 import { formatDiscoverySummary } from './core/format-discovery.js';
 import { formatAuditReport, shouldFailCiGate } from './core/format-report.js';
 import { CheckRegistry } from './core/registry.js';
 import { runDiscoverySafely } from './core/run-discovery.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
 import { startNextJsServer, type NextJsServerHandle } from './harness/nextjs-server.js';
+import type { AuthConfig } from './types/auth.js';
 import type { CheckContext } from './types/check.js';
 
 interface RunCommandOptions {
@@ -20,6 +22,10 @@ interface RunCommandOptions {
   readonly port?: number;
   readonly ignoreRoutes: readonly string[];
   readonly allowRemoteLoad?: boolean;
+  readonly authConfig?: string;
+  readonly userAHeader: readonly string[];
+  readonly userBHeader: readonly string[];
+  readonly ownedRoute: readonly string[];
 }
 
 function parsePortOption(value: string): number {
@@ -47,6 +53,10 @@ function parseUrlOption(value: string): string {
 
 function collectIgnoreRoutes(value: string, previous: readonly string[]): readonly string[] {
   return parseIgnoreRoutesOption([...previous, value]);
+}
+
+function collectRepeatedOption(value: string, previous: readonly string[]): readonly string[] {
+  return [...previous, value];
 }
 
 export function createCli(): Command {
@@ -82,7 +92,33 @@ export function createCli(): Command {
       'Allow load, concurrency, and large-payload checks against non-loopback URLs',
     )
     .option('--no-browser', 'Skip headless Chromium browser and frontend chaos checks')
+    .option('--auth-config <path>', 'Path to JSON file configuring userA and userB auth headers')
+    .option(
+      '--user-a-header <header>',
+      'Repeatable HTTP header ("Name: Value") for primary userA authenticated probes',
+      collectRepeatedOption,
+      [],
+    )
+    .option(
+      '--user-b-header <header>',
+      'Repeatable HTTP header ("Name: Value") for secondary userB IDOR probes',
+      collectRepeatedOption,
+      [],
+    )
+    .option(
+      '--owned-route <path>',
+      'Repeatable private GET route path owned by userA for IDOR & cache checks',
+      collectRepeatedOption,
+      [],
+    )
     .action(async (target: string, options: RunCommandOptions) => {
+      const auth: AuthConfig | undefined = await loadAndMergeAuthConfig({
+        ...(options.authConfig !== undefined ? { authConfigPath: options.authConfig } : {}),
+        userAHeaders: options.userAHeader,
+        userBHeaders: options.userBHeader,
+        ownedRoutes: options.ownedRoute,
+      });
+
       const targetPath = resolve(target);
       const { discovery, failure } = await runDiscoverySafely(targetPath);
       if (failure !== undefined) {
@@ -96,6 +132,20 @@ export function createCli(): Command {
       );
 
       process.stdout.write(`${formatDiscoverySummary(discovery)}\n\n`);
+
+      if (auth !== undefined) {
+        const authParts: string[] = [];
+        if (auth.userA !== undefined) {
+          const ownedCount = auth.userA.ownedRoutes?.length ?? 0;
+          authParts.push(
+            `userA headers=[${redactHeaderSummary(auth.userA.headers)}] ownedRoutes=${String(ownedCount)}`,
+          );
+        }
+        if (auth.userB !== undefined) {
+          authParts.push(`userB headers=[${redactHeaderSummary(auth.userB.headers)}]`);
+        }
+        process.stdout.write(`Auth Context:     ${authParts.join(' | ')}\n\n`);
+      }
 
       let serverHandle: NextJsServerHandle | undefined;
       let browserSession: BrowserSession | undefined;
@@ -128,6 +178,7 @@ export function createCli(): Command {
           ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
           ...(!options.browser ? { skipBrowser: true } : {}),
           ...(browserSession !== undefined ? { browserSession } : {}),
+          ...(auth !== undefined ? { auth } : {}),
           discoveredRoutes,
           discovery,
         };
