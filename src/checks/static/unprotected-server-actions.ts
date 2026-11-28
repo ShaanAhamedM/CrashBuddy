@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { isIdent, isPunct, tokenize, type Token } from '../../discovery/js-tokenizer.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs } from '../http-probe.js';
@@ -8,26 +9,46 @@ const CHECK_ID = 'auth/unprotected-server-actions';
 
 const AUTH_CALL_IDENTIFIERS = new Set([
   'auth',
-  'getSession',
-  'getServerSession',
-  'currentUser',
+  'authenticate',
+  'authorize',
+  'assertAuth',
+  'assertSession',
+  'checkAuth',
   'cookies',
+  'currentUser',
+  'ensureAuth',
+  'getAuth',
+  'getAuthSession',
+  'getCurrentUser',
+  'getKindeServerSession',
+  'getServerSession',
+  'getSession',
+  'getUser',
   'headers',
-  'verifySession',
-  'requireAuth',
   'requireAdmin',
+  'requireAuth',
+  'requireRole',
+  'requireSession',
   'requireUser',
   'validateRequest',
+  'verifyJwt',
+  'verifySession',
   'verifyToken',
-  'checkAuth',
-  'ensureAuth',
-  'getUser',
+]);
+
+const CONTINUATION_PUNCTUATORS = new Set([
+  '.', '(', '[', ',', '+', '-', '*', '/', '%', '?', ':', '=', '&', '|', '^', '<', '>',
+]);
+
+const STATEMENT_START_KEYWORDS = new Set([
+  'export', 'import', 'const', 'let', 'var', 'function', 'class', 'type', 'interface', 'return',
 ]);
 
 interface ParsedFunction {
   readonly name: string;
   readonly isAsync: boolean;
   readonly isExported: boolean;
+  readonly isTopLevel: boolean;
   readonly hasOwnUseServerDirective: boolean;
   readonly hasDirectAuthCheck: boolean;
   readonly calledIdentifiers: ReadonlySet<string>;
@@ -49,6 +70,20 @@ function unquoteStringToken(token: Token | undefined): string | undefined {
   return token.value.slice(1, -1);
 }
 
+/** True when the token after a directive string terminates the statement (respecting ASI). */
+function endsDirectiveStatement(next: Token | undefined): boolean {
+  if (next === undefined || isPunct(next, ';') || isPunct(next, '}')) {
+    return true;
+  }
+  if (!next.newlineBefore || next.kind === 'template') {
+    return false;
+  }
+  if (next.kind === 'punctuator' && CONTINUATION_PUNCTUATORS.has(next.value)) {
+    return false;
+  }
+  return !isIdent(next, 'in') && !isIdent(next, 'instanceof');
+}
+
 function hasUseServerPrologue(tokens: readonly Token[], startIndex: number): boolean {
   let k = startIndex;
   while (k < tokens.length) {
@@ -57,9 +92,7 @@ function hasUseServerPrologue(tokens: readonly Token[], startIndex: number): boo
       return false;
     }
     const next = tokens[k + 1];
-    const endsStmt =
-      next === undefined || isPunct(next, ';') || isPunct(next, '}') || next.newlineBefore;
-    if (!endsStmt) {
+    if (!endsDirectiveStatement(next)) {
       return false;
     }
     if (unquoteStringToken(token) === 'use server') {
@@ -141,15 +174,135 @@ function findFunctionDeclBodyBrace(tokens: readonly Token[], afterCloseParen: nu
   return -1;
 }
 
-function findArrowBodyBrace(tokens: readonly Token[], startIndex: number): number {
+/**
+ * Finds the index of the `=>` token for an arrow function whose parameter list begins
+ * at `startIndex` (`(...) =>`, `<T>(...) =>`, or `ident =>`), or returns -1.
+ */
+function findArrowToken(tokens: readonly Token[], startIndex: number): number {
+  let cursor = startIndex;
+
+  if (isPunct(tokens[cursor], '<')) {
+    const closeAngle = findMatchingDelim(tokens, cursor, '<', '>');
+    if (closeAngle < 0) {
+      return -1;
+    }
+    cursor = closeAngle + 1;
+  }
+
+  if (isPunct(tokens[cursor], '(')) {
+    const closeParen = findMatchingDelim(tokens, cursor, '(', ')');
+    if (closeParen < 0) {
+      return -1;
+    }
+    cursor = closeParen + 1;
+    if (isPunct(tokens[cursor], ':')) {
+      let angleDepth = 0;
+      let parenDepth = 0;
+      let braceDepth = 0;
+      let bracketDepth = 0;
+      for (let i = cursor + 1; i < tokens.length; i += 1) {
+        const token = tokens[i];
+        if (token === undefined) {
+          return -1;
+        }
+        if (isPunct(token, '<')) {
+          angleDepth += 1;
+        } else if (isPunct(token, '>') && angleDepth > 0) {
+          angleDepth -= 1;
+        } else if (isPunct(token, '(')) {
+          parenDepth += 1;
+        } else if (isPunct(token, ')') && parenDepth > 0) {
+          parenDepth -= 1;
+        } else if (isPunct(token, '{')) {
+          braceDepth += 1;
+        } else if (isPunct(token, '}') && braceDepth > 0) {
+          braceDepth -= 1;
+        } else if (isPunct(token, '[')) {
+          bracketDepth += 1;
+        } else if (isPunct(token, ']') && bracketDepth > 0) {
+          bracketDepth -= 1;
+        } else if (angleDepth === 0 && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+          if (isPunct(token, '=>')) {
+            return i;
+          }
+          if (isPunct(token, ';') || isPunct(token, '=')) {
+            return -1;
+          }
+        }
+      }
+      return -1;
+    }
+    return isPunct(tokens[cursor], '=>') ? cursor : -1;
+  }
+
+  if (tokens[cursor]?.kind === 'identifier' && isPunct(tokens[cursor + 1], '=>')) {
+    return cursor + 1;
+  }
+
+  return -1;
+}
+
+/** Finds the exclusive end index of a concise arrow expression body (`=> expr`). */
+function findExpressionBodyEnd(tokens: readonly Token[], exprStart: number): number {
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = exprStart; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === undefined) {
+      return i;
+    }
+    if (isPunct(token, '(')) {
+      parenDepth += 1;
+    } else if (isPunct(token, ')')) {
+      if (parenDepth === 0) {
+        return i;
+      }
+      parenDepth -= 1;
+    } else if (isPunct(token, '{')) {
+      braceDepth += 1;
+    } else if (isPunct(token, '}')) {
+      if (braceDepth === 0) {
+        return i;
+      }
+      braceDepth -= 1;
+    } else if (isPunct(token, '[')) {
+      bracketDepth += 1;
+    } else if (isPunct(token, ']')) {
+      if (bracketDepth === 0) {
+        return i;
+      }
+      bracketDepth -= 1;
+    } else if (parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+      if (isPunct(token, ';') || isPunct(token, ',')) {
+        return i;
+      }
+      if (
+        i > exprStart &&
+        token.newlineBefore &&
+        token.kind === 'identifier' &&
+        STATEMENT_START_KEYWORDS.has(token.value)
+      ) {
+        return i;
+      }
+    }
+  }
+
+  return tokens.length;
+}
+
+/** Skips a TypeScript variable type annotation (`: ...`) safely respecting nested delimiters. */
+function skipTypeAnnotationToEquals(tokens: readonly Token[], colonIndex: number): number {
   let angleDepth = 0;
   let parenDepth = 0;
   let braceDepth = 0;
+  let bracketDepth = 0;
 
-  for (let i = startIndex; i < tokens.length; i += 1) {
+  for (let i = colonIndex + 1; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token === undefined) {
-      return -1;
+      return i;
     }
     if (isPunct(token, '<')) {
       angleDepth += 1;
@@ -163,15 +316,147 @@ function findArrowBodyBrace(tokens: readonly Token[], startIndex: number): numbe
       braceDepth += 1;
     } else if (isPunct(token, '}') && braceDepth > 0) {
       braceDepth -= 1;
-    } else if (angleDepth === 0 && parenDepth === 0 && braceDepth === 0) {
-      if (isPunct(token, '=>')) {
-        return isPunct(tokens[i + 1], '{') ? i + 1 : -1;
-      }
-      if (isPunct(token, ';')) {
-        return -1;
+    } else if (isPunct(token, '[')) {
+      bracketDepth += 1;
+    } else if (isPunct(token, ']') && bracketDepth > 0) {
+      bracketDepth -= 1;
+    } else if (angleDepth === 0 && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+      if (isPunct(token, '=') || isPunct(token, ';')) {
+        return i;
       }
     }
   }
+
+  return tokens.length;
+}
+
+/** Returns true when `identIndex` is invoked as a call: `fn(...)`, `fn?.(...)`, or `fn<T>(...)`. */
+function isCallInvocation(tokens: readonly Token[], identIndex: number, limit: number): boolean {
+  const prev = tokens[identIndex - 1];
+  if (isIdent(prev, 'function') || isIdent(prev, 'class')) {
+    return false;
+  }
+
+  let cursor = identIndex + 1;
+  if (cursor < limit && isPunct(tokens[cursor], '?') && isPunct(tokens[cursor + 1], '.')) {
+    cursor += 2;
+  }
+  if (cursor < limit && isPunct(tokens[cursor], '<')) {
+    const closeAngle = findMatchingDelim(tokens, cursor, '<', '>');
+    if (closeAngle < 0 || closeAngle >= limit) {
+      return false;
+    }
+    cursor = closeAngle + 1;
+  }
+  return cursor < limit && isPunct(tokens[cursor], '(');
+}
+
+/** True when `.auth` is invoked directly (`obj.auth(...)`) or has a method invoked on it (`supabase.auth.getUser()`). */
+function isDotAuthInvocation(tokens: readonly Token[], authIndex: number, limit: number): boolean {
+  if (isCallInvocation(tokens, authIndex, limit)) {
+    return true;
+  }
+
+  let cursor = authIndex + 1;
+  if (cursor < limit && isPunct(tokens[cursor], '?') && isPunct(tokens[cursor + 1], '.')) {
+    cursor += 2;
+  } else if (cursor < limit && isPunct(tokens[cursor], '.')) {
+    cursor += 1;
+  } else {
+    return false;
+  }
+
+  return (
+    cursor < limit &&
+    tokens[cursor]?.kind === 'identifier' &&
+    isCallInvocation(tokens, cursor, limit)
+  );
+}
+
+/**
+ * Skips over an inner named `function foo(...) { ... }` or `const foo = (...) => { ... }`
+ * declaration inside a function body so an uncalled nested helper cannot falsely mark the
+ * outer function as authenticated.
+ */
+function findNestedNamedFunctionEnd(
+  tokens: readonly Token[],
+  index: number,
+  bodyEnd: number,
+): number {
+  const token = tokens[index];
+  if (isIdent(token, 'function') && !isPunct(tokens[index - 1], '.')) {
+    let cursor = isPunct(tokens[index + 1], '*') ? index + 2 : index + 1;
+    if (tokens[cursor]?.kind !== 'identifier') {
+      return -1;
+    }
+    cursor += 1;
+    if (isPunct(tokens[cursor], '<')) {
+      const closeAngle = findMatchingDelim(tokens, cursor, '<', '>');
+      if (closeAngle < 0 || closeAngle >= bodyEnd) {
+        return -1;
+      }
+      cursor = closeAngle + 1;
+    }
+    if (!isPunct(tokens[cursor], '(')) {
+      return -1;
+    }
+    const closeParen = findMatchingDelim(tokens, cursor, '(', ')');
+    if (closeParen < 0 || closeParen >= bodyEnd) {
+      return -1;
+    }
+    const bodyOpen = findFunctionDeclBodyBrace(tokens, closeParen + 1);
+    if (bodyOpen < 0 || bodyOpen >= bodyEnd) {
+      return -1;
+    }
+    const bodyClose = findMatchingDelim(tokens, bodyOpen, '{', '}');
+    return bodyClose >= 0 && bodyClose < bodyEnd ? bodyClose : -1;
+  }
+
+  if (
+    (isIdent(token, 'const') || isIdent(token, 'let') || isIdent(token, 'var')) &&
+    !isPunct(tokens[index - 1], '.') &&
+    tokens[index + 1]?.kind === 'identifier'
+  ) {
+    let eqIdx = index + 2;
+    if (isPunct(tokens[eqIdx], ':')) {
+      eqIdx = skipTypeAnnotationToEquals(tokens, eqIdx);
+    }
+    if (!isPunct(tokens[eqIdx], '=')) {
+      return -1;
+    }
+    let rhs = eqIdx + 1;
+    if (isIdent(tokens[rhs], 'async')) {
+      rhs += 1;
+    }
+    if (isIdent(tokens[rhs], 'function')) {
+      let cursor = isPunct(tokens[rhs + 1], '*') ? rhs + 2 : rhs + 1;
+      if (tokens[cursor]?.kind === 'identifier') {
+        cursor += 1;
+      }
+      if (isPunct(tokens[cursor], '(')) {
+        const closeParen = findMatchingDelim(tokens, cursor, '(', ')');
+        if (closeParen >= 0 && closeParen < bodyEnd) {
+          const bodyOpen = findFunctionDeclBodyBrace(tokens, closeParen + 1);
+          if (bodyOpen >= 0 && bodyOpen < bodyEnd) {
+            const bodyClose = findMatchingDelim(tokens, bodyOpen, '{', '}');
+            return bodyClose >= 0 && bodyClose < bodyEnd ? bodyClose : -1;
+          }
+        }
+      }
+      return -1;
+    }
+    if (isPunct(tokens[rhs], '(') || isPunct(tokens[rhs], '<') || tokens[rhs]?.kind === 'identifier') {
+      const arrowIdx = findArrowToken(tokens, rhs);
+      if (arrowIdx >= 0 && arrowIdx < bodyEnd) {
+        if (isPunct(tokens[arrowIdx + 1], '{')) {
+          const bodyClose = findMatchingDelim(tokens, arrowIdx + 1, '{', '}');
+          return bodyClose >= 0 && bodyClose < bodyEnd ? bodyClose : -1;
+        }
+        return Math.min(bodyEnd - 1, findExpressionBodyEnd(tokens, arrowIdx + 1));
+      }
+    }
+  }
+
   return -1;
 }
 
@@ -184,18 +469,23 @@ function analyzeBodyTokens(
   const calledIdentifiers = new Set<string>();
 
   for (let i = bodyStart; i < bodyEnd; i += 1) {
+    const nestedEnd = findNestedNamedFunctionEnd(tokens, i, bodyEnd);
+    if (nestedEnd >= 0) {
+      i = nestedEnd;
+      continue;
+    }
+
     const token = tokens[i];
     const prev = tokens[i - 1];
-    const next = tokens[i + 1];
 
     if (token?.kind === 'identifier') {
-      if (isPunct(next, '(')) {
+      if (isCallInvocation(tokens, i, bodyEnd)) {
         calledIdentifiers.add(token.value);
         if (AUTH_CALL_IDENTIFIERS.has(token.value)) {
           hasDirectAuthCheck = true;
         }
       }
-      if (isPunct(prev, '.') && token.value === 'auth') {
+      if (isPunct(prev, '.') && token.value === 'auth' && isDotAuthInvocation(tokens, i, bodyEnd)) {
         hasDirectAuthCheck = true;
       }
     }
@@ -204,7 +494,11 @@ function analyzeBodyTokens(
   return { hasDirectAuthCheck, calledIdentifiers };
 }
 
-function collectNamedReExports(tokens: readonly Token[], startIndex: number, exported: Set<string>): void {
+function collectNamedReExports(
+  tokens: readonly Token[],
+  startIndex: number,
+  exported: Set<string>,
+): void {
   let segment: Token[] = [];
   const flush = (): void => {
     const isType = segment.length > 1 && isIdent(segment[0], 'type') && !isIdent(segment[1], 'as');
@@ -252,16 +546,60 @@ function parseModuleFunctions(source: string): {
     if (braceDepth === 0 && isIdent(token, 'export') && !isPunct(tokens[i - 1], '.')) {
       if (isPunct(tokens[i + 1], '{')) {
         collectNamedReExports(tokens, i + 2, reExportedLocalNames);
+      } else if (isIdent(tokens[i + 1], 'default')) {
+        const defaultTarget = tokens[i + 2];
+        if (
+          defaultTarget?.kind === 'identifier' &&
+          !isIdent(defaultTarget, 'async') &&
+          !isIdent(defaultTarget, 'function') &&
+          !isIdent(defaultTarget, 'class')
+        ) {
+          reExportedLocalNames.add(defaultTarget.value);
+        } else if (isIdent(defaultTarget, 'async') && !isIdent(tokens[i + 3], 'function')) {
+          // Handle `export default async () => { ... }` and concise arrows.
+          const arrowIdx = findArrowToken(tokens, i + 3);
+          if (arrowIdx >= 0) {
+            if (isPunct(tokens[arrowIdx + 1], '{')) {
+              const bodyOpen = arrowIdx + 1;
+              const bodyClose = findMatchingDelim(tokens, bodyOpen, '{', '}');
+              if (bodyClose >= 0) {
+                const analysis = analyzeBodyTokens(tokens, bodyOpen + 1, bodyClose);
+                functions.push({
+                  name: 'default',
+                  isAsync: true,
+                  isExported: true,
+                  isTopLevel: true,
+                  hasOwnUseServerDirective: hasUseServerPrologue(tokens, bodyOpen + 1),
+                  ...analysis,
+                });
+              }
+            } else {
+              const exprEnd = findExpressionBodyEnd(tokens, arrowIdx + 1);
+              const analysis = analyzeBodyTokens(tokens, arrowIdx + 1, exprEnd);
+              functions.push({
+                name: 'default',
+                isAsync: true,
+                isExported: true,
+                isTopLevel: true,
+                hasOwnUseServerDirective: false,
+                ...analysis,
+              });
+            }
+          }
+        }
       }
     }
 
-    const isFunctionHead =
-      isIdent(token, 'function') && !isPunct(tokens[i - 1], '.');
+    const isFunctionHead = isIdent(token, 'function') && !isPunct(tokens[i - 1], '.');
     if (isFunctionHead) {
       const prev1 = tokens[i - 1];
       const prev2 = tokens[i - 2];
       const prev3 = tokens[i - 3];
       const isAsync = isIdent(prev1, 'async');
+      // Avoid double-registering `const fn = async function inner() {}` (handled by the var branch).
+      if (isPunct(prev1, '=') || (isAsync && isPunct(prev2, '='))) {
+        continue;
+      }
       const isExported =
         braceDepth === 0 &&
         (isIdent(prev1, 'export') ||
@@ -302,6 +640,7 @@ function parseModuleFunctions(source: string): {
         name,
         isAsync,
         isExported,
+        isTopLevel: braceDepth === 0,
         hasOwnUseServerDirective: hasUseServerPrologue(tokens, bodyOpen + 1),
         ...analysis,
       });
@@ -319,54 +658,98 @@ function parseModuleFunctions(source: string): {
       }
       let eqIdx = i + 2;
       if (isPunct(tokens[eqIdx], ':')) {
-        while (eqIdx < tokens.length && !isPunct(tokens[eqIdx], '=') && !isPunct(tokens[eqIdx], ';')) {
-          eqIdx += 1;
-        }
+        eqIdx = skipTypeAnnotationToEquals(tokens, eqIdx);
       }
       if (!isPunct(tokens[eqIdx], '=')) {
         continue;
       }
-      if (!isIdent(tokens[eqIdx + 1], 'async')) {
-        continue;
+
+      let rhs = eqIdx + 1;
+      const isAsync = isIdent(tokens[rhs], 'async');
+      if (isAsync) {
+        rhs += 1;
       }
 
-      let bodyOpen = -1;
-      if (isIdent(tokens[eqIdx + 2], 'function')) {
-        let cursor = eqIdx + 3;
+      if (isIdent(tokens[rhs], 'function')) {
+        let cursor = isPunct(tokens[rhs + 1], '*') ? rhs + 2 : rhs + 1;
         if (tokens[cursor]?.kind === 'identifier') {
           cursor += 1;
         }
-        if (isPunct(tokens[cursor], '(')) {
-          const closeParen = findMatchingDelim(tokens, cursor, '(', ')');
-          if (closeParen >= 0) {
-            bodyOpen = findFunctionDeclBodyBrace(tokens, closeParen + 1);
+        if (isPunct(tokens[cursor], '<')) {
+          const angleClose = findMatchingDelim(tokens, cursor, '<', '>');
+          if (angleClose >= 0) {
+            cursor = angleClose + 1;
           }
         }
-      } else {
-        bodyOpen = findArrowBodyBrace(tokens, eqIdx + 2);
-      }
-
-      if (bodyOpen < 0) {
+        if (!isPunct(tokens[cursor], '(')) {
+          continue;
+        }
+        const closeParen = findMatchingDelim(tokens, cursor, '(', ')');
+        if (closeParen < 0) {
+          continue;
+        }
+        const bodyOpen = findFunctionDeclBodyBrace(tokens, closeParen + 1);
+        if (bodyOpen < 0) {
+          continue;
+        }
+        const bodyClose = findMatchingDelim(tokens, bodyOpen, '{', '}');
+        if (bodyClose < 0) {
+          continue;
+        }
+        const analysis = analyzeBodyTokens(tokens, bodyOpen + 1, bodyClose);
+        functions.push({
+          name: nameToken.value,
+          isAsync,
+          isExported,
+          isTopLevel: braceDepth === 0,
+          hasOwnUseServerDirective: hasUseServerPrologue(tokens, bodyOpen + 1),
+          ...analysis,
+        });
         continue;
       }
-      const bodyClose = findMatchingDelim(tokens, bodyOpen, '{', '}');
-      if (bodyClose < 0) {
-        continue;
-      }
 
-      const analysis = analyzeBodyTokens(tokens, bodyOpen + 1, bodyClose);
-      functions.push({
-        name: nameToken.value,
-        isAsync: true,
-        isExported,
-        hasOwnUseServerDirective: hasUseServerPrologue(tokens, bodyOpen + 1),
-        ...analysis,
-      });
+      if (
+        isPunct(tokens[rhs], '(') ||
+        isPunct(tokens[rhs], '<') ||
+        tokens[rhs]?.kind === 'identifier'
+      ) {
+        const arrowIdx = findArrowToken(tokens, rhs);
+        if (arrowIdx < 0) {
+          continue;
+        }
+        if (isPunct(tokens[arrowIdx + 1], '{')) {
+          const bodyOpen = arrowIdx + 1;
+          const bodyClose = findMatchingDelim(tokens, bodyOpen, '{', '}');
+          if (bodyClose < 0) {
+            continue;
+          }
+          const analysis = analyzeBodyTokens(tokens, bodyOpen + 1, bodyClose);
+          functions.push({
+            name: nameToken.value,
+            isAsync,
+            isExported,
+            isTopLevel: braceDepth === 0,
+            hasOwnUseServerDirective: hasUseServerPrologue(tokens, bodyOpen + 1),
+            ...analysis,
+          });
+        } else {
+          const exprEnd = findExpressionBodyEnd(tokens, arrowIdx + 1);
+          const analysis = analyzeBodyTokens(tokens, arrowIdx + 1, exprEnd);
+          functions.push({
+            name: nameToken.value,
+            isAsync,
+            isExported,
+            isTopLevel: braceDepth === 0,
+            hasOwnUseServerDirective: false,
+            ...analysis,
+          });
+        }
+      }
     }
   }
 
   const normalized = functions.map((fn) =>
-    !fn.isExported && reExportedLocalNames.has(fn.name)
+    !fn.isExported && fn.isTopLevel && reExportedLocalNames.has(fn.name)
       ? { ...fn, isExported: true }
       : fn,
   );
@@ -418,13 +801,25 @@ export const unprotectedServerActionsCheck: CheckPlugin = {
     }
 
     const findings: UnprotectedActionFinding[] = [];
+    const readErrors: string[] = [];
 
     for (const relPath of files) {
-      const source = await readFile(join(ctx.discovery.rootDir, relPath), 'utf8');
+      let source: string;
+      try {
+        source = await readFile(join(ctx.discovery.rootDir, relPath), 'utf8');
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        readErrors.push(`${sanitizeForTerminal(relPath)}: ${sanitizeForTerminal(detail)}`);
+        continue;
+      }
+
       const parsed = parseModuleFunctions(source);
       const byName = new Map<string, ParsedFunction>();
+      // Prefer top-level helper definitions so nested component functions never shadow them.
       for (const fn of parsed.functions) {
-        byName.set(fn.name, fn);
+        if (!byName.has(fn.name) || fn.isTopLevel) {
+          byName.set(fn.name, fn);
+        }
       }
 
       for (const fn of parsed.functions) {
@@ -443,31 +838,49 @@ export const unprotectedServerActionsCheck: CheckPlugin = {
       }
     }
 
-    if (findings.length === 0) {
+    if (findings.length > 0) {
+      const affectedFiles = Array.from(
+        new Set(findings.map((finding) => sanitizeForTerminal(finding.filePath))),
+      );
+      const evidenceParts = findings.map(
+        (finding) =>
+          `${sanitizeForTerminal(finding.filePath)}: ${sanitizeForTerminal(finding.functionName)}()`,
+      );
+      if (readErrors.length > 0) {
+        evidenceParts.push(`Unreadable files: ${readErrors.join(', ')}`);
+      }
+
       return {
         id: CHECK_ID,
-        passed: true,
-        severity: 'info',
-        summary: `All ${files.length} Server Action file(s) appear to check auth/session state.`,
-        evidence: `Inspected ${files.join(', ')}.`,
+        passed: false,
+        severity: 'high',
+        summary: `Found ${findings.length} Server Action(s) without recognizable auth or session checks.`,
+        evidence: evidenceParts.join('; '),
+        affectedTarget: affectedFiles.join(', '),
+        fixHint:
+          'Verify the caller session and role (e.g., auth(), getServerSession(), cookies(), or supabase.auth.getUser()) at the start of every Server Action.',
         durationMs: elapsedMs(startedAt),
       };
     }
 
-    const affectedFiles = Array.from(new Set(findings.map((finding) => finding.filePath)));
-    const evidence = findings
-      .map((finding) => `${finding.filePath}: ${finding.functionName}()`)
-      .join('; ');
+    if (readErrors.length > 0) {
+      return {
+        id: CHECK_ID,
+        passed: false,
+        severity: 'high',
+        summary: `Failed to read ${readErrors.length} Server Action file(s) during analysis.`,
+        evidence: readErrors.join('; '),
+        fixHint: 'Verify file permissions and ensure discovered Server Action files remain readable.',
+        durationMs: elapsedMs(startedAt),
+      };
+    }
 
     return {
       id: CHECK_ID,
-      passed: false,
-      severity: 'high',
-      summary: `Found ${findings.length} Server Action(s) without recognizable auth or session checks.`,
-      evidence,
-      affectedTarget: affectedFiles.join(', '),
-      fixHint:
-        'Verify the caller session and role (e.g., auth(), getServerSession(), cookies(), or supabase.auth) at the start of every Server Action.',
+      passed: true,
+      severity: 'info',
+      summary: `All ${files.length} Server Action file(s) appear to check auth/session state.`,
+      evidence: `Inspected ${files.map(sanitizeForTerminal).join(', ')}.`,
       durationMs: elapsedMs(startedAt),
     };
   },

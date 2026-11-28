@@ -1,24 +1,47 @@
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
+import { isRouteIgnored } from '../route-filter.js';
 
 const CHECK_ID = 'chaos/malformed-json-stack-leak';
 
 const STACK_TRACE_MARKER_RE =
-  /\b(?:SyntaxError|TypeError|ReferenceError)\b|node_modules[\\/]|(?:\r?\n|\\n)\s*at\s+\S+/;
+  /\b(?:SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError|AggregateError)\b|node_modules[\\/]|[\\/]\.next[\\/]server[\\/]|webpack-internal:\/\/|(?:\r?\n|\\n)\s+at\s+(?:[^\r\n]+:\d+:\d+\)?|\S+\s+\((?:<anonymous>|native)\))/;
 
 const MUTATION_METHODS = ['POST', 'PUT', 'PATCH'] as const;
 
-function pickMutationMethod(route: DiscoveredApiRoute): string | undefined {
+interface MutationTarget {
+  readonly method: string;
+  readonly urlPath: string;
+}
+
+function collectMutationMethods(route: DiscoveredApiRoute): readonly string[] {
   if (route.router === 'pages') {
-    return 'POST';
+    return ['POST'];
   }
-  for (const method of MUTATION_METHODS) {
-    if (route.methods.includes(method)) {
-      return method;
+  return MUTATION_METHODS.filter((method) => route.methods.includes(method));
+}
+
+function collectTargets(ctx: CheckContext): readonly MutationTarget[] {
+  const seen = new Set<string>();
+  const targets: MutationTarget[] = [];
+
+  for (const api of ctx.discovery.apiRoutes) {
+    if (isRouteIgnored(api.urlPath, ctx.ignoredRoutes)) {
+      continue;
+    }
+    const urlPath = materializeRoutePath(api.urlPath);
+    for (const method of collectMutationMethods(api)) {
+      const key = `${method} ${urlPath}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        targets.push({ method, urlPath });
+      }
     }
   }
-  return undefined;
+
+  return targets;
 }
 
 /** Sends malformed JSON to API mutation routes and flags 500 crashes or leaked stack traces. */
@@ -33,17 +56,7 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
       return req.skippedResult;
     }
 
-    const targets: Array<{ readonly method: string; readonly urlPath: string }> = [];
-    for (const api of ctx.discovery.apiRoutes) {
-      if (api.urlPath === '/api/reset') {
-        continue;
-      }
-      const method = pickMutationMethod(api);
-      if (method !== undefined) {
-        targets.push({ method, urlPath: materializeRoutePath(api.urlPath) });
-      }
-    }
-
+    const targets = collectTargets(ctx);
     if (targets.length === 0) {
       return {
         id: CHECK_ID,
@@ -60,6 +73,7 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
     const probeErrors: string[] = [];
 
     for (const target of targets) {
+      const safeTarget = `${target.method} ${sanitizeForTerminal(target.urlPath)}`;
       try {
         const res = await probeHttp({
           baseUrl: req.localUrl,
@@ -78,12 +92,12 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
           if (hasStackLeak) {
             reasons.push('stack trace markers in body');
           }
-          failures.push(`${target.method} ${target.urlPath} (${reasons.join(' + ')})`);
-          affectedTargets.push(`${target.method} ${target.urlPath}`);
+          failures.push(`${safeTarget} (${reasons.join(' + ')})`);
+          affectedTargets.push(safeTarget);
         }
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
-        probeErrors.push(`${target.method} ${target.urlPath}: ${detail}`);
+        probeErrors.push(`${safeTarget}: ${sanitizeForTerminal(detail)}`);
       }
     }
 
@@ -101,12 +115,12 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
       };
     }
 
-    if (probeErrors.length === targets.length) {
+    if (probeErrors.length > 0) {
       return {
         id: CHECK_ID,
         passed: false,
         severity: 'high',
-        summary: 'Failed to probe API routes with malformed JSON due to request errors.',
+        summary: `Failed to probe ${probeErrors.length} of ${targets.length} API route(s) with malformed JSON.`,
         evidence: probeErrors.join('; '),
         fixHint: 'Verify the target server is reachable and accepting API requests.',
         durationMs: elapsedMs(startedAt),
@@ -118,7 +132,7 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
       passed: true,
       severity: 'info',
       summary: `All ${targets.length} API mutation route(s) handled malformed JSON without 5xx or stack leaks.`,
-      evidence: `Probed ${targets.map((t) => `${t.method} ${t.urlPath}`).join(', ')}.`,
+      evidence: `Probed ${targets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}.`,
       durationMs: elapsedMs(startedAt),
     };
   },

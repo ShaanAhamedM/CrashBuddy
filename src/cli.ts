@@ -1,6 +1,8 @@
 import { resolve } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
+import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { registerDefaultChecks } from './checks/index.js';
+import { parseIgnoreRoutesOption } from './checks/route-filter.js';
 import { formatDiscoverySummary } from './core/format-discovery.js';
 import { formatAuditReport, shouldFailCiGate } from './core/format-report.js';
 import { CheckRegistry } from './core/registry.js';
@@ -14,6 +16,7 @@ interface RunCommandOptions {
   readonly server: boolean;
   readonly forceBuild?: boolean;
   readonly port?: number;
+  readonly ignoreRoutes: readonly string[];
 }
 
 function parsePortOption(value: string): number {
@@ -26,6 +29,21 @@ function parsePortOption(value: string): number {
     throw new InvalidArgumentError('Port must be an integer between 1 and 65535.');
   }
   return parsed;
+}
+
+function parseUrlOption(value: string): string {
+  const trimmed = value.trim();
+  try {
+    parseHttpBaseUrl(trimmed);
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new InvalidArgumentError(detail);
+  }
+  return trimmed;
+}
+
+function collectIgnoreRoutes(value: string, previous: readonly string[]): readonly string[] {
+  return parseIgnoreRoutesOption([...previous, value]);
 }
 
 export function createCli(): Command {
@@ -42,10 +60,20 @@ export function createCli(): Command {
     .command('run')
     .description('Execute registered CrashTest checks against a target project')
     .argument('[target]', 'Path to target repository', '.')
-    .option('-u, --url <url>', 'Optional running local or preview application URL')
+    .option(
+      '-u, --url <url>',
+      'Optional running local or preview application URL (http:// or https://)',
+      parseUrlOption,
+    )
     .option('--no-server', 'Skip starting the local Next.js production server')
     .option('--force-build', 'Force a fresh next build before starting the server')
     .option('-p, --port <number>', 'Explicit local port for the Next.js server', parsePortOption)
+    .option(
+      '--ignore-routes <paths>',
+      'Comma-separated route paths or trailing prefixes (e.g., /api/reset,/api/internal/*) excluded from runtime probes',
+      collectIgnoreRoutes,
+      [],
+    )
     .action(async (target: string, options: RunCommandOptions) => {
       const targetPath = resolve(target);
       const { discovery, failure } = await runDiscoverySafely(targetPath);
@@ -80,6 +108,7 @@ export function createCli(): Command {
           targetPath,
           ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
           ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
+          ...(options.ignoreRoutes.length > 0 ? { ignoredRoutes: options.ignoreRoutes } : {}),
           discoveredRoutes,
           discovery,
         };

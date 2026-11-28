@@ -1,9 +1,12 @@
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
+import type { DiscoveredApiRoute } from '../../types/discovery.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
+import { isRouteIgnored } from '../route-filter.js';
 
 const CHECK_ID = 'auth/unverified-webhooks';
 
-const FAKE_WEBHOOK_PAYLOAD = JSON.stringify({
+const FAKE_WEBHOOK_JSON_PAYLOAD = JSON.stringify({
   type: 'checkout.session.completed',
   data: {
     object: {
@@ -12,10 +15,62 @@ const FAKE_WEBHOOK_PAYLOAD = JSON.stringify({
   },
 });
 
+const FAKE_WEBHOOK_FORM_PAYLOAD = 'event=checkout.session.completed&userId=user-1';
+
+interface WebhookTarget {
+  readonly method: string;
+  readonly urlPath: string;
+}
+
 function isWebhookPath(urlPath: string): boolean {
   return urlPath
     .split('/')
     .some((segment) => segment.toLowerCase().includes('webhook'));
+}
+
+function selectWebhookMethod(route: DiscoveredApiRoute): string | undefined {
+  if (route.router === 'pages' || route.methods.includes('POST')) {
+    return 'POST';
+  }
+  if (route.methods.includes('PUT')) {
+    return 'PUT';
+  }
+  return undefined;
+}
+
+function collectWebhookTargets(ctx: CheckContext): readonly WebhookTarget[] {
+  const seen = new Set<string>();
+  const targets: WebhookTarget[] = [];
+
+  for (const route of ctx.discovery.apiRoutes) {
+    if (!isWebhookPath(route.urlPath) || isRouteIgnored(route.urlPath, ctx.ignoredRoutes)) {
+      continue;
+    }
+    const method = selectWebhookMethod(route);
+    if (method === undefined) {
+      continue;
+    }
+    const urlPath = materializeRoutePath(route.urlPath);
+    const key = `${method} ${urlPath}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      targets.push({ method, urlPath });
+    }
+  }
+
+  return targets;
+}
+
+function formatBodyPreview(bodyText: string, contentType: string | undefined): string {
+  const compact = sanitizeForTerminal(bodyText.slice(0, 140)).replace(/\s+/g, ' ').trim();
+  if (compact.length === 0) {
+    return 'empty body';
+  }
+  const mediaType = contentType?.split(';')[0]?.trim();
+  if (mediaType !== undefined && mediaType.length > 0 && !mediaType.includes('json')) {
+    return `${sanitizeForTerminal(mediaType)}: ${compact}`;
+  }
+  return compact;
 }
 
 /** Sends unsigned synthetic webhook events and fails if any webhook endpoint accepts them (2xx). */
@@ -30,19 +85,14 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
       return req.skippedResult;
     }
 
-    const webhookRoutes = ctx.discovery.apiRoutes.filter(
-      (route) =>
-        isWebhookPath(route.urlPath) &&
-        (route.router === 'pages' || route.methods.includes('POST')),
-    );
-
-    if (webhookRoutes.length === 0) {
+    const targets = collectWebhookTargets(ctx);
+    if (targets.length === 0) {
       return {
         id: CHECK_ID,
         passed: true,
         severity: 'info',
-        summary: 'No POST webhook endpoints discovered.',
-        evidence: 'Zero discovered API routes matched a webhook path supporting POST.',
+        summary: 'No POST/PUT webhook endpoints discovered.',
+        evidence: 'Zero discovered API routes matched a webhook path supporting POST or PUT.',
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -51,25 +101,37 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
     const affectedPaths: string[] = [];
     const probeErrors: string[] = [];
 
-    for (const route of webhookRoutes) {
-      const targetPath = materializeRoutePath(route.urlPath);
+    for (const target of targets) {
+      const safePath = sanitizeForTerminal(target.urlPath);
       try {
-        const res = await probeHttp({
+        let res = await probeHttp({
           baseUrl: req.localUrl,
-          path: targetPath,
-          method: 'POST',
+          path: target.urlPath,
+          method: target.method,
           headers: { 'content-type': 'application/json' },
-          body: FAKE_WEBHOOK_PAYLOAD,
+          body: FAKE_WEBHOOK_JSON_PAYLOAD,
         });
 
+        // Some webhook providers (e.g., Twilio, Slack, form-encoded GitHub) reject JSON with 415
+        // even when no signature verification exists; retry with form-urlencoded.
+        if (res.status === 415) {
+          res = await probeHttp({
+            baseUrl: req.localUrl,
+            path: target.urlPath,
+            method: target.method,
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: FAKE_WEBHOOK_FORM_PAYLOAD,
+          });
+        }
+
         if (res.status >= 200 && res.status < 300) {
-          const preview = res.bodyText.slice(0, 140).replace(/\s+/g, ' ').trim();
-          accepted.push(`POST ${targetPath} -> HTTP ${res.status} (${preview})`);
-          affectedPaths.push(targetPath);
+          const preview = formatBodyPreview(res.bodyText, res.headers['content-type']);
+          accepted.push(`${target.method} ${safePath} -> HTTP ${res.status} (${preview})`);
+          affectedPaths.push(safePath);
         }
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
-        probeErrors.push(`POST ${targetPath}: ${detail}`);
+        probeErrors.push(`${target.method} ${safePath}: ${sanitizeForTerminal(detail)}`);
       }
     }
 
@@ -87,14 +149,14 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
       };
     }
 
-    if (probeErrors.length === webhookRoutes.length) {
+    if (probeErrors.length > 0) {
       return {
         id: CHECK_ID,
         passed: false,
         severity: 'high',
-        summary: 'Failed to probe discovered webhook routes due to request errors.',
+        summary: `Failed to probe ${probeErrors.length} of ${targets.length} discovered webhook route(s).`,
         evidence: probeErrors.join('; '),
-        fixHint: 'Verify the target server is reachable and accepting POST requests.',
+        fixHint: 'Verify the target server is reachable and accepting webhook requests.',
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -103,8 +165,8 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
-      summary: `All ${webhookRoutes.length} webhook endpoint(s) rejected unsigned requests.`,
-      evidence: `Probed ${webhookRoutes.map((r) => `POST ${materializeRoutePath(r.urlPath)}`).join(', ')}.`,
+      summary: `All ${targets.length} webhook endpoint(s) rejected unsigned requests.`,
+      evidence: `Probed ${targets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}.`,
       durationMs: elapsedMs(startedAt),
     };
   },

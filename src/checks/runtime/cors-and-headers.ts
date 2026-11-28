@@ -1,28 +1,43 @@
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
+import { isRouteIgnored } from '../route-filter.js';
 
 const CHECK_ID = 'config/cors-and-headers';
 const EVIL_ORIGIN = 'https://evil.crashtest.invalid';
 
-function collectTargets(ctx: CheckContext): readonly string[] {
+interface CorsTarget {
+  readonly method: 'GET' | 'OPTIONS';
+  readonly urlPath: string;
+}
+
+function collectTargets(ctx: CheckContext): readonly CorsTarget[] {
   const seen = new Set<string>();
-  const paths: string[] = ['/'];
-  seen.add('/');
+  const targets: CorsTarget[] = [];
+
+  const add = (method: 'GET' | 'OPTIONS', rawPath: string): void => {
+    if (isRouteIgnored(rawPath, ctx.ignoredRoutes)) {
+      return;
+    }
+    const urlPath = materializeRoutePath(rawPath);
+    const key = `${method} ${urlPath}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      targets.push({ method, urlPath });
+    }
+  };
+
+  add('GET', '/');
 
   for (const api of ctx.discovery.apiRoutes) {
-    if (api.urlPath === '/api/reset') {
-      continue;
-    }
     if (api.router === 'pages' || api.methods.includes('GET')) {
-      const urlPath = materializeRoutePath(api.urlPath);
-      if (!seen.has(urlPath)) {
-        seen.add(urlPath);
-        paths.push(urlPath);
-      }
+      add('GET', api.urlPath);
+    } else if (api.methods.includes('OPTIONS')) {
+      add('OPTIONS', api.urlPath);
     }
   }
 
-  return paths;
+  return targets;
 }
 
 /** Checks CORS origin/credential rules, X-Powered-By exposure, and core HTTP security headers. */
@@ -38,44 +53,66 @@ export const corsAndHeadersCheck: CheckPlugin = {
     }
 
     const targets = collectTargets(ctx);
+    if (targets.length === 0) {
+      return {
+        id: CHECK_ID,
+        passed: true,
+        severity: 'info',
+        summary: 'No routes selected to probe for CORS and security headers.',
+        evidence: 'All candidate routes were excluded by --ignore-routes.',
+        durationMs: elapsedMs(startedAt),
+      };
+    }
+
     const corsFailures: string[] = [];
     const headerFindings: string[] = [];
     const affectedTargets = new Set<string>();
     const probeErrors: string[] = [];
     let poweredByReported = false;
 
-    for (const urlPath of targets) {
+    for (const target of targets) {
+      const safePath = sanitizeForTerminal(target.urlPath);
+      const headers: Record<string, string> =
+        target.method === 'OPTIONS'
+          ? { origin: EVIL_ORIGIN, 'access-control-request-method': 'POST' }
+          : { origin: EVIL_ORIGIN };
+
       try {
         const res = await probeHttp({
           baseUrl: req.localUrl,
-          path: urlPath,
-          method: 'GET',
-          headers: { origin: EVIL_ORIGIN },
+          path: target.urlPath,
+          method: target.method,
+          headers,
         });
 
-        const acao = res.headers['access-control-allow-origin'];
-        const acac = res.headers['access-control-allow-credentials'];
+        const acao = res.headers['access-control-allow-origin']?.trim();
+        const acac = res.headers['access-control-allow-credentials']?.trim();
+        const acaoLower = acao?.toLowerCase();
         if (
-          (acao === '*' || acao === EVIL_ORIGIN) &&
+          acao !== undefined &&
+          (acao === '*' || acaoLower === EVIL_ORIGIN || acaoLower === 'null') &&
           acac?.toLowerCase() === 'true'
         ) {
           corsFailures.push(
-            `GET ${urlPath} returned Access-Control-Allow-Origin: ${acao} with Access-Control-Allow-Credentials: ${acac}`,
+            `${target.method} ${safePath} returned Access-Control-Allow-Origin: ${sanitizeForTerminal(acao)} with Access-Control-Allow-Credentials: ${sanitizeForTerminal(acac)}`,
           );
-          affectedTargets.add(urlPath);
+          affectedTargets.add(safePath);
         }
 
         const poweredBy = res.headers['x-powered-by'];
         if (!poweredByReported && poweredBy !== undefined && /next\.js/i.test(poweredBy)) {
           poweredByReported = true;
-          headerFindings.push(`X-Powered-By "${poweredBy}" exposed (set poweredByHeader: false)`);
-          affectedTargets.add(urlPath);
+          headerFindings.push(
+            `X-Powered-By "${sanitizeForTerminal(poweredBy)}" exposed (set poweredByHeader: false)`,
+          );
+          affectedTargets.add(safePath);
         }
 
-        if (urlPath === '/') {
+        if (target.method === 'GET' && target.urlPath === '/') {
           const missing: string[] = [];
-          if (res.headers['x-content-type-options'] === undefined) {
-            missing.push('X-Content-Type-Options');
+          const xcto = res.headers['x-content-type-options']?.trim().toLowerCase();
+          if (xcto !== 'nosniff') {
+            missing.push('X-Content-Type-Options: nosniff');
           }
           if (
             res.headers['x-frame-options'] === undefined &&
@@ -90,7 +127,7 @@ export const corsAndHeadersCheck: CheckPlugin = {
         }
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
-        probeErrors.push(`GET ${urlPath}: ${detail}`);
+        probeErrors.push(`${target.method} ${safePath}: ${sanitizeForTerminal(detail)}`);
       }
     }
 
@@ -104,7 +141,7 @@ export const corsAndHeadersCheck: CheckPlugin = {
         evidence: allEvidence,
         affectedTarget: Array.from(affectedTargets).join(', '),
         fixHint:
-          'Never combine Access-Control-Allow-Origin: * (or arbitrary reflected origins) with Access-Control-Allow-Credentials: true; enforce an explicit origin allowlist, set poweredByHeader: false, and add CSP/X-Frame-Options/X-Content-Type-Options.',
+          'Never combine Access-Control-Allow-Origin: * (or arbitrary reflected/null origins) with Access-Control-Allow-Credentials: true; enforce an explicit origin allowlist, set poweredByHeader: false, and add CSP/X-Frame-Options/X-Content-Type-Options.',
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -123,12 +160,12 @@ export const corsAndHeadersCheck: CheckPlugin = {
       };
     }
 
-    if (probeErrors.length === targets.length) {
+    if (probeErrors.length > 0) {
       return {
         id: CHECK_ID,
         passed: false,
         severity: 'high',
-        summary: 'Failed to probe CORS and security headers due to request errors.',
+        summary: `Failed to probe ${probeErrors.length} of ${targets.length} route(s) for CORS and security headers.`,
         evidence: probeErrors.join('; '),
         fixHint: 'Verify the target server is reachable on the configured URL.',
         durationMs: elapsedMs(startedAt),
@@ -140,7 +177,7 @@ export const corsAndHeadersCheck: CheckPlugin = {
       passed: true,
       severity: 'info',
       summary: 'CORS policy and core HTTP security headers passed.',
-      evidence: `Probed ${targets.length} GET route(s) with Origin: ${EVIL_ORIGIN}.`,
+      evidence: `Probed ${targets.length} route(s) with Origin: ${EVIL_ORIGIN}.`,
       durationMs: elapsedMs(startedAt),
     };
   },

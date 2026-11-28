@@ -20,6 +20,8 @@ export interface CheckContext {
   readonly serverLogs?: ServerLogSpy;
   /** Discovered application routes (e.g., ['/api/auth', '/dashboard']). */
   readonly discoveredRoutes: readonly string[];
+  /** Optional route paths or trailing-wildcard prefixes (e.g., '/api/reset', '/api/internal/*') excluded from runtime probes. */
+  readonly ignoredRoutes?: readonly string[];
   /** Static Next.js project discovery metadata. */
   readonly discovery: DiscoveredProject;
 }

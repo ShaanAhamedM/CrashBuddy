@@ -1,20 +1,69 @@
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
+import type { DiscoveredApiRoute } from '../../types/discovery.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
+import { isRouteIgnored } from '../route-filter.js';
 
 const CHECK_ID = 'auth/open-admin-routes';
+
+const PUBLIC_ADMIN_AUTH_SEGMENTS = new Set([
+  'login',
+  'signin',
+  'sign-in',
+  'logout',
+  'signout',
+  'sign-out',
+  'auth',
+  'callback',
+  'forgot-password',
+  'reset-password',
+]);
 
 interface ProbeTarget {
   readonly method: string;
   readonly urlPath: string;
 }
 
+interface ExposedAdminFinding {
+  readonly method: string;
+  readonly urlPath: string;
+  readonly status: number;
+  readonly bodyChars: number;
+}
+
+function isAdminSegment(segment: string): boolean {
+  const lower = segment.toLowerCase();
+  return (
+    lower === 'admin' ||
+    lower === 'admins' ||
+    lower.startsWith('admin-') ||
+    lower.endsWith('-admin') ||
+    lower.startsWith('admin_') ||
+    lower.endsWith('_admin')
+  );
+}
+
 function isAdminRoutePath(urlPath: string): boolean {
-  return urlPath
-    .split('/')
-    .some((segment) => {
-      const lower = segment.toLowerCase();
-      return lower === 'admin' || lower.startsWith('admin-') || lower.endsWith('-admin');
-    });
+  const segments = urlPath.split('/').filter((segment) => segment.length > 0);
+  if (!segments.some(isAdminSegment)) {
+    return false;
+  }
+
+  // Public admin login/auth pages (e.g. /admin/login) intentionally return HTTP 200.
+  const lastSegment = segments[segments.length - 1]?.toLowerCase();
+  if (lastSegment !== undefined && PUBLIC_ADMIN_AUTH_SEGMENTS.has(lastSegment)) {
+    return false;
+  }
+
+  return true;
+}
+
+function selectAdminApiMethod(api: DiscoveredApiRoute): string | undefined {
+  if (api.router === 'pages' || api.methods.includes('GET')) {
+    return 'GET';
+  }
+  const nonPreflight = api.methods.find((method) => method !== 'OPTIONS' && method !== 'HEAD');
+  return nonPreflight;
 }
 
 function collectAdminTargets(ctx: CheckContext): readonly ProbeTarget[] {
@@ -22,6 +71,9 @@ function collectAdminTargets(ctx: CheckContext): readonly ProbeTarget[] {
   const targets: ProbeTarget[] = [];
 
   const add = (method: string, rawPath: string): void => {
+    if (isRouteIgnored(rawPath, ctx.ignoredRoutes)) {
+      return;
+    }
     const urlPath = materializeRoutePath(rawPath);
     const key = `${method} ${urlPath}`;
     if (!seen.has(key)) {
@@ -38,18 +90,17 @@ function collectAdminTargets(ctx: CheckContext): readonly ProbeTarget[] {
 
   for (const api of ctx.discovery.apiRoutes) {
     if (isAdminRoutePath(api.urlPath)) {
-      const method =
-        api.router === 'pages' || api.methods.includes('GET')
-          ? 'GET'
-          : (api.methods[0] ?? 'GET');
-      add(method, api.urlPath);
+      const method = selectAdminApiMethod(api);
+      if (method !== undefined) {
+        add(method, api.urlPath);
+      }
     }
   }
 
   return targets;
 }
 
-/** Probes discovered admin routes without credentials and fails if any responds HTTP 200. */
+/** Probes discovered admin routes without credentials and fails if any responds with 2xx. */
 export const openAdminRoutesCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Unauthenticated Admin Routes',
@@ -73,22 +124,28 @@ export const openAdminRoutesCheck: CheckPlugin = {
       };
     }
 
-    const exposed: string[] = [];
+    const exposed: ExposedAdminFinding[] = [];
     const probeErrors: string[] = [];
 
     for (const target of targets) {
+      const safePath = sanitizeForTerminal(target.urlPath);
       try {
         const res = await probeHttp({
           baseUrl: req.localUrl,
           path: target.urlPath,
           method: target.method,
         });
-        if (res.status === 200) {
-          exposed.push(`${target.method} ${target.urlPath} -> HTTP 200 (${res.bodyText.length} chars)`);
+        if (res.status >= 200 && res.status < 300) {
+          exposed.push({
+            method: target.method,
+            urlPath: safePath,
+            status: res.status,
+            bodyChars: res.bodyText.length,
+          });
         }
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
-        probeErrors.push(`${target.method} ${target.urlPath}: ${detail}`);
+        probeErrors.push(`${target.method} ${safePath}: ${sanitizeForTerminal(detail)}`);
       }
     }
 
@@ -97,21 +154,23 @@ export const openAdminRoutesCheck: CheckPlugin = {
         id: CHECK_ID,
         passed: false,
         severity: 'critical',
-        summary: `Found ${exposed.length} admin route(s) returning HTTP 200 without authentication.`,
-        evidence: exposed.join('; '),
-        affectedTarget: exposed.map((line) => line.split(' -> ')[0] ?? line).join(', '),
+        summary: `Found ${exposed.length} admin route(s) returning 2xx without authentication.`,
+        evidence: exposed
+          .map((item) => `${item.method} ${item.urlPath} -> HTTP ${item.status} (${item.bodyChars} chars)`)
+          .join('; '),
+        affectedTarget: exposed.map((item) => `${item.method} ${item.urlPath}`).join(', '),
         fixHint:
           'Enforce server-side session and admin role verification on every admin page and API handler, returning 401/403 or redirecting unauthenticated users.',
         durationMs: elapsedMs(startedAt),
       };
     }
 
-    if (probeErrors.length === targets.length) {
+    if (probeErrors.length > 0) {
       return {
         id: CHECK_ID,
         passed: false,
         severity: 'high',
-        summary: 'Failed to probe discovered admin routes due to request errors.',
+        summary: `Failed to probe ${probeErrors.length} of ${targets.length} discovered admin route(s).`,
         evidence: probeErrors.join('; '),
         fixHint: 'Verify the target server is reachable and responding on the configured URL.',
         durationMs: elapsedMs(startedAt),
@@ -123,7 +182,7 @@ export const openAdminRoutesCheck: CheckPlugin = {
       passed: true,
       severity: 'info',
       summary: `All ${targets.length} discovered admin route(s) rejected unauthenticated access.`,
-      evidence: `Probed ${targets.map((t) => `${t.method} ${t.urlPath}`).join(', ')}.`,
+      evidence: `Probed ${targets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}.`,
       durationMs: elapsedMs(startedAt),
     };
   },

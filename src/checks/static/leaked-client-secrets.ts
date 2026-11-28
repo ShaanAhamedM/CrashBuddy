@@ -1,10 +1,17 @@
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs } from '../http-probe.js';
 
 const CHECK_ID = 'config/leaked-client-secrets';
 
-const SENSITIVE_PUBLIC_KEY_RE =
-  /(?:^|_)(?:SECRET|SERVICE_ROLE|PRIVATE_KEY|API_SECRET|PASSWORD|TOKEN|AUTH_KEY|DB_URL|DATABASE_URL)(?:_|$)/i;
+const SENSITIVE_URL_KEY_RE =
+  /(?:^|_)(?:DB_URL|DATABASE_URL|POSTGRES_URL|MONGO(?:DB)?_URI|REDIS_URL|CONNECTION_STRING)(?:_|$)/i;
+
+const SENSITIVE_SECRET_KEY_RE =
+  /(?:^|_)(?:SECRET|SERVICE_ROLE|PRIVATE|API_SECRET|PASS(?:WORD|WD)|TOKEN|AUTH_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|ADMIN_KEY|SERVICE_KEY|ACCESS_KEY)(?:_|$)/i;
+
+const NON_SECRET_CONFIG_SUFFIX_RE =
+  /_(?:MIN_LENGTH|MAX_LENGTH|LENGTH|POLICY|TTL|EXPIRY|TIMEOUT|HEADER|PARAM|ENABLED|DISABLED|URL|HOST|DOMAIN|ENDPOINT|LABEL|PLACEHOLDER)$/i;
 
 interface ExposedKeyFinding {
   readonly filePath: string;
@@ -16,7 +23,13 @@ function isExposedClientSecretKey(key: string): boolean {
     return false;
   }
   const suffix = key.slice('NEXT_PUBLIC_'.length);
-  return SENSITIVE_PUBLIC_KEY_RE.test(suffix);
+  if (SENSITIVE_URL_KEY_RE.test(suffix)) {
+    return true;
+  }
+  if (!SENSITIVE_SECRET_KEY_RE.test(suffix)) {
+    return false;
+  }
+  return !NON_SECRET_CONFIG_SUFFIX_RE.test(suffix);
 }
 
 /** Flags NEXT_PUBLIC_* environment keys whose names suggest server-only secrets. */
@@ -47,8 +60,12 @@ export const leakedClientSecretsCheck: CheckPlugin = {
       };
     }
 
-    const affectedFiles = Array.from(new Set(findings.map((finding) => finding.filePath)));
-    const evidenceLines = findings.map((finding) => `${finding.filePath}: ${finding.key}`);
+    const affectedFiles = Array.from(
+      new Set(findings.map((finding) => sanitizeForTerminal(finding.filePath))),
+    );
+    const evidenceLines = findings.map(
+      (finding) => `${sanitizeForTerminal(finding.filePath)}: ${sanitizeForTerminal(finding.key)}`,
+    );
 
     return {
       id: CHECK_ID,

@@ -1,3 +1,4 @@
+import { compareOrdinal } from '../discovery/fs-utils.js';
 import type { CheckResult, CheckSeverity } from '../types/check.js';
 import { sanitizeForTerminal } from './terminal-text.js';
 
@@ -62,7 +63,7 @@ export function formatAuditReport(results: readonly CheckResult[]): string {
     .filter((result) => !result.passed)
     .sort(
       (a, b) =>
-        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || a.id.localeCompare(b.id),
+        SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || compareOrdinal(a.id, b.id),
     );
   const skipped = results.filter((result) => result.passed && result.skipped === true);
   const passed = results.filter((result) => result.passed && result.skipped !== true);
