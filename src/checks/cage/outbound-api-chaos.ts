@@ -18,6 +18,12 @@ interface DiscoveredOutboundRoute {
   readonly targets: readonly string[];
 }
 
+function isUnhandledChaosStatus(status: number): boolean {
+  // Controlled degraded responses (503 Service Unavailable / 504 Gateway Timeout without stack
+  // leaks or stderr crash logs) indicate intentional upstream resilience; 500/502 crashes fail.
+  return status >= 500 && status !== 503 && status !== 504;
+}
+
 function summarizeTargets(events: readonly CageOutboundEvent[]): readonly string[] {
   const seen = new Set<string>();
   const summary: string[] = [];
@@ -131,9 +137,10 @@ export const outboundApiChaosCheck: CheckPlugin = {
               .slice(preCrashCount)
               .filter((entry) => !baselineCrashes.has(entry));
 
-            if (res.status >= 500 || hasStackLeak) {
+            const unhandledStatus = isUnhandledChaosStatus(res.status);
+            if (unhandledStatus || hasStackLeak || newCrashes.length > 0) {
               const markers: string[] = [];
-              if (res.status >= 500) {
+              if (unhandledStatus || res.status >= 500) {
                 markers.push(`returned HTTP ${res.status}`);
               }
               if (hasStackLeak) {
@@ -170,13 +177,15 @@ export const outboundApiChaosCheck: CheckPlugin = {
             timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
           });
           const delayEvents = cage.getOutboundEvents().slice(beforeDelayIdx);
+          const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
+          const unhandledStatus = isUnhandledChaosStatus(res.status);
           const unAbortedSlowCall = delayEvents.some(
             (ev) => !ev.aborted && ev.durationMs >= DELAY_HANG_THRESHOLD_MS,
           );
           const stalledWithoutTimeout =
             delayEvents.length > 0 && res.durationMs >= DELAY_HANG_THRESHOLD_MS && delayEvents.every((ev) => !ev.aborted);
 
-          if (res.status >= 500 || unAbortedSlowCall || stalledWithoutTimeout) {
+          if (unhandledStatus || hasStackLeak || unAbortedSlowCall || stalledWithoutTimeout) {
             affectedRoutes.add(safeRoute);
             if (unAbortedSlowCall || stalledWithoutTimeout) {
               failures.push(
@@ -184,7 +193,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
               );
             } else {
               failures.push(
-                `${safeRoute} under ${CHAOS_DELAY_MS}ms upstream latency stall: returned HTTP ${res.status}`,
+                `${safeRoute} under ${CHAOS_DELAY_MS}ms upstream latency stall: returned HTTP ${res.status}${hasStackLeak ? ' with stack trace leak' : ''}`,
               );
             }
           }

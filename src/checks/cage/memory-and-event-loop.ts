@@ -110,8 +110,10 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
 
     let spikeSummaryText = 'spike skipped after warmup failure';
     const warmupEndTs = Date.now();
+    let spikeStartTs = warmupEndTs;
     if (!waveCrashed) {
       await sleepCancelable(WARMUP_SETTLE_MS, ctx.signal);
+      spikeStartTs = Date.now();
 
       try {
         const spikeMetrics = await runAutocannonBurst({
@@ -189,6 +191,9 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
       };
     }
 
+    const lagSamples = waveSamples.filter((sample) => sample.ts >= spikeStartTs);
+    const eventLoopSamples = lagSamples.length > 0 ? lagSamples : waveSamples;
+
     let peakHeapBytes = baselineSample.heapUsedBytes;
     let maxElp99Ms = 0;
     let maxElMaxMs = 0;
@@ -196,6 +201,8 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
       if (sample.heapUsedBytes > peakHeapBytes) {
         peakHeapBytes = sample.heapUsedBytes;
       }
+    }
+    for (const sample of eventLoopSamples) {
       if (sample.elp99Ms > maxElp99Ms) {
         maxElp99Ms = sample.elp99Ms;
       }
