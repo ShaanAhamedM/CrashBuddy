@@ -43,7 +43,7 @@ interface RaceAssessment {
   readonly reasons: readonly string[];
 }
 
-function isTransactionalRoute(urlPath: string): boolean {
+export function isTransactionalRoute(urlPath: string): boolean {
   return urlPath
     .split('/')
     .some((segment) => TRANSACTIONAL_SEGMENT_RE.test(segment.toLowerCase()));
@@ -102,9 +102,14 @@ function collectReferencedBodyKeys(tokens: readonly Token[]): ReadonlySet<string
   return keys;
 }
 
-async function buildTransactionalPayload(
+export interface TransactionalPayloadOptions {
+  readonly probeUser?: string;
+}
+
+export async function buildTransactionalPayload(
   rootDir: string,
   filePath: string,
+  options?: TransactionalPayloadOptions,
 ): Promise<{ readonly body: string; readonly readWarning?: string }> {
   const payload: Record<string, unknown> = {
     amount: GENERIC_PROBE_AMOUNT,
@@ -113,7 +118,7 @@ async function buildTransactionalPayload(
     coupon: GENERIC_PROBE_CODE,
     couponCode: GENERIC_PROBE_CODE,
     code: GENERIC_PROBE_CODE,
-    userId: GENERIC_PROBE_USER,
+    userId: options?.probeUser ?? GENERIC_PROBE_USER,
   };
 
   let readWarning: string | undefined;
