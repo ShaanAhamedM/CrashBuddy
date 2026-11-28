@@ -4,6 +4,11 @@ import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
 import { parseOnlyCheckIds, runAudit } from './core/audit-runner.js';
 import { loadAndMergeAuthConfig } from './core/auth-config.js';
+import {
+  formatFixDossier,
+  formatJsonAuditReport,
+  writeFixDossier,
+} from './core/format-dossier.js';
 import { formatAuditReport } from './core/format-report.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
 import type { AuthConfig } from './types/auth.js';
@@ -17,6 +22,8 @@ interface RunCommandOptions {
   readonly ignoreRoutes: readonly string[];
   readonly only: readonly string[];
   readonly allowRemoteLoad?: boolean;
+  readonly json?: boolean;
+  readonly dossier?: string;
   readonly authConfig?: string;
   readonly userAHeader: readonly string[];
   readonly userBHeader: readonly string[];
@@ -109,6 +116,11 @@ export function createCli(): Command {
       'Allow load, concurrency, and large-payload checks against non-loopback URLs',
     )
     .option('--no-browser', 'Skip headless Chromium browser and frontend chaos checks')
+    .option('--json', 'Output a deterministic machine-readable JSON audit report to stdout')
+    .option(
+      '--dossier <filePath>',
+      'Write a structured Markdown Fix Dossier grouped by severity to <filePath>',
+    )
     .option('--auth-config <path>', 'Path to JSON file configuring userA and userB auth headers')
     .option(
       '--user-a-header <header>',
@@ -129,6 +141,10 @@ export function createCli(): Command {
       [],
     )
     .action(async (target: string, options: RunCommandOptions) => {
+      if (options.dossier !== undefined && options.dossier.trim() === '') {
+        throw new Error('--dossier file path cannot be empty.');
+      }
+
       const auth: AuthConfig | undefined = await loadAndMergeAuthConfig({
         ...(options.authConfig !== undefined ? { authConfigPath: options.authConfig } : {}),
         userAHeaders: options.userAHeader,
@@ -136,6 +152,7 @@ export function createCli(): Command {
         ownedRoutes: options.ownedRoute,
       });
 
+      const jsonMode = options.json === true;
       const audit = await runAudit({
         targetDir: target,
         ...(options.url !== undefined ? { url: options.url } : {}),
@@ -147,12 +164,35 @@ export function createCli(): Command {
         ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
         ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
         ...(auth !== undefined ? { auth } : {}),
-        onLog: (message: string) => {
-          process.stdout.write(message);
-        },
+        ...(!jsonMode
+          ? {
+              onLog: (message: string) => {
+                process.stdout.write(message);
+              },
+            }
+          : {}),
       });
 
-      process.stdout.write(`${formatAuditReport(audit.results)}\n\n`);
+      if (options.dossier !== undefined) {
+        const markdown = formatFixDossier(audit, {
+          targetInput: target,
+          noServer: !options.server,
+          noBrowser: !options.browser,
+          ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
+          ...(options.authConfig !== undefined ? { authConfigPath: options.authConfig } : {}),
+          ...(auth !== undefined ? { auth } : {}),
+        });
+        const savedPath = await writeFixDossier(options.dossier, markdown);
+        if (!jsonMode) {
+          process.stdout.write(`Fix Dossier written to: ${sanitizeForTerminal(savedPath)}\n\n`);
+        }
+      }
+
+      if (jsonMode) {
+        process.stdout.write(formatJsonAuditReport(audit, auth));
+      } else {
+        process.stdout.write(`${formatAuditReport(audit.results)}\n\n`);
+      }
 
       if (!audit.launchGatePassed || audit.cleanupFailed) {
         process.exitCode = 1;
