@@ -7,5 +7,6 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    fsModuleCachePath: join(tmpdir(), 'crashtest-vitest-fs-cache'),
   },
 });

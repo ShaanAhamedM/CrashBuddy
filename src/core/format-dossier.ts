@@ -105,7 +105,7 @@ function quoteShellArgIfNeeded(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-function buildSafeCodeFence(text: string): string {
+function longestBacktickRun(text: string): number {
   let maxBacktickRun = 0;
   let currentRun = 0;
   for (const ch of text) {
@@ -118,7 +118,20 @@ function buildSafeCodeFence(text: string): string {
       currentRun = 0;
     }
   }
-  return '`'.repeat(Math.max(3, maxBacktickRun + 1));
+  return maxBacktickRun;
+}
+
+function buildSafeCodeFence(text: string): string {
+  return '`'.repeat(Math.max(3, longestBacktickRun(text) + 1));
+}
+
+function formatInlineCode(text: string): string {
+  const maxRun = longestBacktickRun(text);
+  if (maxRun === 0) {
+    return `\`${text}\``;
+  }
+  const ticks = '`'.repeat(maxRun + 1);
+  return `${ticks} ${text} ${ticks}`;
 }
 
 /**
@@ -207,7 +220,7 @@ export function formatFixDossier(
   const sections: string[] = [
     '# CrashTest Fix Dossier',
     '',
-    `- **Target**: \`${safeTargetPath}\``,
+    `- **Target**: ${formatInlineCode(safeTargetPath)}`,
     `- **Launch Gate**: ${gateStatus}`,
     `- **Scorecard**: ${String(scorecard.passed)} passed, ${String(scorecard.failed)} failed, ${String(scorecard.skipped)} skipped (critical=${String(scorecard.severities.critical)}, high=${String(scorecard.severities.high)}, medium=${String(scorecard.severities.medium)}, low=${String(scorecard.severities.low)})`,
   ];
@@ -230,7 +243,7 @@ export function formatFixDossier(
 
     for (const item of group) {
       const targetLine =
-        item.affectedTarget !== undefined ? `\`${item.affectedTarget}\`` : '(project-wide)';
+        item.affectedTarget !== undefined ? formatInlineCode(item.affectedTarget) : '(project-wide)';
       const fixHint =
         item.fixHint ?? 'Inspect the affected target and resolve the reported issue.';
       const proofText = item.evidence.trim() !== '' ? item.evidence : '(no proof captured)';
