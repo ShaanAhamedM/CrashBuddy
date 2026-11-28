@@ -1,3 +1,4 @@
+import type { BrowserSession } from '../checks/browser/launcher.js';
 import type { ServerLogSpy } from '../harness/log-spy.js';
 import type { DiscoveredProject } from './discovery.js';
 
@@ -26,6 +27,8 @@ export interface CheckContext {
   readonly allowRemoteLoad?: boolean;
   /** Skips headless Chromium browser and frontend chaos checks when true. */
   readonly skipBrowser?: boolean;
+  /** Optional shared Chromium browser session reused across browser checks. */
+  readonly browserSession?: BrowserSession;
   /** Static Next.js project discovery metadata. */
   readonly discovery: DiscoveredProject;
 }
