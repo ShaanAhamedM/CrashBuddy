@@ -7,6 +7,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    globalSetup: ['./tests/setup-cage-agent.ts'],
     fsModuleCachePath: join(tmpdir(), 'crashtest-vitest-fs-cache'),
   },
 });
