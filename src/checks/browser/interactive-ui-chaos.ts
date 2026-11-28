@@ -23,15 +23,19 @@ interface ButtonChaosOutcome {
 
 async function readSafeButtonLabel(button: Locator): Promise<string | undefined> {
   try {
-    const [visible, enabled, typeAttr, text, ariaLabel] = await Promise.all([
-      button.isVisible(),
-      button.isEnabled(),
-      button.getAttribute('type'),
-      button.textContent(),
-      button.getAttribute('aria-label'),
+    const visible = await button.isVisible();
+    if (!visible) {
+      return undefined;
+    }
+
+    const [enabled, typeAttr, text, ariaLabel] = await Promise.all([
+      button.isEnabled({ timeout: 1_000 }),
+      button.getAttribute('type', { timeout: 1_000 }),
+      button.textContent({ timeout: 1_000 }),
+      button.getAttribute('aria-label', { timeout: 1_000 }),
     ]);
 
-    if (!visible || !enabled || typeAttr?.toLowerCase() === 'reset') {
+    if (!enabled || typeAttr?.toLowerCase() === 'reset') {
       return undefined;
     }
 
@@ -179,7 +183,14 @@ async function testRouteButtons(
       }
 
       const currentUrl = page.url();
-      if (!currentUrl.startsWith(targetUrl.href)) {
+      let navigatedAway: boolean;
+      try {
+        navigatedAway = new URL(currentUrl).pathname !== targetUrl.pathname;
+      } catch (urlError: unknown) {
+        void urlError;
+        navigatedAway = currentUrl !== targetUrl.href;
+      }
+      if (navigatedAway) {
         await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
         await waitForNetworkIdleBounded(page, 2_000);
       }

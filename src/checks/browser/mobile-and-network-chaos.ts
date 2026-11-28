@@ -85,9 +85,10 @@ async function measureMobileHorizontalOverflow(
         return { scrollWidth, innerWidth };
       });
 
-      if (metrics.scrollWidth > metrics.innerWidth + 1) {
+      const effectiveViewportWidth = Math.min(metrics.innerWidth, MOBILE_VIEWPORT.width);
+      if (metrics.scrollWidth > effectiveViewportWidth + 1) {
         mediumIssues.push(
-          `${route} [mobile 390x844]: horizontal layout overflow (scrollWidth=${String(metrics.scrollWidth)}px > innerWidth=${String(metrics.innerWidth)}px)`,
+          `${route} [mobile 390x844]: horizontal layout overflow (scrollWidth=${String(metrics.scrollWidth)}px > viewportWidth=${String(effectiveViewportWidth)}px)`,
         );
       }
 
@@ -195,7 +196,9 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
       }
     }
 
-    const combined = [...allHighIssues, ...allMediumIssues];
+    const uniqueHighIssues = Array.from(new Set(allHighIssues));
+    const uniqueMediumIssues = Array.from(new Set(allMediumIssues));
+    const combined = [...uniqueHighIssues, ...uniqueMediumIssues];
     if (combined.length === 0) {
       return {
         id: 'browser/mobile-and-network-chaos',
@@ -207,7 +210,7 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
       };
     }
 
-    const severity = allHighIssues.length > 0 ? 'high' : 'medium';
+    const severity = uniqueHighIssues.length > 0 ? 'high' : 'medium';
     return {
       id: 'browser/mobile-and-network-chaos',
       passed: false,

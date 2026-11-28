@@ -1,6 +1,9 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  cacheDir: join(tmpdir(), 'crashtest-vitest-cache'),
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
