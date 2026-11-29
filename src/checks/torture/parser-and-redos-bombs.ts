@@ -1,4 +1,5 @@
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import type { CageMetricsSample } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
 import { CAGE_STACK_TRACE_RE } from '../cage/route-targets.js';
@@ -11,8 +12,11 @@ const MAX_MUTABLE_TARGETS = 8;
 const MAX_GET_QUERY_TARGETS = 5;
 const TORTURE_TIMEOUT_MS = 4_000;
 const REDOS_DURATION_THRESHOLD_MS = 1_500;
+const REDOS_MIN_EXCESS_DURATION_MS = 1_000;
 const CAGE_LAG_SPIKE_THRESHOLD_MS = 250;
+const COLD_START_RECHECK_THRESHOLD_MS = 400;
 const JSON_NESTING_DEPTH = 250;
+const MAX_JSON_NESTING_DEPTH = 10_000;
 
 const MUTABLE_METHODS = ['POST', 'PUT', 'PATCH'] as const;
 const SEARCH_GET_KEYWORD_RE =
@@ -26,6 +30,11 @@ const PROTO_CANARY_MARKER = 'crashtestPolluted';
 interface MutableBombTarget {
   readonly method: string;
   readonly urlPath: string;
+}
+
+export interface RedosLatencyAssessment {
+  readonly stalled: boolean;
+  readonly detail?: string;
 }
 
 function collectMutableMethod(route: DiscoveredApiRoute): string | undefined {
@@ -103,9 +112,14 @@ function buildNullUnicodeJsonBody(): string {
 
 /**
  * Constructs a raw JSON string preserving literal `__proto__` and `constructor` keys
- * alongside a 250-level nested JSON object (since object literals in JS interpret `__proto__`).
+ * alongside a nested JSON object without ever mutating CrashTest's own `Object.prototype`.
  */
 export function buildDeepProtoJsonBomb(depth: number = JSON_NESTING_DEPTH): string {
+  if (!Number.isSafeInteger(depth) || depth < 1 || depth > MAX_JSON_NESTING_DEPTH) {
+    throw new RangeError(
+      `depth must be an integer between 1 and ${MAX_JSON_NESTING_DEPTH}, received ${String(depth)}.`,
+    );
+  }
   const nestedOpen = '{"a":'.repeat(depth);
   const nestedClose = '}'.repeat(depth);
   return `{"__proto__":{"${PROTO_CANARY_MARKER}":true},"constructor":{"prototype":{"${PROTO_CANARY_MARKER}":true}},"query":${nestedOpen}1${nestedClose}}`;
@@ -137,17 +151,105 @@ function buildRedosJsonBodies(): readonly string[] {
 
 function checkAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted === true) {
-    throw new Error('Parser and ReDoS bomb check aborted by caller signal.');
+    const reason: unknown = signal.reason;
+    if (reason instanceof Error) {
+      throw reason;
+    }
+    throw new Error(
+      typeof reason === 'string' && reason.trim() !== ''
+        ? reason
+        : 'Parser and ReDoS bomb check aborted by caller signal.',
+    );
   }
 }
 
 function isTimeoutErrorMessage(message: string): boolean {
-  return /timed out|aborted|abort/i.test(message);
+  return /timed out|timeout/i.test(message);
+}
+
+function hasOwnPropertyRecursive(
+  value: unknown,
+  key: string,
+  visited: Set<unknown> = new Set(),
+): boolean {
+  if (typeof value !== 'object' || value === null || visited.has(value)) {
+    return false;
+  }
+  visited.add(value);
+
+  if (Array.isArray(value)) {
+    return value.some((item) => hasOwnPropertyRecursive(item, key, visited));
+  }
+
+  if (Object.prototype.hasOwnProperty.call(value, key)) {
+    return true;
+  }
+
+  return Object.values(value).some((entry) => hasOwnPropertyRecursive(entry, key, visited));
+}
+
+function responseShowsPrototypePollution(bodyText: string): boolean {
+  const trimmed = bodyText.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      // JSON.parse defines properties via CreateDataProperty and never mutates Object.prototype.
+      const parsed: unknown = JSON.parse(trimmed);
+      return hasOwnPropertyRecursive(parsed, PROTO_CANARY_MARKER);
+    } catch (jsonErr: unknown) {
+      if (!(jsonErr instanceof SyntaxError)) {
+        throw jsonErr;
+      }
+    }
+  }
+  return bodyText.includes(PROTO_CANARY_MARKER);
+}
+
+/**
+ * Evaluates whether a ReDoS probe genuinely stalled relative to the route's warm benign baseline,
+ * preventing false positives on cold-start compilation, legitimately slow DB endpoints, or
+ * unrelated background event-loop lag spikes during fast responses.
+ */
+export function evaluateRedosStall(params: {
+  readonly responseDurationMs: number;
+  readonly baselineDurationMs: number;
+  readonly cageSamplesDuringProbe: readonly CageMetricsSample[];
+}): RedosLatencyAssessment {
+  const baselineMs = Math.max(0, params.baselineDurationMs);
+  const excessDurationMs = Math.max(0, params.responseDurationMs - baselineMs);
+
+  // Correlate Cage event-loop spikes with the probe itself: a synchronous ReDoS block on the
+  // event loop must delay the HTTP response by at least the lag threshold above baseline.
+  if (excessDurationMs >= CAGE_LAG_SPIKE_THRESHOLD_MS) {
+    const lagSample = params.cageSamplesDuringProbe.find(
+      (s) =>
+        s.elp99Ms > CAGE_LAG_SPIKE_THRESHOLD_MS ||
+        s.elMaxMs > CAGE_LAG_SPIKE_THRESHOLD_MS,
+    );
+    if (lagSample !== undefined) {
+      return {
+        stalled: true,
+        detail: `cage event-loop lag p99=${lagSample.elp99Ms}ms, max=${lagSample.elMaxMs}ms, elapsed=${params.responseDurationMs}ms vs baseline=${baselineMs}ms`,
+      };
+    }
+  }
+
+  if (
+    params.responseDurationMs >= REDOS_DURATION_THRESHOLD_MS &&
+    excessDurationMs >= REDOS_MIN_EXCESS_DURATION_MS &&
+    params.responseDurationMs >= baselineMs * 2
+  ) {
+    return {
+      stalled: true,
+      detail: `elapsed=${params.responseDurationMs}ms vs baseline=${baselineMs}ms`,
+    };
+  }
+
+  return { stalled: false };
 }
 
 /**
  * Fires null-byte/Unicode bombs, 250-level deep JSON & prototype-pollution bombs,
- * and ReDoS catastrophic-backtracking probes across API handlers.
+ * and baseline-calibrated ReDoS catastrophic-backtracking probes across API handlers.
  */
 export const parserAndRedosBombsCheck: CheckPlugin = {
   id: CHECK_ID,
@@ -180,7 +282,52 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
     const nullBody = buildNullUnicodeJsonBody();
     const deepProtoBody = buildDeepProtoJsonBomb(JSON_NESTING_DEPTH);
     const redosBodies = buildRedosJsonBodies();
-    const cleanFollowUpBody = JSON.stringify({ probe: 'crashtest-clean-followup' });
+    const cleanFollowUpBody = JSON.stringify({
+      probe: 'crashtest-clean-followup',
+      query: 'crashtest',
+      email: 'user@example.com',
+    });
+
+    const measureWarmBaselineMs = async (params: {
+      readonly method: string;
+      readonly path: string;
+      readonly body?: string;
+    }): Promise<{ readonly durationMs: number; readonly timedOut: boolean; readonly bodyText?: string }> => {
+      checkAborted(ctx.signal);
+      const first = await probeHttp({
+        baseUrl: req.localUrl,
+        path: params.path,
+        method: params.method,
+        ...(params.body !== undefined
+          ? { headers: { 'content-type': 'application/json' }, body: params.body }
+          : {}),
+        timeoutMs: TORTURE_TIMEOUT_MS,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+      });
+
+      // If the first benign probe looks like a cold start (>400ms), take a second warm reading
+      // and use the lower value so cold-start latency neither false-positives nor hides ReDoS.
+      if (first.durationMs > COLD_START_RECHECK_THRESHOLD_MS) {
+        checkAborted(ctx.signal);
+        const second = await probeHttp({
+          baseUrl: req.localUrl,
+          path: params.path,
+          method: params.method,
+          ...(params.body !== undefined
+            ? { headers: { 'content-type': 'application/json' }, body: params.body }
+            : {}),
+          timeoutMs: TORTURE_TIMEOUT_MS,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        });
+        return {
+          durationMs: Math.min(first.durationMs, second.durationMs),
+          timedOut: false,
+          bodyText: first.bodyText,
+        };
+      }
+
+      return { durationMs: first.durationMs, timedOut: false, bodyText: first.bodyText };
+    };
 
     const runBombRequest = async (params: {
       readonly label: string;
@@ -189,9 +336,13 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
       readonly path: string;
       readonly body?: string;
       readonly measureLagAndDuration: boolean;
+      readonly baselineDurationMs?: number;
+      readonly baselineTimedOut?: boolean;
     }): Promise<void> => {
       checkAborted(ctx.signal);
-      const beforeMetricsCount = ctx.cage?.getMetrics().length ?? 0;
+      const probeStartTs = Date.now();
+      // Ensure prior telemetry lines are ingested before the probe window starts.
+      ctx.cage?.getMetrics();
 
       try {
         const res = await probeHttp({
@@ -202,6 +353,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
             ? { headers: { 'content-type': 'application/json' }, body: params.body }
             : {}),
           timeoutMs: TORTURE_TIMEOUT_MS,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
 
         const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
@@ -220,28 +372,30 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
 
         if (params.measureLagAndDuration) {
           const newSamples =
-            ctx.cage !== undefined ? ctx.cage.getMetrics().slice(beforeMetricsCount) : [];
-          const lagSample = newSamples.find(
-            (s) =>
-              s.elp99Ms > CAGE_LAG_SPIKE_THRESHOLD_MS ||
-              s.elMaxMs > CAGE_LAG_SPIKE_THRESHOLD_MS,
-          );
+            ctx.cage !== undefined
+              ? ctx.cage.getMetrics().filter((sample) => sample.ts >= probeStartTs)
+              : [];
+          const stall = evaluateRedosStall({
+            responseDurationMs: res.durationMs,
+            baselineDurationMs: params.baselineDurationMs ?? 0,
+            cageSamplesDuringProbe: newSamples,
+          });
 
-          if (res.durationMs > REDOS_DURATION_THRESHOLD_MS || lagSample !== undefined) {
+          if (stall.stalled) {
             affectedTargets.add(params.targetLabel);
-            const lagDetail =
-              lagSample !== undefined
-                ? `cage event-loop lag p99=${lagSample.elp99Ms}ms, max=${lagSample.elMaxMs}ms`
-                : `elapsed=${res.durationMs}ms`;
             findings.push(
-              `${params.targetLabel} stalled on ${params.label} (${lagDetail}, HTTP ${res.status})`,
+              `${params.targetLabel} stalled on ${params.label} (${stall.detail ?? `elapsed=${res.durationMs}ms`}, HTTP ${res.status})`,
             );
           }
         }
       } catch (probeError: unknown) {
         checkAborted(ctx.signal);
         const detail = probeError instanceof Error ? probeError.message : String(probeError);
-        if (params.measureLagAndDuration && isTimeoutErrorMessage(detail)) {
+        if (
+          params.measureLagAndDuration &&
+          params.baselineTimedOut !== true &&
+          isTimeoutErrorMessage(detail)
+        ) {
           affectedTargets.add(params.targetLabel);
           findings.push(
             `${params.targetLabel} hung/timed out on ${params.label} (${sanitizeForTerminal(detail)})`,
@@ -267,7 +421,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         measureLagAndDuration: false,
       });
 
-      // 2. Deep 250-level JSON & Prototype Pollution Bomb + clean follow-up verification
+      // 2. Deep 250-level JSON & Prototype Pollution Bomb + warm clean follow-up verification
       await runBombRequest({
         label: 'deep-JSON/prototype-pollution bomb',
         targetLabel,
@@ -277,17 +431,16 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         measureLagAndDuration: false,
       });
 
+      let baselineDurationMs = 0;
+      let baselineTimedOut = false;
       try {
-        checkAborted(ctx.signal);
-        const followUp = await probeHttp({
-          baseUrl: req.localUrl,
-          path: target.urlPath,
+        const baseline = await measureWarmBaselineMs({
           method: target.method,
-          headers: { 'content-type': 'application/json' },
+          path: target.urlPath,
           body: cleanFollowUpBody,
-          timeoutMs: TORTURE_TIMEOUT_MS,
         });
-        if (followUp.bodyText.includes(PROTO_CANARY_MARKER)) {
+        baselineDurationMs = baseline.durationMs;
+        if (baseline.bodyText !== undefined && responseShowsPrototypePollution(baseline.bodyText)) {
           affectedTargets.add(targetLabel);
           findings.push(
             `${targetLabel} reflected "${PROTO_CANARY_MARKER}" in clean follow-up response after __proto__/constructor payload (prototype pollution)`,
@@ -297,20 +450,25 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         checkAborted(ctx.signal);
         const detail =
           followUpErr instanceof Error ? followUpErr.message : String(followUpErr);
+        if (isTimeoutErrorMessage(detail)) {
+          baselineTimedOut = true;
+        }
         probeErrors.push(
           `${targetLabel} (proto follow-up): ${sanitizeForTerminal(detail)}`,
         );
       }
 
-      // 3. ReDoS Catastrophic Backtracking Bombs
-      for (let idx = 0; idx < redosBodies.length; idx += 1) {
+      // 3. ReDoS Catastrophic Backtracking Bombs (calibrated against warm baseline)
+      for (const [idx, redosBody] of redosBodies.entries()) {
         await runBombRequest({
           label: `ReDoS bomb #${idx + 1}`,
           targetLabel,
           method: target.method,
           path: target.urlPath,
-          body: redosBodies[idx],
+          body: redosBody,
           measureLagAndDuration: true,
+          baselineDurationMs,
+          baselineTimedOut,
         });
       }
     }
@@ -330,12 +488,31 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         measureLagAndDuration: false,
       });
 
+      let baselineDurationMs = 0;
+      let baselineTimedOut = false;
+      try {
+        const baseline = await measureWarmBaselineMs({
+          method: 'GET',
+          path: `${getPath}?q=crashtest&email=user%40example.com&search=crashtest`,
+        });
+        baselineDurationMs = baseline.durationMs;
+      } catch (baselineErr: unknown) {
+        checkAborted(ctx.signal);
+        const detail = baselineErr instanceof Error ? baselineErr.message : String(baselineErr);
+        if (isTimeoutErrorMessage(detail)) {
+          baselineTimedOut = true;
+        }
+        probeErrors.push(`${targetLabel} (baseline): ${sanitizeForTerminal(detail)}`);
+      }
+
       await runBombRequest({
         label: 'GET ReDoS query bomb',
         targetLabel,
         method: 'GET',
         path: `${getPath}?q=${encodedRedosEmail}&email=${encodedRedosEmail}&search=${encodedRedosEmail}`,
         measureLagAndDuration: true,
+        baselineDurationMs,
+        baselineTimedOut,
       });
     }
 
@@ -351,7 +528,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         ].join('; '),
         affectedTarget: Array.from(affectedTargets).join(', '),
         fixHint:
-          'Validate strings against null bytes (\u0000), enforce maximum JSON nesting depth, strip `__proto__`/`constructor`/`prototype` keys via schema validation (e.g., Zod), and eliminate nested-quantifier regexes.',
+          'Validate strings against null bytes (\\u0000), enforce maximum JSON nesting depth, strip `__proto__`/`constructor`/`prototype` keys via schema validation (e.g., Zod), and eliminate nested-quantifier regexes.',
         durationMs: elapsedMs(startedAt),
       };
     }

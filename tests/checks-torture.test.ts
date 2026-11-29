@@ -1,18 +1,37 @@
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import { createServer as createTcpServer, Socket, type Server as TcpServer } from 'node:net';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { TLSSocket } from 'node:tls';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createClientStateTortureCheck } from '../src/checks/browser/client-state-torture.js';
 import { createBrowserSession, type BrowserSession } from '../src/checks/browser/launcher.js';
 import { DEFAULT_CHECK_PLUGINS, registerDefaultChecks } from '../src/checks/index.js';
 import { abruptTcpDisconnectCheck } from '../src/checks/torture/abrupt-tcp-disconnect.js';
-import { parserAndRedosBombsCheck } from '../src/checks/torture/parser-and-redos-bombs.js';
+import {
+  buildDeepProtoJsonBomb,
+  evaluateRedosStall,
+  parserAndRedosBombsCheck,
+} from '../src/checks/torture/parser-and-redos-bombs.js';
+import {
+  buildHttp1PostRequestBuffer,
+  connectRawSocket,
+  decodeChunkedBody,
+  destroySocketAbruptly,
+  formatHttpHostHeader,
+  readRawHttpResponse,
+  writeBufferAndDrain,
+} from '../src/checks/torture/raw-tcp-http.js';
 import {
   extractSensitiveFlightFieldsFromFlight,
   extractSensitiveFlightFieldsFromHtml,
   rscOverfetchLeakCheck,
 } from '../src/checks/torture/rsc-overfetch-leak.js';
-import { singlePacketRaceCheck } from '../src/checks/torture/single-packet-race.js';
+import {
+  createSinglePacketRaceCheck,
+  singlePacketRaceCheck,
+} from '../src/checks/torture/single-packet-race.js';
 import { CheckRegistry } from '../src/core/registry.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import { ServerLogSpy } from '../src/harness/log-spy.js';
@@ -24,7 +43,7 @@ import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/disco
 const ROOT_DIR = resolve(import.meta.dirname, '..');
 const VICTIM_APP_DIR = resolve(ROOT_DIR, 'test-fixtures', 'victim-app');
 
-const activeServers: HttpServer[] = [];
+const activeServers: Array<HttpServer | TcpServer> = [];
 const tempDirs: string[] = [];
 
 function findResult(results: readonly CheckResult[], id: string): CheckResult {
@@ -59,6 +78,46 @@ async function startMockHttpServer(
   });
 
   return { url: `http://127.0.0.1:${port}` };
+}
+
+async function startRawTcpServer(
+  onSocket: (socket: Socket) => void,
+): Promise<{ readonly port: number; readonly url: string }> {
+  const openSockets = new Set<Socket>();
+  const server = createTcpServer((socket) => {
+    openSockets.add(socket);
+    socket.on('close', () => {
+      openSockets.delete(socket);
+    });
+    socket.on('error', () => {
+      openSockets.delete(socket);
+    });
+    onSocket(socket);
+  });
+  const origClose = server.close.bind(server);
+  server.close = ((cb?: (err?: Error) => void) => {
+    for (const sock of openSockets) {
+      if (!sock.destroyed) {
+        sock.destroy();
+      }
+    }
+    return origClose(cb);
+  }) as typeof server.close;
+  activeServers.push(server);
+
+  const port = await new Promise<number>((resolvePort, rejectPort) => {
+    server.once('error', rejectPort);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr === null || typeof addr !== 'object') {
+        rejectPort(new Error('Expected TCP server address.'));
+        return;
+      }
+      resolvePort(addr.port);
+    });
+  });
+
+  return { port, url: `http://127.0.0.1:${port}` };
 }
 
 function readRequestBody(req: import('node:http').IncomingMessage): Promise<string> {
@@ -403,6 +462,470 @@ describe('Step 8 parser, ReDoS, and RSC over-fetch checks', () => {
     expect(serialized).not.toContain('rt_RAW_SECRET_VALUE_777');
     expect(serialized).not.toContain('RAW_BCRYPT_DO_NOT_LEAK');
   });
+});
+
+describe('Step 8 review regression tests', () => {
+  it('formats IPv6 Host headers, parses RFC 9112 chunked/Content-Length/100/204 responses, and destroys sockets safely', async () => {
+    expect(formatHttpHostHeader(new URL('http://[::1]:3000/api/redeem?x=1'))).toBe('[::1]:3000');
+    expect(formatHttpHostHeader(new URL('http://[::1]/api/redeem'))).toBe('[::1]');
+    expect(formatHttpHostHeader(new URL('http://127.0.0.1:4000/api'))).toBe('127.0.0.1:4000');
+
+    const reqText = buildHttp1PostRequestBuffer(
+      new URL('http://[::1]:3000/api/redeem?coupon=1'),
+      '{"ok":true}',
+      { 'Content-Type': 'application/problem+json', 'X-Trace': 'abc' },
+    ).toString('utf8');
+    expect(reqText).toContain('POST /api/redeem?coupon=1 HTTP/1.1\r\n');
+    expect(reqText).toContain('Host: [::1]:3000\r\n');
+    expect(reqText).toContain('Content-Type: application/problem+json\r\n');
+    expect(reqText.match(/content-type:/gi)).toHaveLength(1);
+    expect(() =>
+      buildHttp1PostRequestBuffer(new URL('http://127.0.0.1:3000/api'), '{}', { Host: 'evil.com' }),
+    ).toThrow(/Cannot override managed HTTP header/);
+
+    // Chunk body intentionally contains literal `\r\n0\r\n\r\n` plus chunk extension and trailer headers.
+    const trickyChunk = 'hello\r\n0\r\n\r\nworld';
+    const rawChunked = Buffer.from(
+      `${trickyChunk.length.toString(16)};ext=1\r\n${trickyChunk}\r\n4\r\nDONE\r\n0;last=yes\r\nX-Trailer: ok\r\n\r\n`,
+      'ascii',
+    );
+    const decoded = decodeChunkedBody(rawChunked, 1024);
+    expect(decoded.complete).toBe(true);
+    expect(decoded.truncated).toBe(false);
+    expect(decoded.malformed).toBe(false);
+    expect(decoded.body.toString('utf8')).toBe('hello\r\n0\r\n\r\nworldDONE');
+
+    // destroySocketAbruptly must not throw ERR_INVALID_HANDLE_TYPE on TLSSocket or emit unhandled error on unconnected Socket.
+    const plainUnconnected = new Socket();
+    expect(() => destroySocketAbruptly(plainUnconnected)).not.toThrow();
+    expect(plainUnconnected.destroyed).toBe(true);
+
+    const tlsSocket = new TLSSocket(new Socket());
+    expect(() => destroySocketAbruptly(tlsSocket)).not.toThrow();
+    expect(tlsSocket.destroyed).toBe(true);
+    await new Promise((resolveTick) => setImmediate(resolveTick));
+
+    // Verify 100 Continue + Content-Length truncation + 204 No Content + chunked trailers over raw TCP.
+    let requestCounter = 0;
+    const { url } = await startRawTcpServer((socket) => {
+      const idx = requestCounter;
+      requestCounter += 1;
+      socket.once('data', () => {
+        if (idx === 0) {
+          socket.write(
+            'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n0123456789abcdefghij',
+          );
+          return;
+        }
+        if (idx === 1) {
+          socket.write('HTTP/1.1 204 No Content\r\n\r\n');
+          return;
+        }
+        socket.write(
+          Buffer.concat([
+            Buffer.from('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n', 'ascii'),
+            rawChunked,
+          ]),
+        );
+      });
+    });
+
+    // 1. Interim 100 Continue + Content-Length > maxBodyBytes marks bodyTruncated=true accurately.
+    const sock1 = await connectRawSocket(new URL(url), { timeoutMs: 2_000 });
+    await writeBufferAndDrain(sock1, Buffer.from('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'));
+    const res1 = await readRawHttpResponse(sock1, url, { timeoutMs: 2_000, maxBodyBytes: 10 });
+    expect(res1.status).toBe(200);
+    expect(res1.bodyText).toBe('0123456789');
+    expect(res1.bodyTruncated).toBe(true);
+
+    // 2. 204 No Content completes immediately even though peer stays open.
+    const sock2 = await connectRawSocket(new URL(url), { timeoutMs: 2_000 });
+    await writeBufferAndDrain(sock2, Buffer.from('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'));
+    const res2 = await readRawHttpResponse(sock2, url, { timeoutMs: 2_000 });
+    expect(res2.status).toBe(204);
+    expect(res2.bodyText).toBe('');
+
+    // 3. Chunked response with embedded `\r\n0\r\n\r\n` + extensions + trailers completes immediately.
+    const sock3 = await connectRawSocket(new URL(url), { timeoutMs: 2_000 });
+    await writeBufferAndDrain(sock3, Buffer.from('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'));
+    const res3 = await readRawHttpResponse(sock3, url, { timeoutMs: 2_000 });
+    expect(res3.status).toBe(200);
+    expect(res3.bodyText).toBe('hello\r\n0\r\n\r\nworldDONE');
+
+    // 4. Already-destroyed socket rejects immediately instead of waiting for timeout.
+    await expect(readRawHttpResponse(plainUnconnected, url, { timeoutMs: 2_000 })).rejects.toThrow(
+      /already closed/i,
+    );
+
+    // 5. writeBufferAndDrain respects AbortSignal.
+    const abortCtrl = new AbortController();
+    abortCtrl.abort(new Error('write-cancelled'));
+    await expect(
+      writeBufferAndDrain(plainUnconnected, Buffer.from('abc'), { signal: abortCtrl.signal }),
+    ).rejects.toThrow(/write-cancelled/);
+  });
+
+  it('aborts sibling staged sockets on pre-barrier failure and propagates ctx.signal in single-packet-race', async () => {
+    let connectedCount = 0;
+    let openServerSockets = 0;
+    let receivedFullBodyCount = 0;
+
+    const { url } = await startRawTcpServer((socket) => {
+      connectedCount += 1;
+      openServerSockets += 1;
+      const myIndex = connectedCount;
+      socket.on('close', () => {
+        openServerSockets -= 1;
+      });
+      socket.on('data', (chunk) => {
+        if (chunk.toString('utf8').endsWith('}')) {
+          receivedFullBodyCount += 1;
+        }
+        // Force the 3rd socket to fail with RST while writing prefix before the barrier.
+        if (myIndex === 3) {
+          socket.resetAndDestroy();
+        }
+      });
+    });
+
+    const raceCheck = createSinglePacketRaceCheck({ concurrency: 4 });
+    const preBarrierRes = await raceCheck.run({
+      targetPath: '/tmp/sp-pre-barrier',
+      localUrl: url,
+      discoveredRoutes: ['/api/redeem'],
+      discovery: makeApiDiscovery([{ path: '/api/redeem', methods: ['POST'] }], '/tmp/sp-pre-barrier'),
+    });
+
+    // Give TCP closes a moment to propagate on loopback.
+    await new Promise((r) => setTimeout(r, 80));
+    expect(preBarrierRes.passed).toBe(false);
+    expect(receivedFullBodyCount).toBe(0);
+    expect(openServerSockets).toBe(0);
+
+    // Verify caller AbortSignal propagates as rejection rather than being swallowed into probeErrors.
+    const callerAbort = new AbortController();
+    callerAbort.abort(new Error('audit-cancelled-by-caller'));
+    await expect(
+      raceCheck.run({
+        targetPath: '/tmp/sp-abort',
+        localUrl: url,
+        signal: callerAbort.signal,
+        discoveredRoutes: ['/api/redeem'],
+        discovery: makeApiDiscovery([{ path: '/api/redeem', methods: ['POST'] }], '/tmp/sp-abort'),
+      }),
+    ).rejects.toThrow(/audit-cancelled-by-caller/);
+  });
+
+  it('catches abrupt-tcp-disconnect crash logs even after ServerLogSpy ring buffer wraps and fails when 0 sockets connect', async () => {
+    // Fill a small ring buffer past capacity before the check runs so getLines().length stays saturated.
+    const wrappedLogs = new ServerLogSpy(10);
+    for (let i = 0; i < 15; i += 1) {
+      wrappedLogs.push('stdout', `benign startup line ${i}\n`);
+    }
+    expect(wrappedLogs.getLines()).toHaveLength(10);
+
+    const { url } = await startMockHttpServer((req, res) => {
+      if (req.url === '/') {
+        res.writeHead(200);
+        res.end('ok');
+        return;
+      }
+      req.on('close', () => {
+        if (!req.complete) {
+          wrappedLogs.push('stderr', '\u001b[31mError [ERR_STREAM_PREMATURE_CLOSE]: Premature close\u001b[0m\n');
+        }
+      });
+    });
+
+    const wrappedResult = await abruptTcpDisconnectCheck.run({
+      targetPath: '/tmp/abrupt-wrapped',
+      localUrl: url,
+      serverLogs: wrappedLogs,
+      discoveredRoutes: ['/', '/api/upload'],
+      discovery: makeApiDiscovery([{ path: '/api/upload', methods: ['POST'] }], '/tmp/abrupt-wrapped'),
+    });
+    expect(wrappedResult.passed).toBe(false);
+    expect(wrappedResult.severity).toBe('high');
+    expect(wrappedResult.evidence).toContain('ERR_STREAM_PREMATURE_CLOSE');
+
+    // Verify 0 connected sockets against an unused local port does NOT falsely pass.
+    const closedServer = createTcpServer();
+    const unusedPort = await new Promise<number>((resolvePort, rejectPort) => {
+      closedServer.once('error', rejectPort);
+      closedServer.listen(0, '127.0.0.1', () => {
+        const addr = closedServer.address();
+        if (addr === null || typeof addr !== 'object') {
+          rejectPort(new Error('Expected TCP address.'));
+          return;
+        }
+        const port = addr.port;
+        closedServer.close(() => resolvePort(port));
+      });
+    });
+
+    const refusedResult = await abruptTcpDisconnectCheck.run({
+      targetPath: '/tmp/abrupt-refused',
+      localUrl: `http://127.0.0.1:${unusedPort}`,
+      discoveredRoutes: ['/', '/api/upload'],
+      discovery: makeApiDiscovery([{ path: '/api/upload', methods: ['POST'] }], '/tmp/abrupt-refused'),
+    });
+    expect(refusedResult.passed).toBe(false);
+    expect(refusedResult.severity).toBe('high');
+  });
+
+  it('avoids RSC Flight false positives on booleans, normal JS, text chunks, and HTML responses while catching JS-escaped leaks', async () => {
+    // Booleans (true/false), numeric 0, empty/null containers, and Flight sentinels must NOT false-positive.
+    const cleanModelRow =
+      '0:["$","$L1",null,{"schema":{"passwordHash":true,"ssn":false,"salt":0,"internalNotes":[null,"",false],"privateKey":{"required":true,"masked":false},"taxId":"$D2026-01-01T00:00:00.000Z"}}]\n';
+    expect(extractSensitiveFlightFieldsFromFlight(cleanModelRow)).toEqual([]);
+
+    // Plain JS code, Flight `T` text chunks, and `I` import metadata must NOT false-positive.
+    const nonModelContent = [
+      'const docs = {"passwordHash": "example_doc_value", "secretKey": "demo"};',
+      '1:I[123,["chunk.js"],"passwordHash"]',
+      '3:T45,Example JSON payload: {"passwordHash":"example","stripeCustomerId":"cus_demo"}',
+    ].join('\n');
+    expect(extractSensitiveFlightFieldsFromFlight(nonModelContent)).toEqual([]);
+
+    // HTML prose outside <script> must NOT false-positive.
+    const htmlProse =
+      '<html><body><pre>self.__next_f.push([1,"0:{\\"passwordHash\\":\\"example\\"}"])</pre></body></html>';
+    expect(extractSensitiveFlightFieldsFromHtml(htmlProse)).toEqual([]);
+
+    // Single-quoted JS push with `$Live...` secret value MUST be caught without leaking value,
+    // and split multi-push Flight rows must be stitched accurately.
+    const jsEscapedHtml = [
+      "<html><body><script>self.__next_f.push([1,'1a:{\"user\":{\"secretKey\":\"$LiveSecret_NEVER_LEAK\"}}'])</script>",
+      '<script>self.__next_f.push([1,"1b:{\\"profile\\":{\\"refresh"])</script>',
+      '<script>self.__next_f.push([1,"Token\\":\\"rt_SPLIT_SECRET_999\\"}}\\n"])</script></body></html>',
+    ].join('');
+    expect(extractSensitiveFlightFieldsFromHtml(jsEscapedHtml)).toEqual([
+      'refreshToken',
+      'secretKey',
+    ]);
+
+    // A Pages Router / HTML endpoint that ignores `RSC: 1` and returns `text/html` containing inline JS
+    // must NOT false-positive.
+    const { url } = await startMockHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(
+        '<html><body><script>window.__DOCS__ = {"passwordHash": "not-rsc-flight", "secretKey": "demo"};</script></body></html>',
+      );
+    });
+
+    const pagesHtmlRes = await rscOverfetchLeakCheck.run({
+      targetPath: '/tmp/rsc-pages-html',
+      localUrl: url,
+      discoveredRoutes: ['/docs'],
+      discovery: makePageDiscovery(['/docs'], '/tmp/rsc-pages-html'),
+    });
+    expect(pagesHtmlRes.passed).toBe(true);
+  });
+
+  it('calibrates ReDoS latency against cold-starts/baselines, avoids echo proto false positives, and strips raw NUL bytes from fixHint', async () => {
+    // 1. Deep proto bomb validation and zero host Object.prototype mutation.
+    expect(() => buildDeepProtoJsonBomb(0)).toThrow(RangeError);
+    expect(() => buildDeepProtoJsonBomb(20_000)).toThrow(RangeError);
+    const bomb = buildDeepProtoJsonBomb(250);
+    expect(bomb).toContain('"__proto__"');
+    expect('crashtestPolluted' in ({} as Record<string, unknown>)).toBe(false);
+
+    // 2. evaluateRedosStall rejects unrelated Cage lag spikes on fast responses & slow baseline endpoints,
+    //    while still catching true synchronous ReDoS freezes.
+    expect(
+      evaluateRedosStall({
+        responseDurationMs: 12,
+        baselineDurationMs: 10,
+        cageSamplesDuringProbe: [
+          { type: 'metrics', ts: 100, heapUsedBytes: 1, rssBytes: 1, elp99Ms: 320, elMaxMs: 350 },
+        ],
+      }).stalled,
+    ).toBe(false);
+
+    expect(
+      evaluateRedosStall({
+        responseDurationMs: 1_750,
+        baselineDurationMs: 1_600,
+        cageSamplesDuringProbe: [],
+      }).stalled,
+    ).toBe(false);
+
+    expect(
+      evaluateRedosStall({
+        responseDurationMs: 420,
+        baselineDurationMs: 10,
+        cageSamplesDuringProbe: [
+          { type: 'metrics', ts: 100, heapUsedBytes: 1, rssBytes: 1, elp99Ms: 280, elMaxMs: 390 },
+        ],
+      }).stalled,
+    ).toBe(true);
+
+    // 3. Cold-start route (first GET slow at 600ms, warm requests fast at 5ms) + history-storing POST
+    //    must NOT false-positive.
+    let coldGetHits = 0;
+    const savedHistory: string[] = [];
+    const { url } = await startMockHttpServer(async (req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/api/history') {
+        const raw = await readRequestBody(req);
+        savedHistory.push(raw);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, recentRawStrings: savedHistory }));
+        return;
+      }
+      if (pathname === '/api/search-cold') {
+        coldGetHits += 1;
+        if (coldGetHits === 1) {
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"results":[]}');
+        return;
+      }
+      if (pathname === '/api/null-500') {
+        const raw = await readRequestBody(req);
+        if (raw.includes('\\u0000') || raw.includes('\u0000')) {
+          res.writeHead(500);
+          res.end('fail');
+          return;
+        }
+        res.writeHead(200);
+        res.end('{"ok":true}');
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    const cleanRes = await parserAndRedosBombsCheck.run({
+      targetPath: '/tmp/parser-cold-history',
+      localUrl: url,
+      discoveredRoutes: ['/api/history', '/api/search-cold'],
+      discovery: makeApiDiscovery(
+        [
+          { path: '/api/history', methods: ['POST'] },
+          { path: '/api/search-cold', methods: ['GET'] },
+        ],
+        '/tmp/parser-cold-history',
+      ),
+    });
+    expect(cleanRes.passed).toBe(true);
+
+    // 4. Verify fixHint never contains a raw 0x00 NUL byte.
+    const nullFailRes = await parserAndRedosBombsCheck.run({
+      targetPath: '/tmp/parser-null-hint',
+      localUrl: url,
+      discoveredRoutes: ['/api/null-500'],
+      discovery: makeApiDiscovery([{ path: '/api/null-500', methods: ['POST'] }], '/tmp/parser-null-hint'),
+    });
+    expect(nullFailRes.passed).toBe(false);
+    expect(nullFailRes.fixHint).toContain('\\u0000');
+    expect(nullFailRes.fixHint?.includes('\u0000')).toBe(false);
+  }, 15_000);
+
+  it(
+    'catches sessionStorage QuotaExceededError, avoids Slow-3G false positives on large valid bundles, and aborts cleanly',
+    async () => {
+      const largeValidBundle = `/* ${'x'.repeat(180 * 1024)} */\ndocument.getElementById('app').textContent = 'Hydrated Large Bundle';\n`;
+
+      const { url } = await startMockHttpServer((req, res) => {
+        if (req.url === '/session-crash') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(
+            '<!doctype html><html><body><h1>Session Test</h1><script>window.sessionStorage.setItem("k", "v");</script></body></html>',
+          );
+          return;
+        }
+        if (req.url === '/large-bundle') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(
+            '<!doctype html><html><body><div id="app"></div><script async src="/big.js"></script></body></html>',
+          );
+          return;
+        }
+        if (req.url === '/big.js') {
+          res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+          res.end(largeValidBundle);
+          return;
+        }
+        if (req.url === '/true-blank') {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end('<!doctype html><html><body><div id="empty"></div></body></html>');
+          return;
+        }
+        res.writeHead(404);
+        res.end('Not found');
+      });
+
+      const browserSession = createBrowserSession();
+      try {
+        // 1. Uncaught sessionStorage.setItem QuotaExceededError is caught.
+        const fastCheck = createClientStateTortureCheck({
+          slow3gLatencyMs: 50,
+          slow3gThroughputBps: 50 * 1024,
+          cpuThrottleRate: 2,
+          elevatorNavTimeoutMs: 10_000,
+          elevatorRenderWaitMs: 6_000,
+        });
+
+        const sessionRes = await fastCheck.run({
+          targetPath: '/tmp/browser-session-quota',
+          localUrl: url,
+          browserSession,
+          discoveredRoutes: ['/session-crash'],
+          discovery: makePageDiscovery(['/session-crash'], '/tmp/browser-session-quota'),
+        });
+        expect(sessionRes.passed).toBe(false);
+        expect(sessionRes.evidence).toContain('QuotaExceededError');
+        expect(sessionRes.evidence).toContain('sessionStorage');
+
+        // 2. Large valid async bundle (180 KB @ 50 KB/s = ~3.6s) passes without false-positive blank screen!
+        const largeBundleRes = await fastCheck.run({
+          targetPath: '/tmp/browser-large-bundle',
+          localUrl: url,
+          browserSession,
+          discoveredRoutes: ['/large-bundle'],
+          discovery: makePageDiscovery(['/large-bundle'], '/tmp/browser-large-bundle'),
+        });
+        expect(largeBundleRes.passed).toBe(true);
+
+        // 3. Genuine blank page after assets settle still fails!
+        const blankRes = await fastCheck.run({
+          targetPath: '/tmp/browser-true-blank',
+          localUrl: url,
+          browserSession,
+          discoveredRoutes: ['/true-blank'],
+          discovery: makePageDiscovery(['/true-blank'], '/tmp/browser-true-blank'),
+        });
+        expect(blankRes.passed).toBe(false);
+        expect(blankRes.evidence).toContain('blank white screen');
+
+        // 4. Aborting ctx.signal propagates cleanly without hanging or leaking contexts.
+        const abortCtrl = new AbortController();
+        const abortTimer = setTimeout(() => {
+          abortCtrl.abort(new Error('browser-torture-cancelled'));
+        }, 120);
+        abortTimer.unref();
+        try {
+          await expect(
+            fastCheck.run({
+              targetPath: '/tmp/browser-abort',
+              localUrl: url,
+              browserSession,
+              signal: abortCtrl.signal,
+              discoveredRoutes: ['/large-bundle'],
+              discovery: makePageDiscovery(['/large-bundle'], '/tmp/browser-abort'),
+            }),
+          ).rejects.toThrow(/aborted|cancelled|closed/i);
+        } finally {
+          clearTimeout(abortTimer);
+        }
+      } finally {
+        await browserSession.close();
+      }
+    },
+    60_000,
+  );
 });
 
 describe('Step 8 torture checks integration against test-fixtures/victim-app', () => {

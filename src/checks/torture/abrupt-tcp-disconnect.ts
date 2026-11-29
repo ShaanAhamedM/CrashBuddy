@@ -12,6 +12,7 @@ import { isRouteIgnored } from '../route-filter.js';
 import {
   connectRawSocket,
   destroySocketAbruptly,
+  formatHttpHostHeader,
   writeBufferAndDrain,
   type RawSocket,
 } from './raw-tcp-http.js';
@@ -32,6 +33,22 @@ const DISCONNECT_CRASH_RE =
 interface MutableTarget {
   readonly method: string;
   readonly urlPath: string;
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function createAbortError(signal: AbortSignal | undefined): Error {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : 'Abrupt TCP disconnect check aborted.',
+  );
 }
 
 function collectMutableMethod(route: DiscoveredApiRoute): string | undefined {
@@ -68,12 +85,12 @@ function collectTargets(ctx: CheckContext): readonly MutableTarget[] {
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted === true) {
-    return Promise.reject(new Error('Abrupt TCP disconnect check aborted.'));
+    return Promise.reject(createAbortError(signal));
   }
   return new Promise<void>((resolveSleep, rejectSleep) => {
     const onAbort = (): void => {
       clearTimeout(timer);
-      rejectSleep(new Error('Abrupt TCP disconnect check aborted.'));
+      rejectSleep(createAbortError(signal));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -85,9 +102,10 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 function buildPartialHttpRequest(targetUrl: URL, method: string): Buffer {
+  const requestTarget = `${targetUrl.pathname || '/'}${targetUrl.search}`;
   const headerBlock = [
-    `${method} ${targetUrl.pathname || '/'} HTTP/1.1`,
-    `Host: ${targetUrl.host}`,
+    `${method} ${requestTarget} HTTP/1.1`,
+    `Host: ${formatHttpHostHeader(targetUrl)}`,
     'Connection: close',
     'Content-Type: application/json',
     `Content-Length: ${String(CLAIMED_CONTENT_LENGTH)}`,
@@ -96,7 +114,7 @@ function buildPartialHttpRequest(targetUrl: URL, method: string): Buffer {
   ].join('\r\n');
   const partialPrefix = '{"partial":"';
   const partialBody = `${partialPrefix}${'x'.repeat(PARTIAL_BODY_BYTES - partialPrefix.length)}`;
-  return Buffer.concat([Buffer.from(headerBlock, 'ascii'), Buffer.from(partialBody, 'ascii')]);
+  return Buffer.concat([Buffer.from(headerBlock, 'latin1'), Buffer.from(partialBody, 'ascii')]);
 }
 
 function selectLivenessPath(ctx: CheckContext): string {
@@ -136,13 +154,20 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
       };
     }
 
-    const baselineLineCount = ctx.serverLogs?.getLines().length ?? 0;
+    // Snapshot entry identities rather than array length so ServerLogSpy ring-buffer wraparound
+    // at capacity (2,000 lines) never drops newly emitted post-disconnect crash logs.
+    const baselineEntries = new Set(ctx.serverLogs?.getLines() ?? []);
     const baselineCrashes = new Set(ctx.serverLogs?.getCrashIndicators() ?? []);
     const socketErrors: string[] = [];
     const openedSockets: RawSocket[] = [];
+    let disconnectedCount = 0;
 
     try {
       for (const target of targets) {
+        if (isSignalAborted(ctx.signal)) {
+          throw createAbortError(ctx.signal);
+        }
+
         const targetUrl = resolveSafeProbeUrl(req.localUrl, target.urlPath);
         const partialRequest = buildPartialHttpRequest(targetUrl, target.method);
         const routeSockets: RawSocket[] = [];
@@ -155,15 +180,24 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
             });
             openedSockets.push(socket);
             routeSockets.push(socket);
-            await writeBufferAndDrain(socket, partialRequest);
+            await writeBufferAndDrain(socket, partialRequest, {
+              timeoutMs: SOCKET_TIMEOUT_MS,
+              ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+            });
           }),
         );
+
+        if (isSignalAborted(ctx.signal)) {
+          throw createAbortError(ctx.signal);
+        }
 
         for (const outcome of connectOutcomes) {
           if (outcome.status === 'rejected') {
             const detail =
               outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
-            socketErrors.push(`${target.method} ${sanitizeForTerminal(target.urlPath)}: ${sanitizeForTerminal(detail)}`);
+            socketErrors.push(
+              `${target.method} ${sanitizeForTerminal(target.urlPath)}: ${sanitizeForTerminal(detail)}`,
+            );
           }
         }
 
@@ -171,15 +205,37 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
           await sleep(DISCONNECT_DELAY_MS, ctx.signal);
           for (const socket of routeSockets) {
             destroySocketAbruptly(socket);
+            disconnectedCount += 1;
           }
         }
       }
 
-      await sleep(POST_RESET_SETTLE_MS, ctx.signal);
+      if (disconnectedCount > 0) {
+        await sleep(POST_RESET_SETTLE_MS, ctx.signal);
+      }
     } finally {
       for (const socket of openedSockets) {
         destroySocketAbruptly(socket);
       }
+    }
+
+    if (isSignalAborted(ctx.signal)) {
+      throw createAbortError(ctx.signal);
+    }
+
+    if (disconnectedCount === 0 && socketErrors.length > 0) {
+      return {
+        id: CHECK_ID,
+        passed: false,
+        severity: 'high',
+        summary: `Abrupt TCP disconnect check could not connect any probe socket across ${targets.length} route(s).`,
+        evidence: socketErrors.slice(0, 6).join('; '),
+        affectedTarget: targets
+          .map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`)
+          .join(', '),
+        fixHint: 'Verify the target server accepts TCP connections on the configured host and port.',
+        durationMs: elapsedMs(startedAt),
+      };
     }
 
     const livenessPath = selectLivenessPath(ctx);
@@ -190,17 +246,25 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
         path: livenessPath,
         method: 'GET',
         timeoutMs: 5_000,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       });
       if (healthRes.status >= 500) {
         livenessFailure = `GET ${sanitizeForTerminal(livenessPath)} returned HTTP ${healthRes.status} after abrupt disconnects`;
       }
     } catch (healthErr: unknown) {
+      if (isSignalAborted(ctx.signal)) {
+        throw healthErr;
+      }
       const detail = healthErr instanceof Error ? healthErr.message : String(healthErr);
       livenessFailure = `GET ${sanitizeForTerminal(livenessPath)} failed after abrupt disconnects (${sanitizeForTerminal(detail)})`;
     }
 
-    const newLines = (ctx.serverLogs?.getLines() ?? []).slice(baselineLineCount);
-    const matchingNewLines = newLines.filter((entry) => DISCONNECT_CRASH_RE.test(entry.line));
+    const newLines = (ctx.serverLogs?.getLines() ?? []).filter(
+      (entry) => !baselineEntries.has(entry),
+    );
+    const matchingNewLines = newLines.filter((entry) =>
+      DISCONNECT_CRASH_RE.test(sanitizeForTerminal(entry.line)),
+    );
     const newCrashIndicators = (ctx.serverLogs?.getCrashIndicators() ?? []).filter(
       (entry) => !baselineCrashes.has(entry),
     );
@@ -238,9 +302,9 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
-      summary: `Server survived ${targets.length * SOCKETS_PER_ROUTE} abrupt TCP disconnects across ${targets.length} mutable route(s) cleanly.`,
+      summary: `Server survived ${disconnectedCount} abrupt TCP disconnect(s) across ${targets.length} mutable route(s) cleanly.`,
       evidence: [
-        `Reset ${SOCKETS_PER_ROUTE} partial sockets/route on: ${targets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}; post-attack GET ${sanitizeForTerminal(livenessPath)} succeeded.`,
+        `Reset ${disconnectedCount} partial socket(s) on: ${targets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}; post-attack GET ${sanitizeForTerminal(livenessPath)} succeeded.`,
         ...(socketErrors.length > 0
           ? [`Early write notices: ${socketErrors.slice(0, 3).join('; ')}`]
           : []),

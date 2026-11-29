@@ -17,6 +17,7 @@ import { isRouteIgnored } from '../route-filter.js';
 import {
   buildHttp1PostRequestBuffer,
   connectRawSocket,
+  destroySocketAbruptly,
   readRawHttpResponse,
   writeBufferAndDrain,
   type RawSocket,
@@ -31,21 +32,99 @@ export interface SinglePacketRaceOptions {
   readonly concurrency?: number;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted === true) {
-    return Promise.reject(new Error('Single-packet race aborted.'));
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function createAbortError(signal: AbortSignal | undefined): Error {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error) {
+    return reason;
   }
-  return new Promise<void>((resolveSleep, rejectSleep) => {
-    const onAbort = (): void => {
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : 'Single-packet race aborted.',
+  );
+}
+
+function waitPreFlushBarrier(
+  readySockets: readonly RawSocket[],
+  ms: number,
+  signal?: AbortSignal,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+  if (isSignalAborted(signal)) {
+    return Promise.reject(createAbortError(signal));
+  }
+
+  const alreadyBroken = readySockets.find((socket) => socket.destroyed || !socket.writable);
+  if (alreadyBroken !== undefined) {
+    return Promise.resolve({
+      ok: false,
+      reason: 'Staged socket closed before the last-byte write barrier.',
+    });
+  }
+
+  return new Promise((resolveBarrier, rejectBarrier) => {
+    let settled = false;
+
+    const cleanup = (): void => {
       clearTimeout(timer);
-      rejectSleep(new Error('Single-packet race aborted.'));
-    };
-    const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
-      resolveSleep();
+      for (const socket of readySockets) {
+        socket.removeListener('close', onSocketClosed);
+        socket.removeListener('error', onSocketError);
+      }
+    };
+
+    const onAbort = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      rejectBarrier(createAbortError(signal));
+    };
+
+    const onSocketClosed = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveBarrier({
+        ok: false,
+        reason: 'Peer closed a staged socket before the last-byte write barrier.',
+      });
+    };
+
+    const onSocketError = (err: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveBarrier({
+        ok: false,
+        reason: `Staged socket error before the last-byte write barrier: ${sanitizeForTerminal(err.message)}`,
+      });
+    };
+
+    for (const socket of readySockets) {
+      socket.once('close', onSocketClosed);
+      socket.once('error', onSocketError);
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveBarrier({ ok: true });
     }, ms);
     timer.unref();
-    signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -59,6 +138,10 @@ async function fireSinglePacketRaceBurst(options: {
   readonly responses: readonly HttpProbeResponse[];
   readonly errors: readonly string[];
 }> {
+  if (isSignalAborted(options.signal)) {
+    throw createAbortError(options.signal);
+  }
+
   const targetUrl = resolveSafeProbeUrl(options.baseUrl, options.path);
   const requestBuf = buildHttp1PostRequestBuffer(targetUrl, options.body);
   const prefix = requestBuf.subarray(0, requestBuf.length - 1);
@@ -66,19 +149,54 @@ async function fireSinglePacketRaceBurst(options: {
   const sockets: RawSocket[] = [];
   const errors: string[] = [];
 
+  const stageAbort = new AbortController();
+  let firstStageError: string | undefined;
+  const onCallerAbort = (): void => {
+    stageAbort.abort(createAbortError(options.signal));
+  };
+  options.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
   try {
     // Stage 1: Connect all sockets in parallel and flush everything except the final 1 byte.
+    // If any socket fails before the write barrier, abort all sibling pending connects/writes
+    // immediately so no sockets linger open or fire a degraded partial burst.
     const staged = await Promise.allSettled(
       Array.from({ length: options.concurrency }, async () => {
-        const socket = await connectRawSocket(targetUrl, {
-          timeoutMs: SOCKET_TIMEOUT_MS,
-          ...(options.signal !== undefined ? { signal: options.signal } : {}),
-        });
-        sockets.push(socket);
-        await writeBufferAndDrain(socket, prefix);
-        return socket;
+        let socket: RawSocket | undefined;
+        try {
+          socket = await connectRawSocket(targetUrl, {
+            timeoutMs: SOCKET_TIMEOUT_MS,
+            signal: stageAbort.signal,
+          });
+          sockets.push(socket);
+          if (stageAbort.signal.aborted) {
+            destroySocketAbruptly(socket);
+            throw createAbortError(stageAbort.signal);
+          }
+          await writeBufferAndDrain(socket, prefix, {
+            timeoutMs: SOCKET_TIMEOUT_MS,
+            signal: stageAbort.signal,
+          });
+          return socket;
+        } catch (stageErr: unknown) {
+          if (socket !== undefined && !socket.destroyed) {
+            destroySocketAbruptly(socket);
+          }
+          if (!stageAbort.signal.aborted) {
+            const msg = stageErr instanceof Error ? stageErr.message : String(stageErr);
+            firstStageError = sanitizeForTerminal(msg);
+            stageAbort.abort(
+              stageErr instanceof Error ? stageErr : new Error(msg),
+            );
+          }
+          throw stageErr;
+        }
       }),
     );
+
+    if (options.signal?.aborted === true) {
+      throw createAbortError(options.signal);
+    }
 
     const readySockets: RawSocket[] = [];
     for (const outcome of staged) {
@@ -90,11 +208,18 @@ async function fireSinglePacketRaceBurst(options: {
       }
     }
 
-    if (readySockets.length === 0) {
+    if (firstStageError !== undefined) {
+      return { responses: [], errors: [firstStageError] };
+    }
+
+    if (readySockets.length < options.concurrency) {
       return { responses: [], errors };
     }
 
-    await sleep(PRE_FLUSH_SETTLE_MS, options.signal);
+    const barrier = await waitPreFlushBarrier(readySockets, PRE_FLUSH_SETTLE_MS, options.signal);
+    if (!barrier.ok) {
+      return { responses: [], errors: [barrier.reason] };
+    }
 
     // Stage 2: Arm response readers before flushing the final byte synchronously in one tick.
     const readPromises = readySockets.map((socket) =>
@@ -110,11 +235,21 @@ async function fireSinglePacketRaceBurst(options: {
     // drop the socket before async route handlers write HTTP headers.
     for (const socket of readySockets) {
       if (!socket.destroyed && socket.writable) {
-        socket.write(finalByte);
+        try {
+          socket.write(finalByte);
+        } catch (writeErr: unknown) {
+          socket.destroy(
+            writeErr instanceof Error ? writeErr : new Error(String(writeErr)),
+          );
+        }
       }
     }
 
     const settledReads = await Promise.allSettled(readPromises);
+    if (isSignalAborted(options.signal)) {
+      throw createAbortError(options.signal);
+    }
+
     const responses: HttpProbeResponse[] = [];
     for (const readOutcome of settledReads) {
       if (readOutcome.status === 'fulfilled') {
@@ -130,6 +265,7 @@ async function fireSinglePacketRaceBurst(options: {
 
     return { responses, errors };
   } finally {
+    options.signal?.removeEventListener('abort', onCallerAbort);
     for (const socket of sockets) {
       if (!socket.destroyed) {
         socket.destroy();
@@ -197,6 +333,10 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
       const warnings: string[] = [];
 
       for (const target of targets) {
+        if (isSignalAborted(ctx.signal)) {
+          throw createAbortError(ctx.signal);
+        }
+
         const safePath = sanitizeForTerminal(target.urlPath);
         try {
           const { body, readWarning } = await buildTransactionalPayload(
@@ -237,6 +377,7 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
 
           const assessment = assessRaceResponses({
@@ -255,6 +396,9 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
             );
           }
         } catch (error: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw error;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           probeErrors.push(`POST ${safePath}: ${sanitizeForTerminal(detail)}`);
         }

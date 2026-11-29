@@ -55,6 +55,7 @@ export interface HttpProbeRequest {
   readonly body?: string;
   readonly timeoutMs?: number;
   readonly maxBodyBytes?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface HttpProbeResponse {
@@ -329,8 +330,25 @@ export async function probeHttp(req: HttpProbeRequest): Promise<HttpProbeRespons
     );
   }
 
+  if (req.signal?.aborted === true) {
+    const reason: unknown = req.signal.reason;
+    throw reason instanceof Error
+      ? reason
+      : new Error(typeof reason === 'string' && reason.trim() !== '' ? reason : 'HTTP probe aborted.');
+  }
+
   const startedAt = performance.now();
   const controller = new AbortController();
+  const onCallerAbort = (): void => {
+    const reason: unknown = req.signal?.reason;
+    controller.abort(
+      reason instanceof Error
+        ? reason
+        : new Error(typeof reason === 'string' && reason.trim() !== '' ? reason : 'HTTP probe aborted.'),
+    );
+  };
+  req.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
   const timer = setTimeout(() => {
     controller.abort(new Error(`HTTP probe timed out after ${timeoutMs}ms`));
   }, timeoutMs);
@@ -361,5 +379,6 @@ export async function probeHttp(req: HttpProbeRequest): Promise<HttpProbeRespons
     };
   } finally {
     clearTimeout(timer);
+    req.signal?.removeEventListener('abort', onCallerAbort);
   }
 }

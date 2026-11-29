@@ -25,7 +25,11 @@ const EXCLUDED_PUBLIC_SEGMENT_RE = /^(?:admin|admins|admin[-_].*|.*[-_]admin|int
  */
 export interface BrowserSession {
   /** Runs `fn` inside a fresh BrowserContext + Page that is guaranteed to close. */
-  withPage<T>(fn: (page: Page) => Promise<T>, contextOptions?: BrowserContextOptions): Promise<T>;
+  withPage<T>(
+    fn: (page: Page) => Promise<T>,
+    contextOptions?: BrowserContextOptions,
+    signal?: AbortSignal,
+  ): Promise<T>;
   /** Closes all active contexts, stops the Chromium browser, and unregisters shutdown hooks. */
   close(): Promise<void>;
 }
@@ -65,6 +69,22 @@ function attachDialogAutoDismiss(page: Page): void {
       }
     });
   });
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function createBrowserAbortError(signal: AbortSignal | undefined): Error {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(
+    typeof reason === 'string' && reason.trim() !== ''
+      ? reason
+      : 'Browser check operation aborted by caller signal.',
+  );
 }
 
 async function closeContextSafely(context: BrowserContext): Promise<void> {
@@ -229,21 +249,53 @@ export function createBrowserSession(): BrowserSession {
   async function withPage<T>(
     fn: (page: Page) => Promise<T>,
     contextOptions?: BrowserContextOptions,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (isSignalAborted(signal)) {
+      throw createBrowserAbortError(signal);
+    }
+
     const browser = await getBrowser();
     if (closed) {
       throw new Error('Browser session was closed before creating a BrowserContext.');
+    }
+    if (isSignalAborted(signal)) {
+      throw createBrowserAbortError(signal);
     }
 
     const context =
       contextOptions !== undefined ? await browser.newContext(contextOptions) : await browser.newContext();
 
-    if (closed) {
+    if (closed || isSignalAborted(signal)) {
       await closeContextSafely(context);
+      if (isSignalAborted(signal)) {
+        throw createBrowserAbortError(signal);
+      }
       throw new Error('Browser session was closed while creating a BrowserContext.');
     }
 
     activeContexts.add(context);
+    let closeContextPromise: Promise<void> | undefined;
+    const ensureContextClosed = (): Promise<void> => {
+      activeContexts.delete(context);
+      if (closeContextPromise === undefined) {
+        closeContextPromise = closeContextSafely(context);
+      }
+      return closeContextPromise;
+    };
+
+    const onSignalAbort = (): void => {
+      void ensureContextClosed().catch((abortCloseErr: unknown) => {
+        const detail =
+          abortCloseErr instanceof Error ? abortCloseErr.message : String(abortCloseErr);
+        if (!/target page, context or browser has been closed/i.test(detail)) {
+          process.stderr.write(
+            `Warning: failed to close BrowserContext on abort: ${sanitizeForTerminal(detail)}\n`,
+          );
+        }
+      });
+    };
+    signal?.addEventListener('abort', onSignalAbort, { once: true });
 
     return runWithCleanup(
       async () => {
@@ -269,11 +321,15 @@ export function createBrowserSession(): BrowserSession {
           });
         });
 
-        return fn(page);
+        const result = await fn(page);
+        if (isSignalAborted(signal)) {
+          throw createBrowserAbortError(signal);
+        }
+        return result;
       },
       async () => {
-        activeContexts.delete(context);
-        await closeContextSafely(context);
+        signal?.removeEventListener('abort', onSignalAbort);
+        await ensureContextClosed();
       },
       'BrowserContext',
     );
@@ -294,13 +350,17 @@ export async function withIsolatedPage<T>(
   fn: (page: Page) => Promise<T>,
   contextOptions?: BrowserContextOptions,
 ): Promise<T> {
+  if (ctx.signal?.aborted === true) {
+    throw createBrowserAbortError(ctx.signal);
+  }
+
   if (ctx.browserSession !== undefined) {
-    return ctx.browserSession.withPage(fn, contextOptions);
+    return ctx.browserSession.withPage(fn, contextOptions, ctx.signal);
   }
 
   const ephemeralSession = createBrowserSession();
   return runWithCleanup(
-    async () => ephemeralSession.withPage(fn, contextOptions),
+    async () => ephemeralSession.withPage(fn, contextOptions, ctx.signal),
     async () => ephemeralSession.close(),
     'ephemeral BrowserSession',
   );
