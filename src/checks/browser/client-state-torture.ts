@@ -66,6 +66,15 @@ async function isRenderedPageBlank(page: Page): Promise<boolean> {
   });
 }
 
+function formatErrorWithType(err: Error): string {
+  const safeName = err.name.trim();
+  const safeMsg = err.message.trim();
+  if (safeName !== '' && safeName !== 'Error' && !safeMsg.includes(safeName)) {
+    return `${safeName}: ${safeMsg}`;
+  }
+  return safeMsg !== '' ? safeMsg : safeName || 'UnknownError';
+}
+
 async function runLocalStorageQuotaBomb(
   ctx: CheckContext,
   baseUrl: string,
@@ -78,7 +87,7 @@ async function runLocalStorageQuotaBomb(
     const onPageError = (err: Error): void => {
       if (!isHydrationMismatchMessage(err.message)) {
         issues.push(
-          `${safeRoute} [localStorage QuotaFull]: uncaught error (${sanitizeForTerminal(err.message)})`,
+          `${safeRoute} [localStorage QuotaFull]: uncaught error (${sanitizeForTerminal(formatErrorWithType(err))})`,
         );
       }
     };

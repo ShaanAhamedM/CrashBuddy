@@ -106,10 +106,11 @@ async function fireSinglePacketRaceBurst(options: {
     );
 
     // Flush the remaining 1 byte across every open socket synchronously without yielding ticks.
+    // Keep the write half open (`Connection: close`) so servers with allowHalfOpen=false don't
+    // drop the socket before async route handlers write HTTP headers.
     for (const socket of readySockets) {
       if (!socket.destroyed && socket.writable) {
         socket.write(finalByte);
-        socket.end();
       }
     }
 
