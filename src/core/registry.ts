@@ -64,7 +64,11 @@ export class CheckRegistry {
         summary: `Check "${plugin.name}" crashed with an unhandled exception.`,
         evidence:
           ctx.auth !== undefined
-            ? redactAuthSecretsFromText(rawEvidence, ctx.auth)
+            ? rawEvidence
+                .replace(/\r\n/g, '\n')
+                .split('\n')
+                .map((line) => redactAuthSecretsFromText(line, ctx.auth))
+                .join('\n')
             : rawEvidence,
         fixHint: 'Inspect the check plugin implementation and handle unexpected runtime errors.',
         durationMs,

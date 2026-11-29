@@ -20,6 +20,7 @@ import {
   validateDossierFilePath,
   writeFixDossier,
 } from '../src/core/format-dossier.js';
+import { formatAuditReport } from '../src/core/format-report.js';
 import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
 import type { AuthConfig } from '../src/types/auth.js';
 import type { CheckPlugin, CheckResult } from '../src/types/check.js';
@@ -468,4 +469,59 @@ describe('Step 6 hostile-review regression tests (validation, redaction, Markdow
 
     expect(getActiveManagedProcessCount()).toBe(0);
   }, 15_000);
+
+  it('renders multi-line proof cleanly in CLI reports and Fix Dossiers without \\u{a} while neutralizing control chars', () => {
+    const rawResult: CheckResult = {
+      id: 'browser/page-health-and-hydration',
+      passed: false,
+      severity: 'high',
+      summary: 'Multiple hydration issues\nsecond line summary',
+      evidence: [
+        '/shop: React hydration mismatch\u001b[31m',
+        '/preferences: QuotaExceededError\rfake-overwrite',
+        'Line with NUL\u0000and bidi\u202Eoverride\r\nTrailing CRLF line',
+      ].join('\n'),
+      affectedTarget: '/shop,\n/preferences',
+      fixHint: 'Defer dynamic values to useEffect.\nWrap storage writes in try/catch.',
+      durationMs: 42,
+    };
+
+    const scrubbed = scrubCheckResult(rawResult);
+    expect(scrubbed.summary).toBe('Multiple hydration issues second line summary');
+    expect(scrubbed.affectedTarget).toBe('/shop, /preferences');
+
+    const report = formatAuditReport([scrubbed]);
+    expect(report).not.toContain('\\u{a}');
+    expect(report).not.toContain('\u001b');
+    expect(report).not.toContain('\u0000');
+    expect(report).not.toContain('\u202E');
+    expect(report).not.toMatch(/[^\n]\r[^\n]/);
+    expect(report).toContain('    Proof:    /shop: React hydration mismatch\\u{1b}[31m');
+    expect(report).toContain('              /preferences: QuotaExceededError\\u{d}fake-overwrite');
+    expect(report).toContain('              Line with NUL\\u{0}and bidi\\u{202e}override');
+    expect(report).toContain('              Trailing CRLF line');
+    expect(report).toContain('    Fix Hint: Defer dynamic values to useEffect.');
+    expect(report).toContain('              Wrap storage writes in try/catch.');
+
+    const audit: AuditRunResult = {
+      targetPath: '/tmp/sample-app',
+      discovery: createEmptyDiscovery('/tmp/sample-app'),
+      results: [scrubbed],
+      launchGatePassed: false,
+      cleanupFailed: false,
+      durationMs: 42,
+    };
+    const dossier = formatFixDossier(audit, {
+      targetInput: './sample-app',
+    });
+    expect(dossier).not.toContain('\\u{a}');
+    expect(dossier).not.toContain('\u001b');
+    expect(dossier).not.toContain('\u0000');
+    expect(dossier).not.toContain('\u202E');
+    expect(dossier).toContain('- **Proof**:\n  ```text\n');
+    expect(dossier).toContain('  - /shop: React hydration mismatch\\u{1b}[31m');
+    expect(dossier).toContain('  - /preferences: QuotaExceededError\\u{d}fake-overwrite');
+    expect(dossier).toContain('  - Line with NUL\\u{0}and bidi\\u{202e}override');
+    expect(dossier).toContain('  - Trailing CRLF line');
+  });
 });

@@ -2,7 +2,10 @@ import { compareOrdinal } from '../discovery/fs-utils.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckResult, CheckSeverity } from '../types/check.js';
 import { computeLaunchSurvivalVerdict } from './survival-score.js';
-import { sanitizeForTerminal } from './terminal-text.js';
+import {
+  sanitizeLinesForTerminal,
+  sanitizeSingleLineForTerminal,
+} from './terminal-text.js';
 
 export interface FormatAuditReportOptions {
   readonly cageTelemetry?: CageTelemetrySummary;
@@ -45,22 +48,34 @@ function formatSeverityBreakdown(failed: readonly CheckResult[]): string {
   return nonZero.length === 0 ? 'none' : nonZero.join(', ');
 }
 
+function formatIndentedMultiline(prefix: string, rawValue: string): readonly string[] {
+  const sanitizedLines = sanitizeLinesForTerminal(rawValue);
+  const nonEmpty = sanitizedLines.filter((line) => line.trim() !== '');
+  if (nonEmpty.length === 0) {
+    return [`${prefix}${sanitizedLines[0] ?? ''}`];
+  }
+  const continuationIndent = ' '.repeat(prefix.length);
+  return nonEmpty.map((line, index) =>
+    index === 0 ? `${prefix}${line}` : `${continuationIndent}${line}`,
+  );
+}
+
 function formatFailedEntry(result: CheckResult): readonly string[] {
   const lines = [
-    `  [FAIL] [${result.severity.toUpperCase()}] ${sanitizeForTerminal(result.id)} — ${sanitizeForTerminal(result.summary)} (${result.durationMs}ms)`,
+    `  [FAIL] [${result.severity.toUpperCase()}] ${sanitizeSingleLineForTerminal(result.id)} — ${sanitizeSingleLineForTerminal(result.summary)} (${result.durationMs}ms)`,
   ];
   if (result.affectedTarget !== undefined) {
-    lines.push(`    Target:   ${sanitizeForTerminal(result.affectedTarget)}`);
+    lines.push(`    Target:   ${sanitizeSingleLineForTerminal(result.affectedTarget)}`);
   }
-  lines.push(`    Proof:    ${sanitizeForTerminal(result.evidence)}`);
+  lines.push(...formatIndentedMultiline('    Proof:    ', result.evidence));
   if (result.fixHint !== undefined) {
-    lines.push(`    Fix Hint: ${sanitizeForTerminal(result.fixHint)}`);
+    lines.push(...formatIndentedMultiline('    Fix Hint: ', result.fixHint));
   }
   return lines;
 }
 
 function formatSummaryLine(tag: 'PASS' | 'SKIP', result: CheckResult): string {
-  return `  [${tag}] [${result.severity.toUpperCase()}] ${sanitizeForTerminal(result.id)} — ${sanitizeForTerminal(result.summary)} (${result.durationMs}ms)`;
+  return `  [${tag}] [${result.severity.toUpperCase()}] ${sanitizeSingleLineForTerminal(result.id)} — ${sanitizeSingleLineForTerminal(result.summary)} (${result.durationMs}ms)`;
 }
 
 /** Formats grouped PASS/FAIL/SKIP check results, CI scorecard, and Launch-Day Verdict banner. */
@@ -128,9 +143,11 @@ export function formatAuditReport(
     verdictLines.push('  What kills you first in production:');
     for (const killer of survival.topKillers) {
       const targetTag =
-        killer.affectedTarget !== undefined ? ` (${sanitizeForTerminal(killer.affectedTarget)})` : '';
+        killer.affectedTarget !== undefined
+          ? ` (${sanitizeSingleLineForTerminal(killer.affectedTarget)})`
+          : '';
       verdictLines.push(
-        `    - [${killer.severity.toUpperCase()}] ${sanitizeForTerminal(killer.id)}${targetTag}: ${sanitizeForTerminal(killer.summary)}`,
+        `    - [${killer.severity.toUpperCase()}] ${sanitizeSingleLineForTerminal(killer.id)}${targetTag}: ${sanitizeSingleLineForTerminal(killer.summary)}`,
       );
     }
   } else {

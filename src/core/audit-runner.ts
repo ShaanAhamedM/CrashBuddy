@@ -180,9 +180,14 @@ export function selectCheckPlugins(
 
 function scrubMultilineText(text: string, auth?: AuthConfig): string {
   return text
+    .replace(/\r\n/g, '\n')
     .split('\n')
     .map((line) => redactAuthSecretsFromText(redactSecretsInText(line), auth))
     .join('\n');
+}
+
+function scrubSingleLineText(text: string, auth?: AuthConfig): string {
+  return redactAuthSecretsFromText(redactSecretsInText(text.replace(/[\r\n]+/g, ' ')), auth);
 }
 
 /**
@@ -193,10 +198,10 @@ export function scrubCheckResult(result: CheckResult, auth?: AuthConfig): CheckR
   return {
     ...result,
     id: sanitizeForTerminal(result.id),
-    summary: redactAuthSecretsFromText(redactSecretsInText(result.summary), auth),
+    summary: scrubSingleLineText(result.summary, auth),
     evidence: scrubMultilineText(result.evidence, auth),
     ...(result.affectedTarget !== undefined
-      ? { affectedTarget: redactAuthSecretsFromText(redactSecretsInText(result.affectedTarget), auth) }
+      ? { affectedTarget: scrubSingleLineText(result.affectedTarget, auth) }
       : {}),
     ...(result.fixHint !== undefined
       ? { fixHint: scrubMultilineText(result.fixHint, auth) }

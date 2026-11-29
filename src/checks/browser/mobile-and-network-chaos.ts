@@ -1,5 +1,8 @@
 import type { Page, Response, Route } from 'playwright';
-import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import {
+  sanitizeForTerminal,
+  sanitizeSingleLineForTerminal,
+} from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, materializeRoutePath, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
@@ -84,7 +87,7 @@ async function measureMobileHorizontalOverflow(
 
       const onPageError = (error: Error): void => {
         highIssues.push(
-          `${safeRoute} [mobile 390x844]: uncaught JS error (${sanitizeForTerminal(error.message)})`,
+          `${safeRoute} [mobile 390x844]: uncaught JS error (${sanitizeSingleLineForTerminal(error.message)})`,
         );
       };
 
@@ -112,7 +115,7 @@ async function measureMobileHorizontalOverflow(
         } catch (navError: unknown) {
           const detail = navError instanceof Error ? navError.message : String(navError);
           highIssues.push(
-            `${safeRoute} [mobile 390x844]: navigation failed (${sanitizeForTerminal(detail)})`,
+            `${safeRoute} [mobile 390x844]: navigation failed (${sanitizeSingleLineForTerminal(detail)})`,
           );
           return { highIssues, mediumIssues };
         }
@@ -202,7 +205,7 @@ async function testApi503Resilience(
 
     const onPageError = (error: Error): void => {
       highIssues.push(
-        `${safeRoute} [API 503 chaos]: unhandled frontend crash (${sanitizeForTerminal(error.message)})`,
+        `${safeRoute} [API 503 chaos]: unhandled frontend crash (${sanitizeSingleLineForTerminal(error.message)})`,
       );
     };
     page.on('pageerror', onPageError);
@@ -239,7 +242,7 @@ async function testApi503Resilience(
         const detail = routeError instanceof Error ? routeError.message : String(routeError);
         if (!CLOSED_TARGET_RE.test(detail)) {
           highIssues.push(
-            `${safeRoute} [API 503 chaos]: route interceptor failed (${sanitizeForTerminal(detail)})`,
+            `${safeRoute} [API 503 chaos]: route interceptor failed (${sanitizeSingleLineForTerminal(detail)})`,
           );
         }
       }
@@ -266,7 +269,7 @@ async function testApi503Resilience(
       const detail = navError instanceof Error ? navError.message : String(navError);
       if (!CLOSED_TARGET_RE.test(detail)) {
         highIssues.push(
-          `${safeRoute} [API 503 chaos]: page load/reload crashed (${sanitizeForTerminal(detail)})`,
+          `${safeRoute} [API 503 chaos]: page load/reload crashed (${sanitizeSingleLineForTerminal(detail)})`,
         );
       }
     } finally {

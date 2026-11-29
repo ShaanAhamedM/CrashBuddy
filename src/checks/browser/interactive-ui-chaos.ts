@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { Locator, Page, Request, Response } from 'playwright';
-import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import {
+  sanitizeForTerminal,
+  sanitizeSingleLineForTerminal,
+} from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
@@ -113,7 +116,9 @@ async function testRouteButtons(
 
     const onPageError = (error: Error): void => {
       const label = activeButtonLabel !== '' ? ` after clicking "${activeButtonLabel}"` : '';
-      highIssues.push(`${safeRoute}: uncaught JS error${label}: ${sanitizeForTerminal(error.message)}`);
+      highIssues.push(
+        `${safeRoute}: uncaught JS error${label}: ${sanitizeSingleLineForTerminal(error.message)}`,
+      );
     };
 
     const onResponse = (res: Response): void => {
@@ -165,7 +170,7 @@ async function testRouteButtons(
         const detail = navError instanceof Error ? navError.message : String(navError);
         return {
           clicksAttempted: 0,
-          highIssues: [`${safeRoute}: failed to navigate (${sanitizeForTerminal(detail)})`],
+          highIssues: [`${safeRoute}: failed to navigate (${sanitizeSingleLineForTerminal(detail)})`],
           mediumIssues: [],
         };
       }
@@ -205,7 +210,7 @@ async function testRouteButtons(
           const detail = clickError instanceof Error ? clickError.message : String(clickError);
           if (!TRANSIENT_LOCATOR_ERROR_RE.test(detail)) {
             highIssues.push(
-              `${safeRoute}: error clicking "${safeLabel}": ${sanitizeForTerminal(detail)}`,
+              `${safeRoute}: error clicking "${safeLabel}": ${sanitizeSingleLineForTerminal(detail)}`,
             );
           }
         } finally {
@@ -244,7 +249,7 @@ async function testRouteButtons(
             const detail =
               returnNavError instanceof Error ? returnNavError.message : String(returnNavError);
             highIssues.push(
-              `${safeRoute}: failed to return to route after clicking "${safeLabel}" (${sanitizeForTerminal(detail)})`,
+              `${safeRoute}: failed to return to route after clicking "${safeLabel}" (${sanitizeSingleLineForTerminal(detail)})`,
             );
             break;
           }

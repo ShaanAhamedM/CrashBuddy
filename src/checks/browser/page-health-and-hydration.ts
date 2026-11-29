@@ -1,5 +1,8 @@
 import type { ConsoleMessage, Page, Request, Response } from 'playwright';
-import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import {
+  sanitizeForTerminal,
+  sanitizeSingleLineForTerminal,
+} from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
@@ -161,7 +164,7 @@ async function auditSingleRouteHealth(
     const failedImageUrls = new Set<string>();
 
     const onPageError = (error: Error): void => {
-      const msg = sanitizeForTerminal(error.message);
+      const msg = sanitizeSingleLineForTerminal(error.message);
       if (isHydrationMismatchMessage(error.message)) {
         hydrationErrors.push(msg);
       } else {
@@ -174,7 +177,7 @@ async function auditSingleRouteHealth(
         return;
       }
       const rawText = msg.text();
-      const safeText = sanitizeForTerminal(rawText);
+      const safeText = sanitizeSingleLineForTerminal(rawText);
       if (isHydrationMismatchMessage(rawText)) {
         hydrationErrors.push(safeText);
       } else {
@@ -230,7 +233,7 @@ async function auditSingleRouteHealth(
           brokenImages: [],
           server5xxResponses,
           isBlankScreen: false,
-          navigationError: sanitizeForTerminal(detail),
+          navigationError: sanitizeSingleLineForTerminal(detail),
         };
       }
 

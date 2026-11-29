@@ -1,5 +1,8 @@
 import type { CDPSession, ConsoleMessage, Page, Request, Response } from 'playwright';
-import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import {
+  sanitizeForTerminal,
+  sanitizeSingleLineForTerminal,
+} from '../../core/terminal-text.js';
 import { waitWithTimeout } from '../../harness/process-tree.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
@@ -175,7 +178,7 @@ async function runStorageQuotaBomb(
     const onPageError = (err: Error): void => {
       if (!isHydrationMismatchMessage(err.message)) {
         issues.push(
-          `${safeRoute} [Storage QuotaFull]: uncaught error (${sanitizeForTerminal(formatErrorWithType(err))})`,
+          `${safeRoute} [Storage QuotaFull]: uncaught error (${sanitizeSingleLineForTerminal(formatErrorWithType(err))})`,
         );
       }
     };
@@ -198,7 +201,7 @@ async function runStorageQuotaBomb(
         }
         const detail = navErr instanceof Error ? navErr.message : String(navErr);
         issues.push(
-          `${safeRoute} [Storage QuotaFull]: navigation crashed (${sanitizeForTerminal(detail)})`,
+          `${safeRoute} [Storage QuotaFull]: navigation crashed (${sanitizeSingleLineForTerminal(detail)})`,
         );
         return issues;
       }
@@ -236,7 +239,7 @@ async function runTimezoneHydrationTrap(
           ? 'React hydration mismatch'
           : 'uncaught JS error';
         issues.push(
-          `${safeRoute} [tz=${timezoneId}]: ${tag} (${sanitizeForTerminal(formatErrorWithType(err))})`,
+          `${safeRoute} [tz=${timezoneId}]: ${tag} (${sanitizeSingleLineForTerminal(formatErrorWithType(err))})`,
         );
       };
 
@@ -247,7 +250,7 @@ async function runTimezoneHydrationTrap(
         const text = msg.text();
         if (isHydrationMismatchMessage(text)) {
           issues.push(
-            `${safeRoute} [tz=${timezoneId}]: React hydration mismatch (${sanitizeForTerminal(text)})`,
+            `${safeRoute} [tz=${timezoneId}]: React hydration mismatch (${sanitizeSingleLineForTerminal(text)})`,
           );
         }
       };
@@ -268,7 +271,7 @@ async function runTimezoneHydrationTrap(
           }
           const detail = navErr instanceof Error ? navErr.message : String(navErr);
           issues.push(
-            `${safeRoute} [tz=${timezoneId}]: navigation crashed (${sanitizeForTerminal(detail)})`,
+            `${safeRoute} [tz=${timezoneId}]: navigation crashed (${sanitizeSingleLineForTerminal(detail)})`,
           );
           return issues;
         }
@@ -314,7 +317,7 @@ async function runElevatorModeTorture(
     const onPageError = (err: Error): void => {
       if (!isHydrationMismatchMessage(err.message)) {
         issues.push(
-          `${safeRoute} [Slow3G+4xCPU]: uncaught error (${sanitizeForTerminal(formatErrorWithType(err))})`,
+          `${safeRoute} [Slow3G+4xCPU]: uncaught error (${sanitizeSingleLineForTerminal(formatErrorWithType(err))})`,
         );
       }
     };
@@ -415,7 +418,7 @@ async function runElevatorModeTorture(
         }
         const detail = navErr instanceof Error ? navErr.message : String(navErr);
         issues.push(
-          `${safeRoute} [Slow3G+4xCPU]: throttled navigation failed (${sanitizeForTerminal(detail)})`,
+          `${safeRoute} [Slow3G+4xCPU]: throttled navigation failed (${sanitizeSingleLineForTerminal(detail)})`,
         );
         return issues;
       }

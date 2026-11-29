@@ -8,7 +8,7 @@ import type { DiscoveredProject } from '../types/discovery.js';
 import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
 import { computeLaunchSurvivalVerdict } from './survival-score.js';
-import { sanitizeForTerminal } from './terminal-text.js';
+import { sanitizeForTerminal, sanitizeLinesForTerminal } from './terminal-text.js';
 
 const SEVERITY_ORDER: readonly CheckSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
 const UNQUOTED_SHELL_ARG_RE = /^[A-Za-z0-9._/@:,-]+$/;
@@ -294,8 +294,16 @@ export function formatFixDossier(
       const fixHintLine = collapseSingleLineMarkdown(
         item.fixHint ?? 'Inspect the affected target and resolve the reported issue.',
       );
-      const proofText = item.evidence.trim() !== '' ? item.evidence : '(no proof captured)';
-      const proofFence = buildSafeCodeFence(proofText);
+      const proofLines = sanitizeLinesForTerminal(item.evidence)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.trim() !== '');
+      const proofBody =
+        proofLines.length === 0
+          ? '(no proof captured)'
+          : proofLines.length === 1
+            ? (proofLines[0] ?? '(no proof captured)')
+            : proofLines.map((line) => `- ${line}`).join('\n');
+      const proofFence = buildSafeCodeFence(proofBody);
       const rerunCommand = formatTargetedRerunCommand({
         targetInput: rerunContext.targetInput,
         checkId: item.id,
@@ -323,9 +331,9 @@ export function formatFixDossier(
         `- **Affected Target**: ${targetLine}`,
         `- **Fix Hint**: ${fixHintLine}`,
         '- **Proof**:',
-        `${proofFence}text`,
-        proofText,
-        proofFence,
+        `  ${proofFence}text`,
+        ...proofBody.split('\n').map((line) => `  ${line}`),
+        `  ${proofFence}`,
         '- **Verify Fix**:',
         `${rerunFence}bash`,
         rerunCommand,
