@@ -1,23 +1,42 @@
 {
   "name": "crashtest",
   "version": "0.1.0",
-  "description": "Production-readiness auditing, load-testing, and human-like browser chaos CLI for Vercel/Next.js web applications",
+  "description": "Zero-config launch-day production crucible, serverless cage, chaos fuzzer, IDOR auditor, and MCP server for Next.js applications",
+  "keywords": [
+    "nextjs",
+    "vercel",
+    "security",
+    "load-testing",
+    "chaos-engineering",
+    "playwright",
+    "idor",
+    "race-condition",
+    "serverless",
+    "mcp",
+    "model-context-protocol",
+    "audit",
+    "production-readiness"
+  ],
   "type": "module",
   "bin": {
     "crashtest": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/*.map",
+    "!dist/.fuse_hidden*",
+    "README.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
     "build": "tsup",
     "test": "vitest run",
-    "dev": "tsx src/cli.ts"
+    "dev": "tsx src/cli.ts",
+    "prepublishOnly": "npm run typecheck && npm run lint && npm run build && npm test -- --maxWorkers=2"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
