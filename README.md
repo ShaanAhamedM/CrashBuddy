@@ -2,35 +2,87 @@
 
 # 💥 CrashTest
 
-### **A crash-test dummy for your Next.js website.**
+### **Find every hidden bug in your Next.js app — and hand the exact fix list straight to your AI.**
 
-[![Zero Setup](https://img.shields.io/badge/Setup-Zero%20Config-0EA5E9?style=for-the-badge)](#run-it-in-2-steps)
-[![27 Safety Tests](https://img.shields.io/badge/Safety%20Tests-27-FF4F00?style=for-the-badge)](#what-does-it-check)
-[![AI Friendly](https://img.shields.io/badge/Works%20With-AI%20Agents-7C3AED?style=for-the-badge)](#let-your-ai-fix-the-bugs-for-you)
+[![Zero Config](https://img.shields.io/badge/Setup-Zero%20Config-0EA5E9?style=for-the-badge)](#quick-start)
+[![27 Real-World Checks](https://img.shields.io/badge/Checks-27%20Real--World-FF4F00?style=for-the-badge)](#what-kind-of-issues-does-it-find)
+[![Built for AI Coding Tools](https://img.shields.io/badge/AI%20Agents-Fix%20Loop%20Ready-7C3AED?style=for-the-badge)](#2-easy-ways-to-let-your-ai-fix-everything)
 
 <br />
 
-Before car makers sell a new car, they smash a test car into a wall to make sure people stay safe.<br />
-**CrashTest** does the same thing for your website.<br />
-It starts your app on your computer, pokes it, shakes it, and tries to break it — then gives you a simple score from **0 to 100**.
+When you build an app (especially with AI), everything looks great when **you** click around nicely.<br />
+Real people don't click nicely — they mash buttons, use slow phone Wi-Fi, and poke at private links.<br />
+**CrashTest** starts your app on your computer, tries 27 ways to break it, and writes down **every single issue** in plain words so you or your AI can fix them fast.
 
 </div>
 
 ---
 
-## What Does It Check?
+## Not Just a Score — A Clear List of What's Broken
 
-- 🕵️ **Sneaky Peeking** — Can a stranger open secret admin pages, find your secret keys, or peek at someone else's private stuff?
-- ⚡ **Button Mashing** — What happens if 15 people mash the "Buy" button at the exact same instant? Can someone get free stuff?
-- 🗑️ **Messy Trash** — What happens if someone sends broken text, a giant file, or closes their tab halfway through?
-- 📦 **Crowded Room** — Does your app run out of memory or freeze up when lots of people visit at once?
-- 📱 **Tiny Phones & Slow Wi-Fi** — Does your website still work on a small phone screen and super slow internet without turning into a blank white page?
+CrashTest doesn't just say *"failed"* and leave you guessing. For **every bug** it catches, it tells you:
 
-> 🔒 **Safe by default:** CrashTest never prints or saves your real passwords or secret keys.
+1. **What went wrong**
+2. **Exact page or route** where it happened
+3. **Proof** of what broke
+4. **How to fix it** + a **1-line command** to check if your fix worked
+
+```text
+1. [CRITICAL] Another user could read a private order
+   Where:      /api/orders/order-1
+   Proof:      Account B opened Account A's order and got the full data back.
+   How to fix: Make sure the logged-in user owns the order before sending it back.
+   Re-check:   npx crashtest run . --only auth/idor-cross-account
+
+2. [CRITICAL] Secret Stripe key leaked to the browser
+   Where:      .env.local (NEXT_PUBLIC_STRIPE_SECRET_KEY)
+   How to fix: Remove NEXT_PUBLIC_ so this secret stays on the server only.
+   Re-check:   npx crashtest run . --only config/leaked-client-secrets
+```
 
 ---
 
-## Run It in 2 Steps
+## 2 Easy Ways to Let Your AI Fix Everything
+
+### Way 1 — Save a Fix File (`FIX_DOSSIER.md`) for Any AI
+
+Run one command:
+
+```bash
+npx crashtest run . --dossier ./FIX_DOSSIER.md
+```
+
+CrashTest creates `FIX_DOSSIER.md` with every bug sorted from biggest to smallest, exact broken files and routes, plain-English fix steps, and re-test commands.
+
+Drop `FIX_DOSSIER.md` into **Cursor, Claude Code, Antigravity, or ChatGPT** and say:
+
+> *"Fix every issue in `FIX_DOSSIER.md` and run the re-check command after each fix."*
+
+### Way 2 — Plug CrashTest Straight Into Your AI (Hands-Free Auto-Fix)
+
+Connect CrashTest once to **Claude Code**, **Cursor**, or **Antigravity** (takes 10 seconds — see below).
+
+Then you don't even need to run commands yourself — just tell your AI:
+
+> *"Run CrashTest on my app, fix every issue it finds, and re-test each one until everything passes."*
+
+Your AI runs CrashTest, reads the full list of issues, edits your code, and re-runs each failed check on its own until your app is clean.
+
+---
+
+## What Kind of Issues Does It Find?
+
+- 🕵️ **Leaked Keys & Unlocked Doors** — Secret API keys sent to the browser, admin pages left wide open, hidden password fields sent to pages, or User B seeing User A's private data.
+- ⚡ **Button Mashing & Double-Spending** — 15 people clicking "Buy" or "Redeem" at the exact same instant to get free stuff, or login pages with no spam limit.
+- 🗑️ **Weird Inputs & Server Crashes** — Broken data, huge file uploads, or someone closing their tab halfway through an upload crashing your app.
+- 📦 **Memory Leaks & Outside Outages** — Your app freezing up when lots of people visit, writing files where cloud hosts block them, or crashing when an outside API (like Stripe or OpenAI) is slow or down.
+- 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
+
+> 🔒 **Your secrets stay private:** CrashTest automatically hides real passwords, cookies, and API keys so they never get printed or saved into `FIX_DOSSIER.md`.
+
+---
+
+## Quick Start
 
 1. Install the test browser once (needs **Node 20+**):
 
@@ -38,40 +90,38 @@ It starts your app on your computer, pokes it, shakes it, and tries to break it 
 npx playwright install chromium
 ```
 
-2. Run CrashTest inside your Next.js app folder:
+2. Run CrashTest inside your Next.js app folder and save your Fix File:
 
 ```bash
-npx crashtest run .
+npx crashtest run . --dossier ./FIX_DOSSIER.md
 ```
 
----
-
-## Your Score (0 to 100)
-
-- 🟢 **`90–100` (`SHIP READY`)** — Good to go! Show it to the world.
-- 🟡 **`60–89` (`RISKY`)** — Works, but fix a few bumps first.
-- 🔴 **`0–59` (`DO NOT SHIP`)** — Big problems found! Fix them before sharing your link.
-
----
-
-## 3 Handy Commands
+More handy commands:
 
 ```bash
-# Write a simple bug list you can hand to your AI
-npx crashtest run . --dossier ./FIX_DOSSIER.md
+# Test two accounts so User B can't read User A's private data
+npx crashtest run . \
+  --user-a-header "Authorization: Bearer $USER_A" \
+  --user-b-header "Authorization: Bearer $USER_B" \
+  --owned-route /api/orders/order-1 \
+  --dossier ./FIX_DOSSIER.md
 
-# See all 27 tests
+# Re-run just one issue after fixing it
+npx crashtest run . --only auth/open-admin-routes
+
+# See all 27 checks / see all options
 npx crashtest list
-
-# See all options
 npx crashtest run --help
 ```
 
+Alongside your full bug list, CrashTest gives a quick **0–100 Launch Score** at the bottom:
+- 🟢 **`90–100` (`SHIP READY`)** — Good to go!
+- 🟡 **`60–89` (`RISKY`)** — Works, but fix a few bumps first.
+- 🔴 **`0–59` (`DO NOT SHIP`)** — Big bugs found; fix the list above before launching.
+
 ---
 
-## Let Your AI Fix the Bugs For You
-
-Using **Claude Code**, **Cursor**, or **Antigravity**? Connect CrashTest once, then tell your AI: *"Run CrashTest and fix anything broken."*
+## 1-Time Setup for AI Coding Tools (`crashtest mcp`)
 
 **Claude Code:**
 
