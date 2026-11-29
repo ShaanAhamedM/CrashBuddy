@@ -1,52 +1,170 @@
-# CrashTest
+<div align="center">
 
-**A zero-config, isolated Launch-Day Production Crucible for Next.js applications (App Router & Pages Router).**
+# 💥 CrashTest
 
-CrashTest automatically discovers your routes, API handlers, Server Actions, proxy/middleware, and environment keys, boots an isolated production server inside a **512 MB Serverless Production Cage**, drives real traffic + headless Chromium browser chaos against it, and tells you **what kills your app first in production** before your users do.
+### **Try to break your Next.js app on your laptop — before real users break it on launch day.**
 
-- **512 MB Serverless Production Cage**: Launches `next start` with `--max-old-space-size=512` (configurable via `--cage-memory-mb`) and an ESM preload instrumentation agent (`cage-agent`) that detects `EROFS` disk writes, N+1 outbound waterfalls, V8 heap leaks, and event-loop freezes.
-- **Outbound API Chaos Engine**: Injects upstream `503`, `429`, and latency stalls directly inside the child server's outbound `fetch()` calls to expose unhandled `500` crashes and missing `AbortSignal.timeout()` guards.
-- **Raw-Socket Single-Packet Races & TCP Torture**: Synchronizes 15 raw `node:net` TCP sockets 1 byte before HTTP request completion to catch sub-millisecond double-spend/TOCTOU races, resets partial uploads mid-flight, and fires null-byte/deep-JSON/prototype-pollution/ReDoS bombs.
-- **Two-Account IDOR & Private Cache-Leak Detection**: Compares `userA`, `userB`, and unauthenticated responses structurally on owned routes, audits `Cache-Control` / CDN override headers / `Vary`, and scans Next.js RSC Flight payloads (`self.__next_f` and `RSC: 1`) for leaked backend fields.
-- **Headless Chromium Browser Torture**: Tests React hydration mismatches, broken images, client-bundle secret leaks, rage-clicking buttons, `390x844` mobile overflow, injected API `503` UI resilience, `localStorage` `QuotaExceededError`, extreme timezones (`UTC+14` / `UTC-10`), and Slow-3G + 4x CPU throttling.
-- **Launch-Day Survival Score & Fix Dossiers**: Computes a deterministic `0–100` verdict (`SHIP READY`, `RISKY`, or `DO NOT SHIP`), fails CI (`exit 1`) on `critical`/`high` findings, and exports severity-sorted Markdown Fix Dossiers (`--dossier`) with targeted `--only` verification commands.
-- **Native MCP Server (`crashtest mcp`)**: Lets AI coding agents discover routes, run full audits, read structured JSON + Fix Dossiers, and quickly verify single-check fixes over stdio.
-- **Secret-Safe by Design**: Automatically redacts `Authorization`, `Cookie`, custom auth headers, Stripe/AWS/GitHub/Supabase/AI keys, and URL query/fragment tokens from terminal logs, errors, `--json`, `--dossier`, and MCP output.
+[![Node 20+](https://img.shields.io/badge/Node-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Next.js](https://img.shields.io/badge/Next.js-App%20%26%20Pages%20Router-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![27 Automatic Checks](https://img.shields.io/badge/Checks-27%20Automatic-FF4F00?style=for-the-badge)](#what-crashtest-checks-for)
+[![Zero Config](https://img.shields.io/badge/Setup-Zero%20Config-0EA5E9?style=for-the-badge)](#try-it-in-30-seconds)
+[![AI / MCP Ready](https://img.shields.io/badge/AI%20Agents-MCP%20Ready-7C3AED?style=for-the-badge)](#let-your-ai-fix-bugs-automatically-crashtest-mcp)
+
+<br />
+
+You built your app and it works great when *you* click around nicely.<br />
+Real users don't click nicely — they spam the Buy button, use bad Wi-Fi, open pages on tiny phone screens, and poke at private links.<br />
+**CrashTest** starts your real production app in a safe box, throws 27 real-world stress tests at it, and gives you a **0–100 Launch Score**.
+
+</div>
 
 ---
 
-## Quick Start
+```text
+FAIL (4):
+  [FAIL] [CRITICAL] auth/idor-cross-account — User B could read User A's private order. (7ms)
+    Target:   /api/orders/order-1
+    Proof:    /api/orders/order-1 returned matching private order data to another user
+    Fix Hint: Check that the logged-in user owns the record before returning it.
+  [FAIL] [CRITICAL] concurrency/single-packet-race — Double-spend worked on /api/redeem. (105ms)
+    Target:   /api/redeem
+    Proof:    15 simultaneous requests all succeeded instead of stopping after wallet balance hit 0
+  [FAIL] [HIGH] browser/mobile-and-network-chaos — Page overflowed on a 390px phone screen. (420ms)
 
-### Prerequisites
-
-- **Node.js `>=20`**
-- **Chromium for Playwright** (required for browser torture checks; skip anytime with `--no-browser`):
-
-```bash
-npx playwright install chromium
+CRASHTEST LAUNCH-DAY VERDICT:
+  Survival Score: 55/100  [DO NOT SHIP]
+  Cage Telemetry: Peak Heap 270.9 MB / 512 MB | Max Event-Loop p99 Lag 239.7 ms
+  What kills you first in production:
+    - [CRITICAL] auth/idor-cross-account (/api/orders/order-1)
+    - [CRITICAL] concurrency/single-packet-race (/api/redeem)
 ```
 
-### Zero-Config Audit
+---
 
-Run against any Next.js repository (builds only if `.next/BUILD_ID` is missing, boots an isolated production server on a free port inside the 512 MB Cage, runs all 27 checks, and guarantees full cleanup):
+## How It Works
+
+```mermaid
+flowchart LR
+    A["1. Point at your Next.js folder"] --> B["2. Starts in a safe 512 MB box"]
+    B --> C["3. Runs 27 stress & privacy tests"]
+    C --> D["4. Gives your Launch Score + Fix List"]
+```
+
+No test files to write. No staging server required. CrashTest reads your routes, starts `next start` on a spare local port inside a tight memory limit, runs real browser & traffic checks, and shuts everything down cleanly when done.
+
+---
+
+## Try It in 30 Seconds
+
+> **What you need:** Node.js 20+ (and run `npx playwright install chromium` once so CrashTest can open pages in a real browser).
+
+### 1. Run everything with one command
 
 ```bash
 npx crashtest run .
 ```
 
-### Authenticated Two-Account IDOR Audit + Fix Dossier
-
-Pass headers for two separate accounts (`userA` and `userB`) plus private route(s) owned by `userA` and export an agent-ready Markdown dossier:
+### 2. Everyday recipes
 
 ```bash
+# Save a simple Fix List you can hand straight to your AI or team
+npx crashtest run . --dossier ./FIX_DOSSIER.md
+
+# Test with two accounts to make sure User B can't read User A's private data
 npx crashtest run . \
-  --user-a-header "Authorization: Bearer $USER_A_TOKEN" \
-  --user-b-header "Authorization: Bearer $USER_B_TOKEN" \
-  --owned-route /api/orders/order-1 \
-  --dossier ./FIX_DOSSIER.md
+  --user-a-header "Authorization: Bearer $USER_A" \
+  --user-b-header "Authorization: Bearer $USER_B" \
+  --owned-route /api/orders/order-1
+
+# Re-run just one check after you fix a bug
+npx crashtest run . --only auth/open-admin-routes
 ```
 
-Or load identities from a JSON file (`--auth-config ./crashtest.auth.json`):
+---
+
+## What CrashTest Checks For
+
+| Area | What it tries to catch |
+| :--- | :--- |
+| 🔐 **Secret & Privacy Leaks** | Checks if private API keys ended up in browser code, if admin pages are wide open, if User B can view User A's private data, or if hidden database fields like password hashes were sent to the page. |
+| ⚡ **Spam Clicks & Double-Spends** | Hits checkout, wallet, and login routes all at once to catch double-charging, negative balances, and missing login rate limits. |
+| 💣 **Weird Inputs & Dropped Connections** | Sends broken data, huge file uploads, and half-finished requests to make sure your server returns a clean error instead of crashing. |
+| 📦 **Production Box Limits** | Runs your app inside a strict 512 MB memory cap (like Vercel) and simulates slow or broken third-party APIs to catch memory leaks, freezes, and disk-write crashes. |
+| 📱 **Real Browser, Phones & Slow Wi-Fi** | Opens pages in a real Chrome browser, rage-clicks buttons, checks 390px phone widths, fills up browser storage, switches timezones, and turns on Slow 3G internet. |
+
+> **🔒 Your secrets stay safe:** CrashTest automatically hides passwords, cookies, auth headers, and API keys so they never get printed in your terminal or saved into reports.
+
+<details>
+<summary><strong>🔍 See all 27 checks (click to expand)</strong></summary>
+
+#### Secret, Auth & Privacy (10 checks)
+- **`config/workspace-sanity`** — Confirms CrashTest can read your project folder and discover your routes.
+- **`config/leaked-client-secrets`** — Checks `NEXT_PUBLIC_*` env variables so server secrets aren't shared with browsers.
+- **`config/cors-and-headers`** — Looks for unsafe cross-site cookie sharing and missing browser security headers.
+- **`auth/unprotected-server-actions`** — Checks `"use server"` functions to make sure they check who is logged in.
+- **`auth/open-admin-routes`** — Visits admin pages and APIs while logged out to make sure strangers can't open them.
+- **`auth/unverified-webhooks`** — Sends fake payment/webhook requests without a signature to make sure your app rejects them.
+- **`auth/fail-open-proxy-bypass`** — Tests common proxy/middleware header tricks to see if route protection can be skipped.
+- **`auth/rsc-overfetch-leak`** — Checks rendered Next.js page data for hidden backend fields like password hashes or private IDs.
+- **`auth/idor-cross-account`** — Compares User A, User B, and logged-out responses on private routes to catch cross-account leaks.
+- **`auth/private-cache-headers`** — Checks that logged-in API responses tell CDNs and shared caches not to cache private user data.
+
+#### Spam Clicks, Load & Weird Inputs (8 checks)
+- **`concurrency/single-packet-race`** — Lines up 15 raw network requests to hit the server in the same instant to catch double-spends.
+- **`concurrency/double-spend-race`** — Fires rapid bursts at wallet, promo, or checkout routes to catch negative balances or duplicate actions.
+- **`concurrency/missing-rate-limit`** — Sends a quick burst to login/signup routes to verify your app blocks brute-force guessing.
+- **`concurrency/api-load-stability`** — Sends steady traffic across your read routes to measure speed and catch server errors under load.
+- **`chaos/abrupt-tcp-disconnect`** — Drops network connections halfway through an upload to make sure abandoned requests don't crash the server.
+- **`chaos/parser-and-redos-bombs`** — Sends null characters, deeply nested JSON, object-key tricks, and slow search strings to catch parser hangs and 500 crashes.
+- **`chaos/malformed-json-stack-leak`** — Sends broken JSON to API routes to make sure errors don't crash or leak code file paths.
+- **`chaos/unbounded-payload-size`** — Sends oversized 5 MB request bodies to upload/API routes to check if size limits are enforced.
+
+#### Production Box Limits (4 checks)
+- **`cage/read-only-filesystem`** — Flags file writes outside the temporary folder (serverless hosts like Vercel block writing to project folders).
+- **`cage/outbound-api-chaos`** — Simulates failing (`503`/`429`) or stalled external APIs to catch missing timeouts and unhandled crashes.
+- **`cage/n-plus-one-waterfall`** — Counts how many external API calls a single page/API triggers to catch slow request chains.
+- **`cage/memory-and-event-loop`** — Runs a 3-stage traffic wave inside a 512 MB cap to catch memory leaks and event-loop freezes.
+
+#### Real Browser, Phones & Slow Wi-Fi (5 checks)
+- **`browser/page-health-and-hydration`** — Loads public pages in Chrome to catch React mismatch warnings, JS crashes, blank screens, and broken images.
+- **`browser/client-bundle-leaks`** — Scans loaded scripts, page HTML, cookies, and browser storage for accidentally exposed secret keys.
+- **`browser/interactive-ui-chaos`** — Rapidly double-clicks safe buttons to catch frontend crashes and missing double-submit protection.
+- **`browser/mobile-and-network-chaos`** — Checks phone layout width (`390x844`) and verifies pages don't go blank if an API returns `503`.
+- **`browser/client-state-torture`** — Tests full browser storage errors, extreme world timezones, and Slow 3G + 4x slower CPU loading.
+
+</details>
+
+<details>
+<summary><strong>⚙️ See all CLI options & auth JSON format (click to expand)</strong></summary>
+
+#### Commands
+
+- `crashtest run [target]` — Run CrashTest against a Next.js project folder (default `.`).
+- `crashtest list` — Print all 27 check IDs and descriptions.
+- `crashtest mcp` — Start the local MCP server for AI coding tools.
+
+#### `crashtest run` Options
+
+| Option | What it does |
+| :--- | :--- |
+| `-u, --url <url>` | Test an already running `http://` or `https://` URL instead of starting a local server |
+| `--no-server` | Skip starting a local Next.js server (runs static file checks only) |
+| `--force-build` | Always run a fresh `next build` before starting |
+| `-p, --port <number>` | Pick a specific local port for the test server |
+| `--ignore-routes <paths>` | Skip specific routes (example: `/api/reset,/api/internal/*`) |
+| `--only <check-ids>` | Run only the listed check IDs (comma-separated or repeated) |
+| `--allow-remote-load` | Allow heavy load/burst checks against non-local `--url` servers |
+| `--no-browser` | Skip headless Chrome browser tests |
+| `--no-cage` | Turn off the 512 MB memory cap and serverless runtime wrapper |
+| `--cage-memory-mb <mb>` | Change the memory cap (`128` to `8192` MB, default `512`) |
+| `--json` | Print machine-readable JSON results to `stdout` |
+| `--dossier <filePath>` | Save a Markdown Fix List grouped by severity |
+| `--auth-config <path>` | Load `userA`, `userB`, and `ownedRoutes` from a JSON file |
+| `--user-a-header <header>` | Add an auth header for User A (`"Name: Value"`, repeatable) |
+| `--user-b-header <header>` | Add an auth header for User B (`"Name: Value"`, repeatable) |
+| `--owned-route <path>` | Add a private GET route owned by User A (repeatable) |
+
+#### Example `--auth-config` File (`crashtest.auth.json`)
 
 ```json
 {
@@ -72,139 +190,50 @@ Or load identities from a JSON file (`--auth-config ./crashtest.auth.json`):
 ```
 
 ```bash
-npx crashtest run . --auth-config ./crashtest.auth.json --ignore-routes /api/reset --dossier ./FIX_DOSSIER.md
+npx crashtest run . --auth-config ./crashtest.auth.json --dossier ./FIX_DOSSIER.md
 ```
 
-### Targeted Check Re-Runs & Listing
-
-```bash
-# List all 27 registered check IDs, categories, and descriptions
-npx crashtest list
-
-# Quickly verify one or more specific checks after applying a fix
-npx crashtest run . --only auth/idor-cross-account,chaos/parser-and-redos-bombs
-
-# Machine-readable JSON report to stdout (logs routed to stderr)
-npx crashtest run . --json > crashtest-report.json
-
-# Static + security checks only (no local server or Chromium)
-npx crashtest run . --no-server --no-browser
-```
-
-### CLI Options Reference (`crashtest run [target]`)
-
-| Flag | Description |
-| :--- | :--- |
-| `-u, --url <url>` | Audit an already running `http://` or `https://` URL instead of booting a local server |
-| `--no-server` | Skip starting the local Next.js production server (static checks only) |
-| `--force-build` | Force a fresh `next build` before starting the local server |
-| `-p, --port <number>` | Explicit port for the local Next.js server |
-| `--ignore-routes <paths>` | Comma-separated route paths or trailing prefixes (e.g. `/api/reset,/api/internal/*`) excluded from probes |
-| `--only <check-ids>` | Comma-separated or repeatable check IDs to execute |
-| `--allow-remote-load` | Allow load, concurrency, raw-socket, and large-payload checks against non-loopback `--url` targets |
-| `--no-browser` | Skip headless Chromium browser and frontend chaos checks |
-| `--no-cage` | Disable the Serverless Production Cage preload agent and V8 heap cap |
-| `--cage-memory-mb <mb>` | Set the Cage V8 `--max-old-space-size` limit (`128`–`8192`, default `512`) |
-| `--json` | Emit deterministic, redacted JSON audit output to `stdout` |
-| `--dossier <filePath>` | Write a severity-ordered Markdown Fix Dossier with verify commands |
-| `--auth-config <path>` | Load `userA` / `userB` credentials and `ownedRoutes` from JSON |
-| `--user-a-header <header>` | Repeatable `"Name: Value"` auth header for `userA` |
-| `--user-b-header <header>` | Repeatable `"Name: Value"` auth header for `userB` (cross-account IDOR checks) |
-| `--owned-route <path>` | Repeatable private `GET` route owned by `userA` |
+</details>
 
 ---
 
-## Launch-Day Survival Verdict & Exit Codes
+## How the Score Works
 
-CrashTest calculates a `0–100` **Survival Score** from active failures (`critical`: `-45`, `high`: `-15`, `medium`: `-6`, `low`: `-2`):
+CrashTest starts at **100** and subtracts points for failures (`critical`: -45, `high`: -15, `medium`: -6, `low`: -2):
 
-- **`90–100` — `SHIP READY`**
-- **`60–89` — `RISKY`**
-- **`0–59` — `DO NOT SHIP`**
+- 🟢 **`90–100` — `SHIP READY`**: Looks solid and ready for users.
+- 🟡 **`60–89` — `RISKY`**: Works, but has rough edges worth fixing first.
+- 🔴 **`0–59` — `DO NOT SHIP`**: Serious bugs or leaks found that will break in production.
 
-`crashtest run` exits **`1`** whenever any check fails with `critical` or `high` severity (or if cleanup fails), making it a drop-in CI/CD launch gate.
-
----
-
-## Full 27-Check Suite
-
-### 1. Serverless Production Cage (`cage/*`)
-
-| Check ID | What It Tests |
-| :--- | :--- |
-| `cage/read-only-filesystem` | Detects runtime filesystem writes outside `os.tmpdir()` and `.next/` that crash with `EROFS` on Vercel / AWS Lambda. |
-| `cage/outbound-api-chaos` | Injects upstream `503`, `429`, and latency stalls into child `fetch()` calls to catch unhandled `500`s and missing `AbortSignal.timeout()` timeouts. |
-| `cage/n-plus-one-waterfall` | Counts external outbound HTTP/fetch calls per incoming request to flag N+1 API waterfalls. |
-| `cage/memory-and-event-loop` | Drives a 3-phase traffic wave (baseline, concurrent spike, cooldown) inside the V8 heap cap to catch retained memory leaks, OOMs, and event-loop freezes. |
-
-### 2. Raw-Socket Torture, Concurrency & Load (`concurrency/*`, `chaos/*`)
-
-> Note: Load, raw-socket, and payload-bomb checks are **loopback-only** by default (pass `--allow-remote-load` to target remote staging URLs).
-
-| Check ID | What It Tests |
-| :--- | :--- |
-| `concurrency/single-packet-race` | Synchronizes 15 raw `node:net` HTTP/1.1 sockets 1 byte before completion to catch sub-millisecond TOCTOU / double-spend races. |
-| `concurrency/double-spend-race` | Fires concurrent bursts against stateful redemption, wallet, checkout, or order endpoints to detect negative balances or lost-update collisions. |
-| `concurrency/missing-rate-limit` | Bursts authentication/login/signup/OTP endpoints to verify HTTP `429` rate limiting. |
-| `concurrency/api-load-stability` | Runs bounded concurrency bursts across read routes to measure throughput, p99 latency, 5xx errors, and server log crashes. |
-| `chaos/abrupt-tcp-disconnect` | Sends partial HTTP/1.1 bodies and destroys TCP sockets mid-stream (`RST`) to expose unhandled stream crashes and wedged servers. |
-| `chaos/parser-and-redos-bombs` | Sends NUL bytes (`\u0000`), bidi/Unicode strings, 250-level nested JSON, raw `__proto__` / `constructor` prototype-pollution payloads, and ReDoS backtracking bombs. |
-| `chaos/malformed-json-stack-leak` | Fuzzes mutation endpoints with malformed JSON and unexpected types to catch `5xx` crashes and leaked file-path stack traces. |
-| `chaos/unbounded-payload-size` | Probes upload/body routes with oversized payloads against serverless request size limits. |
-
-### 3. Auth, Two-Account IDOR & Boundary Security (`auth/*`)
-
-| Check ID | What It Tests |
-| :--- | :--- |
-| `auth/idor-cross-account` | Compares `userA`, `userB`, and unauthenticated `GET` responses on owned routes for structural cross-account data leaks. |
-| `auth/private-cache-headers` | Audits `Cache-Control`, `CDN-Cache-Control` / `Vercel-CDN-Cache-Control`, and `Vary` headers on authenticated `GET` responses. |
-| `auth/rsc-overfetch-leak` | Scans both HTML `self.__next_f` Flight chunks and `RSC: 1` Flight streams for serialized sensitive backend field names (without logging raw values). |
-| `auth/unprotected-server-actions` | Statically inspects Next.js `"use server"` files and exported Server Actions for missing session/authentication checks. |
-| `auth/open-admin-routes` | Probes discovered admin pages and APIs unauthenticated for exposed `2xx` responses. |
-| `auth/unverified-webhooks` | Sends unsigned payloads to Stripe/payment/webhook endpoints to detect missing cryptographic signature verification. |
-| `auth/fail-open-proxy-bypass` | Tests Next.js proxy/middleware matcher edge cases and bypass headers (e.g., `x-middleware-subrequest`, path variants) against protected routes. |
-
-### 4. Headless Chromium Browser Torture (`browser/*`)
-
-| Check ID | What It Tests |
-| :--- | :--- |
-| `browser/page-health-and-hydration` | Renders public pages in Chromium to catch React hydration mismatches, uncaught JS exceptions, `console.error`, blank screens, `5xx` assets, and broken images. |
-| `browser/client-bundle-leaks` | Scans loaded JS/CSS chunks, HTML/RSC Flight payloads, `localStorage`/`sessionStorage`, and cookies for exposed secret signatures. |
-| `browser/interactive-ui-chaos` | Rage-clicks safe enabled buttons to uncover `5xx` handler crashes, uncaught frontend errors, and missing double-submit guards. |
-| `browser/mobile-and-network-chaos` | Tests `390x844` mobile horizontal overflow and verifies pages survive injected API `503` outages without crashing to a blank screen. |
-| `browser/client-state-torture` | Injects `localStorage`/`sessionStorage` `QuotaExceededError`, tests `Pacific/Kiritimati` (`UTC+14`) & `Pacific/Honolulu` (`UTC-10`) timezone hydration traps, and throttles Chromium to Slow-3G + 4x CPU. |
-
-### 5. Static Discovery & Security Config (`config/*`)
-
-| Check ID | What It Tests |
-| :--- | :--- |
-| `config/workspace-sanity` | Verifies target repository access, Next.js project discovery, and runner health. |
-| `config/leaked-client-secrets` | Scans `NEXT_PUBLIC_*` environment variables for server-only secret names or credential values. |
-| `config/cors-and-headers` | Audits wildcard CORS with credentials, `X-Powered-By` disclosure, and missing HTTP security headers (`HSTS`, `CSP`, `X-Content-Type-Options`, etc.). |
+> `crashtest run` exits with code **`1`** whenever any `critical` or `high` check fails, so CI pipelines block broken deploys automatically.
 
 ---
 
-## MCP Setup (`crashtest mcp`)
+## Let Your AI Fix Bugs Automatically (`crashtest mcp`)
 
-CrashTest includes a local **Model Context Protocol (MCP)** server over `stdio` so AI coding agents can run an autonomous **audit -> fix -> targeted verify** loop against your Next.js app.
+Hook CrashTest into **Claude Code**, **Cursor**, or **Antigravity**. Then simply ask your AI:
+> *"Run CrashTest on this repo, fix what fails, and verify each fix."*
 
-Exposed MCP tools:
-- `crashtest_discover` — inspect Next.js router type, pages, API routes, Server Actions, proxy file, and env key names.
-- `crashtest_list_checks` — list all 27 check IDs, categories, and descriptions.
-- `crashtest_audit` — run a full or filtered (`onlyChecks`) loopback-safe audit and return both structured JSON and a Markdown Fix Dossier.
-- `crashtest_verify_check` — re-run a single `checkId` after editing code to verify the fix quickly.
+Your AI gets 4 built-in tools (`crashtest_discover`, `crashtest_list_checks`, `crashtest_audit`, `crashtest_verify_check`) so it can audit, edit code, and re-test each bug on its own.
 
-All diagnostic/server logs are strictly routed to `stderr`; `stdout` carries pure JSON-RPC frames.
-
-### Claude Code
-
-Add via CLI:
+**Claude Code** (1-line CLI or `.mcp.json`):
 
 ```bash
 claude mcp add crashtest -- npx -y crashtest mcp
 ```
 
-Or add `.mcp.json` to your project root:
+```json
+{
+  "mcpServers": {
+    "crashtest": {
+      "command": "npx",
+      "args": ["-y", "crashtest", "mcp"]
+    }
+  }
+}
+```
+
+**Cursor** (`.cursor/mcp.json`):
 
 ```json
 {
@@ -217,24 +246,7 @@ Or add `.mcp.json` to your project root:
 }
 ```
 
-### Cursor
-
-Add `.cursor/mcp.json` in your repository (or `~/.cursor/mcp.json` globally):
-
-```json
-{
-  "mcpServers": {
-    "crashtest": {
-      "command": "npx",
-      "args": ["-y", "crashtest", "mcp"]
-    }
-  }
-}
-```
-
-### Antigravity
-
-Add to `~/.gemini/config/mcp_config.json`:
+**Antigravity** (`~/.gemini/config/mcp_config.json`):
 
 ```json
 {
@@ -249,9 +261,9 @@ Add to `~/.gemini/config/mcp_config.json`:
 
 ---
 
-## GitHub Actions CI Launch Gate
+## Auto-Check Every Pull Request (GitHub Actions)
 
-Fail pull requests automatically whenever `critical` or `high` production blockers are detected, and upload `FIX_DOSSIER.md` as a build artifact:
+Drop this into `.github/workflows/crashtest.yml` to block PRs with serious bugs and save a Fix List on every run:
 
 ```yaml
 name: CrashTest Launch Gate
@@ -267,31 +279,24 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
 
-      - name: Build Next.js production bundle
-        run: npm run build
-
-      - name: Install Playwright Chromium for browser checks
-        run: npx playwright install --with-deps chromium
-
-      - name: Run CrashTest Launch-Day Audit
+      - name: Run CrashTest
         run: |
           npx -y crashtest run . \
             --ignore-routes /api/health,/api/reset \
             --dossier ./FIX_DOSSIER.md
 
-      - name: Upload CrashTest Fix Dossier
+      - name: Upload Fix List
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -299,5 +304,3 @@ jobs:
           path: ./FIX_DOSSIER.md
           if-no-files-found: ignore
 ```
-
-Add `--user-a-header`, `--user-b-header`, and `--owned-route` backed by GitHub Actions secrets when running two-account IDOR checks in CI.
