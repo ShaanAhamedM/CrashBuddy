@@ -644,7 +644,7 @@ describe('Step 4B checks integration against test-fixtures/victim-app', () => {
 
         const failed = results.filter((result) => !result.passed);
         const passed = results.filter((result) => result.passed && result.skipped !== true);
-        expect(failed).toHaveLength(10);
+        expect(failed).toHaveLength(14);
         expect(passed).toHaveLength(2);
 
         const resetAfter = await fetch(`${server.url}/api/reset`, { method: 'POST' });

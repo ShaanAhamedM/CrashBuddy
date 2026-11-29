@@ -26,6 +26,7 @@ export interface VictimStore {
   users: Record<string, VictimUser>;
   orders: Record<string, VictimOrder>;
   walletBalance: number;
+  userBalances: Record<string, number>;
   coupons: Record<string, VictimCoupon>;
   loginAttempts: number;
   feedbacks: string[];
@@ -84,6 +85,7 @@ function createInitialStore(): VictimStore {
       },
     },
     walletBalance: 100,
+    userBalances: {},
     coupons: {
       SAVE50: {
         code: 'SAVE50',

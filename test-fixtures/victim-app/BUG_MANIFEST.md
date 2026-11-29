@@ -84,3 +84,18 @@ This app (`test-fixtures/victim-app`) is a deliberately vulnerable Next.js App R
 - **Where:** `GET /api/external-pricing` (`src/app/api/external-pricing/route.ts`)
 - **Bug Type:** External Outbound Fault Vulnerability (`cage`)
 - **How to Trigger:** Calls `fetch('https://pricing.crashtest.invalid/v1/rates')` with no `AbortSignal.timeout()` and no `!res.ok` HTTP status guard. Falls back when offline in local dev, but stalls for the full upstream timeout under latency injection and crashes with an unhandled HTTP `500 TypeError` when upstream returns `503` or `429`.
+
+## Bug 16: RSC Flight Wire Over-Fetch Leak
+- **Where:** `/account-preview` (`src/app/account-preview/page.tsx` + `src/components/AccountPreviewCard.tsx`)
+- **Bug Type:** Over-Fetched Server-Only Fields in Client RSC Stream (`auth`)
+- **How to Trigger:** Request `/account-preview` or fetch with `RSC: 1`. Even though the UI only displays `user.name`, the Server Component serializes the full database user object (including `passwordHash` and `stripeCustomerId`) into the public RSC Flight stream.
+
+## Bug 17: Null-Byte & Deep-JSON Parser Crash
+- **Where:** `POST /api/search-notes` (`src/app/api/search-notes/route.ts`)
+- **Bug Type:** Input Validation / Parser 500 Crash (`chaos`)
+- **How to Trigger:** Send `POST /api/search-notes` with a JSON string containing `\u0000` (Postgres UTF-8 0x00 crash) or nesting depth > 100. The endpoint crashes with HTTP `500`.
+
+## Bug 18: Unhandled `localStorage` Quota Crash
+- **Where:** `/preferences` (`src/app/preferences/page.tsx`)
+- **Bug Type:** Unguarded Client Web Storage Write (`browser`)
+- **How to Trigger:** Visit `/preferences` in a browser whose `localStorage` is full (`QuotaExceededError` on `setItem`). The unguarded `localStorage.setItem` call inside `useEffect` throws an uncaught `QuotaExceededError`.
