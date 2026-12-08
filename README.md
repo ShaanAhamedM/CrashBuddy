@@ -59,6 +59,8 @@ npx crashtest run . --dossier ./FIX_DOSSIER.md
 
 CrashTest creates `FIX_DOSSIER.md` with every bug sorted from biggest to smallest, exact broken files and routes, plain-English fix steps, and re-test commands.
 
+Each fix comes with a re-check command. It repeats `--auth-config` and `--url`, but never your `--user-a-header` / `--user-b-header` values (they are secrets), so add those back yourself when re-checking an auth issue.
+
 Drop `FIX_DOSSIER.md` into **Cursor, Claude Code, Antigravity, or ChatGPT** and say:
 
 > *"Fix every issue in `FIX_DOSSIER.md` and run the re-check command after each fix."*
@@ -83,13 +85,15 @@ Your AI runs CrashTest, reads the full list of issues, edits your code, and re-r
 - 📦 **Memory Leaks & Outside Outages** — Your app freezing up when lots of people visit, writing files where cloud hosts block them, or crashing when an outside API (like Stripe or OpenAI) is slow or down.
 - 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
 
+> ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashTest sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
+
 > 🔒 **Your secrets stay private:** CrashTest automatically hides real passwords, cookies, and API keys so they never get printed or saved into `FIX_DOSSIER.md`.
 
 ---
 
 ## Quick Start
 
-1. Install the test browser once (needs **Node 20+**):
+1. Install the test browser once (needs **Node 20.11+**):
 
 ```bash
 npx playwright install chromium
@@ -124,7 +128,7 @@ Alongside your full bug list, CrashTest gives a quick **0–100 Launch Score** a
 - 🟡 **`60–89` (`RISKY`)** — Works, but fix a few bumps first.
 - 🔴 **`0–59` (`DO NOT SHIP`)** — Big bugs found; fix the list above before launching.
 
-**Launch Gate (for CI):** CrashTest exits with an error, so your pipeline stops, when any **critical** or **high** issue is found, or when the verdict is `DO NOT SHIP`.
+**Launch Gate (for CI):** CrashTest exits with an error, so your pipeline stops, when any **critical** or **high** issue is found, or when the verdict is `DO NOT SHIP`. It also exits with an error if the browser or app could not be shut down cleanly.
 
 ---
 
@@ -148,3 +152,9 @@ claude mcp add crashtest -- npx -y crashtest mcp
   }
 }
 ```
+
+---
+
+## Learn More
+
+The full handbook (how every part works, the 27 checks in detail, the Cage, development rules, how to add a check, and known limitations) is in [`docs/project-guide.md`](docs/project-guide.md).
