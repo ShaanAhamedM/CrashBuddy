@@ -22,7 +22,7 @@ const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'auth/unverified-webhooks':
     'Sends unsigned payloads to payment webhook endpoints to detect missing signature checks.',
   'auth/fail-open-proxy-bypass':
-    'Tests Next.js proxy/middleware bypass headers and matcher fail-open edge cases.',
+    'Replays routes that answer 401/403/redirect with spoofable bypass headers (including ones your proxy/middleware reads) to catch fail-open auth.',
   'auth/rsc-overfetch-leak':
     'Audits Next.js HTML Flight chunks and RSC: 1 streams for serialized sensitive backend fields.',
   'auth/idor-cross-account':
