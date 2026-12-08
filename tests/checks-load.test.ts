@@ -1,4 +1,4 @@
-import { createServer, type RequestListener, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { registerDefaultChecks } from '../src/checks/index.js';
@@ -18,28 +18,9 @@ import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextj
 import type { CheckContext, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
+import { cleanupMockServers, startMockServer, trackMockServer } from './helpers/mock-server.js';
 
 const VICTIM_APP_DIR = resolve(import.meta.dirname, '..', 'test-fixtures', 'victim-app');
-const activeMockServers: Server[] = [];
-
-async function startMockServer(
-  handler: RequestListener,
-): Promise<{ readonly server: Server; readonly url: string }> {
-  const server = createServer(handler);
-  activeMockServers.push(server);
-  const port = await new Promise<number>((resolvePort, rejectPort) => {
-    server.once('error', rejectPort);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr === null || typeof addr !== 'object') {
-        rejectPort(new Error('Expected TCP server address'));
-        return;
-      }
-      resolvePort(addr.port);
-    });
-  });
-  return { server, url: `http://127.0.0.1:${port}` };
-}
 
 function makeDiscovery(
   rootDir: string,
@@ -63,15 +44,7 @@ function findResult(results: readonly CheckResult[], id: string): CheckResult {
 }
 
 afterEach(async () => {
-  while (activeMockServers.length > 0) {
-    const server = activeMockServers.pop();
-    if (server !== undefined && server.listening) {
-      await new Promise<void>((resolveClose) => {
-        server.close(() => resolveClose());
-        server.closeAllConnections();
-      });
-    }
-  }
+  await cleanupMockServers();
   await cleanupTempDirs();
 });
 
@@ -443,7 +416,7 @@ describe('concurrency, rate-limit, payload, and load checks against mock servers
   it('unbounded-payload-size handles 413, redirects, multi-method PUT, and servers that omit 100 Continue', async () => {
     // 1. Server that rejects POST with 413, redirects auth-protected route with 307, and does NOT emit 100 Continue on PUT.
     const server = createServer();
-    activeMockServers.push(server);
+    trackMockServer(server);
 
     // Override checkContinue without calling res.writeContinue() to prove RFC 9110 fallback works!
     server.on('checkContinue', (req, res) => {

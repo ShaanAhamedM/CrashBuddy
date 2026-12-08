@@ -7,31 +7,19 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
 import { runAudit, type AuditRunOptions, type AuditRunResult } from '../src/core/audit-runner.js';
 import { quoteShellArgIfNeeded } from '../src/core/format-dossier.js';
 import { createCrashTestMcpServer, installStdioStdoutGuard } from '../src/mcp/server.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
+import { isPlainRecord, parseJsonRecord } from './helpers/json.js';
 
 const execFileAsync = promisify(execFile);
 const ROOT_DIR = resolve(import.meta.dirname, '..');
 const VICTIM_APP_DIR = resolve(ROOT_DIR, 'test-fixtures', 'victim-app');
 const DIST_CLI_PATH = resolve(ROOT_DIR, 'dist', 'cli.js');
-const TSUP_CLI_PATH = resolve(ROOT_DIR, 'node_modules', 'tsup', 'dist', 'cli-default.js');
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseJsonRecord(jsonText: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(jsonText);
-  if (!isPlainRecord(parsed)) {
-    throw new Error('Expected JSON object.');
-  }
-  return parsed;
-}
 
 function extractTextBlocks(result: unknown): readonly string[] {
   if (!isPlainRecord(result)) {
@@ -100,10 +88,6 @@ afterEach(async () => {
     }
   }
 });
-
-beforeAll(async () => {
-  await execFileAsync(process.execPath, [TSUP_CLI_PATH], { cwd: ROOT_DIR });
-}, 30_000);
 
 describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
   it('lists tools and executes crashtest_list_checks, crashtest_discover, crashtest_verify_check, and loopback-enforced crashtest_audit', async () => {

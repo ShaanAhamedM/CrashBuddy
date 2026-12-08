@@ -1,4 +1,3 @@
-import { createServer, type RequestListener, type Server } from 'node:http';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clientBundleLeaksCheck } from '../src/checks/browser/client-bundle-leaks.js';
@@ -23,30 +22,10 @@ import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextj
 import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
 import type { CheckContext, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
+import { cleanupMockServers, startMockServer } from './helpers/mock-server.js';
 
 const VICTIM_APP_DIR = resolve(import.meta.dirname, '..', 'test-fixtures', 'victim-app');
-const activeMockServers: Server[] = [];
 const activeSessions: BrowserSession[] = [];
-
-async function startMockServer(
-  handler: RequestListener,
-): Promise<{ readonly server: Server; readonly url: string }> {
-  const server = createServer(handler);
-  activeMockServers.push(server);
-  const port = await new Promise<number>((resolvePort, rejectPort) => {
-    server.once('error', rejectPort);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr === null || typeof addr !== 'object') {
-        rejectPort(new Error('Expected TCP server address'));
-        return;
-      }
-      resolvePort(addr.port);
-    });
-  });
-
-  return { server, url: `http://127.0.0.1:${String(port)}` };
-}
 
 function makeMockDiscovery(
   routes: readonly string[],
@@ -106,17 +85,7 @@ afterEach(async () => {
       await session.close();
     }
   }
-  while (activeMockServers.length > 0) {
-    const server = activeMockServers.pop();
-    if (server !== undefined && server.listening) {
-      await new Promise<void>((resolveClose) => {
-        server.close(() => {
-          resolveClose();
-        });
-        server.closeAllConnections();
-      });
-    }
-  }
+  await cleanupMockServers();
 });
 
 describe('Step 4C helpers: hydration detection, secret redaction, and route selection', () => {

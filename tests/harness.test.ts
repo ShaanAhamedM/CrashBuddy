@@ -7,14 +7,11 @@ import { ServerLogSpy } from '../src/harness/log-spy.js';
 import { ensureNextProductionBuild, resolveNextCommand } from '../src/harness/next-build.js';
 import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextjs-server.js';
 import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
+import { isPlainRecord } from './helpers/json.js';
 
 const VICTIM_APP_DIR = resolve(import.meta.dirname, '..', 'test-fixtures', 'victim-app');
 const tempDirs: string[] = [];
 const activeHttpServers: HttpServer[] = [];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -319,8 +316,8 @@ describe('startNextJsServer', () => {
         expect(feedbackResponse.status).toBe(500);
 
         const rawPayload: unknown = await feedbackResponse.json();
-        expect(isRecord(rawPayload)).toBe(true);
-        if (isRecord(rawPayload)) {
+        expect(isPlainRecord(rawPayload)).toBe(true);
+        if (isPlainRecord(rawPayload)) {
           expect(typeof rawPayload['error']).toBe('string');
           expect(typeof rawPayload['stack']).toBe('string');
         }

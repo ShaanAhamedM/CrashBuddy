@@ -1,4 +1,3 @@
-import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer as createTcpServer, Socket, type Server as TcpServer } from 'node:net';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -44,11 +43,12 @@ import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextj
 import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
 import type { CheckContext, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
+import { cleanupMockServers, startMockServer } from './helpers/mock-server.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '..');
 const VICTIM_APP_DIR = resolve(ROOT_DIR, 'test-fixtures', 'victim-app');
 
-const activeServers: Array<HttpServer | TcpServer> = [];
+const activeTcpServers: TcpServer[] = [];
 const tempDirs: string[] = [];
 
 function findResult(results: readonly CheckResult[], id: string): CheckResult {
@@ -57,32 +57,6 @@ function findResult(results: readonly CheckResult[], id: string): CheckResult {
     throw new Error(`Missing check result for "${id}".`);
   }
   return item;
-}
-
-async function startMockHttpServer(
-  handler: (
-    req: import('node:http').IncomingMessage,
-    res: import('node:http').ServerResponse,
-  ) => void | Promise<void>,
-): Promise<{ readonly url: string }> {
-  const server = createHttpServer((req, res) => {
-    void Promise.resolve(handler(req, res));
-  });
-  activeServers.push(server);
-
-  const port = await new Promise<number>((resolvePort, rejectPort) => {
-    server.once('error', rejectPort);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr === null || typeof addr !== 'object') {
-        rejectPort(new Error('Expected TCP server address.'));
-        return;
-      }
-      resolvePort(addr.port);
-    });
-  });
-
-  return { url: `http://127.0.0.1:${port}` };
 }
 
 async function startRawTcpServer(
@@ -108,7 +82,7 @@ async function startRawTcpServer(
     }
     return origClose(cb);
   }) as typeof server.close;
-  activeServers.push(server);
+  activeTcpServers.push(server);
 
   const port = await new Promise<number>((resolvePort, rejectPort) => {
     server.once('error', rejectPort);
@@ -177,8 +151,10 @@ function makePageDiscovery(
 }
 
 afterEach(async () => {
-  while (activeServers.length > 0) {
-    const srv = activeServers.pop();
+  await cleanupMockServers();
+
+  while (activeTcpServers.length > 0) {
+    const srv = activeTcpServers.pop();
     if (srv !== undefined && srv.listening) {
       await new Promise<void>((resolveClose) => srv.close(() => resolveClose()));
     }
@@ -214,7 +190,7 @@ describe('Step 8 raw-socket checks', () => {
     );
 
     let balance = 100;
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       await readRequestBody(req);
       if (balance < 25) {
         res.writeHead(400, { 'content-type': 'application/json' });
@@ -265,7 +241,7 @@ describe('Step 8 raw-socket checks', () => {
     const dsSentCodes = new Set<string>();
     let phase: 'sp' | 'ds' = 'sp';
 
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       const rawBody = await readRequestBody(req);
       const parsed: unknown = JSON.parse(rawBody);
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -333,7 +309,7 @@ describe('Step 8 raw-socket checks', () => {
     const serverLogs = new ServerLogSpy();
     let sawResetError = false;
 
-    const { url } = await startMockHttpServer((req, res) => {
+    const { url } = await startMockServer((req, res) => {
       if (req.url === '/') {
         res.writeHead(200);
         res.end('healthy');
@@ -363,7 +339,7 @@ describe('Step 8 raw-socket checks', () => {
 
     // Simulate a server handler emitting an unhandled stream error on abrupt disconnect.
     const crashLogs = new ServerLogSpy();
-    const { url: crashUrl } = await startMockHttpServer((req, res) => {
+    const { url: crashUrl } = await startMockServer((req, res) => {
       if (req.url === '/') {
         res.writeHead(200);
         res.end('ok');
@@ -394,7 +370,7 @@ describe('Step 8 parser, ReDoS, and RSC over-fetch checks', () => {
   it('flags null-byte 500s, persistent prototype pollution, and ReDoS stalls while ignoring harmless echo endpoints', async () => {
     let protoPollutedState = false;
 
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       const rawUrl = req.url ?? '/';
       const pathname = new URL(rawUrl, 'http://127.0.0.1').pathname;
 
@@ -491,7 +467,7 @@ describe('Step 8 parser, ReDoS, and RSC over-fetch checks', () => {
     ].join('\n');
     expect(extractSensitiveFlightFieldsFromFlight(cleanFlight)).toEqual([]);
 
-    const { url } = await startMockHttpServer((req, res) => {
+    const { url } = await startMockServer((req, res) => {
       if (req.url === '/safe') {
         if (req.headers['rsc'] === '1') {
           res.writeHead(200, { 'content-type': 'text/x-component' });
@@ -711,7 +687,7 @@ describe('Step 8 review regression tests', () => {
     }
     expect(wrappedLogs.getLines()).toHaveLength(10);
 
-    const { url } = await startMockHttpServer((req, res) => {
+    const { url } = await startMockServer((req, res) => {
       if (req.url === '/') {
         res.writeHead(200);
         res.end('ok');
@@ -793,7 +769,7 @@ describe('Step 8 review regression tests', () => {
 
     // A Pages Router / HTML endpoint that ignores `RSC: 1` and returns `text/html` containing inline JS
     // must NOT false-positive.
-    const { url } = await startMockHttpServer((_req, res) => {
+    const { url } = await startMockServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(
         '<html><body><script>window.__DOCS__ = {"passwordHash": "not-rsc-flight", "secretKey": "demo"};</script></body></html>',
@@ -851,7 +827,7 @@ describe('Step 8 review regression tests', () => {
     //    must NOT false-positive.
     let coldGetHits = 0;
     const savedHistory: string[] = [];
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       if (pathname === '/api/history') {
         const raw = await readRequestBody(req);
@@ -915,7 +891,7 @@ describe('Step 8 review regression tests', () => {
     async () => {
       const largeValidBundle = `/* ${'x'.repeat(180 * 1024)} */\ndocument.getElementById('app').textContent = 'Hydrated Large Bundle';\n`;
 
-      const { url } = await startMockHttpServer((req, res) => {
+      const { url } = await startMockServer((req, res) => {
         if (req.url === '/session-crash') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
           res.end(

@@ -1,35 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
-
-const createdDirs: string[] = [];
-
-async function createTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'crashtest-discovery-'));
-  createdDirs.push(dir);
-  return dir;
-}
-
-async function writeFixtureFiles(
-  root: string,
-  files: Record<string, string>,
-): Promise<void> {
-  for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = join(root, relPath);
-    await mkdir(dirname(fullPath), { recursive: true });
-    await writeFile(fullPath, content, 'utf8');
-  }
-}
+import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 
 afterEach(async () => {
-  while (createdDirs.length > 0) {
-    const dir = createdDirs.pop();
-    if (dir !== undefined) {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }
+  await cleanupTempDirs();
 });
 
 describe('discoverNextJsProject', () => {

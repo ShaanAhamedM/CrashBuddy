@@ -30,20 +30,9 @@ import type { AuthConfig } from '../src/types/auth.js';
 import type { CheckPlugin, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
+import { parseJsonRecord } from './helpers/json.js';
 
 const VICTIM_APP_DIR = resolve(import.meta.dirname, '..', 'test-fixtures', 'victim-app');
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseJsonRecord(jsonText: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(jsonText);
-  if (!isPlainRecord(parsed)) {
-    throw new Error('Expected JSON object.');
-  }
-  return parsed;
-}
 
 afterEach(async () => {
   await cleanupTempDirs();

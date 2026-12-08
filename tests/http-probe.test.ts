@@ -1,4 +1,3 @@
-import { createServer, type RequestListener, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   materializeRoutePath,
@@ -9,35 +8,10 @@ import {
 import { isRouteIgnored, parseIgnoreRoutesOption } from '../src/checks/route-filter.js';
 import type { CheckContext } from '../src/types/check.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
-
-const activeServers: Server[] = [];
-
-async function startTestServer(
-  handler: RequestListener,
-): Promise<{ readonly server: Server; readonly url: string }> {
-  const server = createServer(handler);
-  activeServers.push(server);
-  const port = await new Promise<number>((resolvePort, rejectPort) => {
-    server.once('error', rejectPort);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr === null || typeof addr !== 'object') {
-        rejectPort(new Error('Expected TCP address'));
-        return;
-      }
-      resolvePort(addr.port);
-    });
-  });
-  return { server, url: `http://127.0.0.1:${port}` };
-}
+import { cleanupMockServers, startMockServer } from './helpers/mock-server.js';
 
 afterEach(async () => {
-  while (activeServers.length > 0) {
-    const server = activeServers.pop();
-    if (server !== undefined && server.listening) {
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-    }
-  }
+  await cleanupMockServers();
 });
 
 describe('resolveSafeProbeUrl and materializeRoutePath', () => {
@@ -99,7 +73,7 @@ describe('probeHttp safety guards', () => {
 
   it('caps oversized streaming bodies, sends connection: close, and aborts hanging servers on timeout', async () => {
     let seenConnectionHeader: string | undefined;
-    const { url } = await startTestServer((req, res) => {
+    const { url } = await startMockServer((req, res) => {
       seenConnectionHeader = req.headers['connection'];
       if (req.url === '/large') {
         res.writeHead(200, { 'content-type': 'text/plain' });

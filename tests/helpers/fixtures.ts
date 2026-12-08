@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path';
 
 const createdDirs: string[] = [];
 
-export async function createTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'crashtest-fixture-'));
+export async function createTempDir(prefix: string = 'crashtest-fixture-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
   createdDirs.push(dir);
   return dir;
 }

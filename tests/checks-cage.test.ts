@@ -1,11 +1,6 @@
 import { constants as fsConstants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import {
-  createServer as createHttpServer,
-  request as httpRequest,
-  type IncomingMessage,
-  type Server as HttpServer,
-} from 'node:http';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -53,18 +48,15 @@ import type {
 } from '../src/types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../src/types/discovery.js';
+import { isPlainRecord } from './helpers/json.js';
+import { cleanupMockServers, startMockServer } from './helpers/mock-server.js';
 
 const ROOT_DIR = resolve(import.meta.dirname, '..');
 const VICTIM_APP_DIR = resolve(ROOT_DIR, 'test-fixtures', 'victim-app');
 const CAGE_AGENT_PATH = resolve(ROOT_DIR, 'dist', 'cage-agent.mjs');
 
-const activeServers: HttpServer[] = [];
 const tempDirs: string[] = [];
 const controllersToCleanup: CageController[] = [];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function findResult(results: readonly CheckResult[], id: string): CheckResult {
   const found = results.find((item) => item.id === id);
@@ -72,29 +64,6 @@ function findResult(results: readonly CheckResult[], id: string): CheckResult {
     throw new Error(`Missing check result for "${id}"`);
   }
   return found;
-}
-
-async function startMockHttpServer(
-  handler: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void | Promise<void>,
-): Promise<{ readonly url: string }> {
-  const server = createHttpServer((req, res) => {
-    void Promise.resolve(handler(req, res));
-  });
-  activeServers.push(server);
-
-  const port = await new Promise<number>((resolvePort, rejectPort) => {
-    server.once('error', rejectPort);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr === null || typeof addr !== 'object') {
-        rejectPort(new Error('Expected TCP address from mock HTTP server.'));
-        return;
-      }
-      resolvePort(addr.port);
-    });
-  });
-
-  return { url: `http://127.0.0.1:${port}` };
 }
 
 function makeApiDiscovery(
@@ -115,13 +84,7 @@ function makeApiDiscovery(
 }
 
 afterEach(async () => {
-  while (activeServers.length > 0) {
-    const srv = activeServers.pop();
-    if (srv !== undefined && srv.listening) {
-      srv.closeAllConnections();
-      await new Promise<void>((resolveClose) => srv.close(() => resolveClose()));
-    }
-  }
+  await cleanupMockServers();
 
   while (controllersToCleanup.length > 0) {
     const ctrl = controllersToCleanup.pop();
@@ -423,8 +386,8 @@ describe('Step 7 Launch Survival Score & Verdict banners', () => {
     };
 
     const jsonParsed: unknown = JSON.parse(formatJsonAuditReport(audit));
-    expect(isRecord(jsonParsed)).toBe(true);
-    if (isRecord(jsonParsed)) {
+    expect(isPlainRecord(jsonParsed)).toBe(true);
+    if (isPlainRecord(jsonParsed)) {
       expect(jsonParsed['survivalScore']).toBe(55);
       expect(jsonParsed['verdict']).toBe('DO NOT SHIP');
       expect(jsonParsed['cageTelemetry']).toEqual(cageTelemetry);
@@ -477,7 +440,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
     const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
     controllersToCleanup.push(cage);
 
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       const emitCount = pathname === '/api/high-n1' ? 11 : pathname === '/api/med-n1' ? 8 : 2;
       for (let i = 0; i < emitCount; i += 1) {
@@ -809,7 +772,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     });
 
     // Loopback http.get must bypass interception completely.
-    const { url: loopbackUrl } = await startMockHttpServer((_req, res) => {
+    const { url: loopbackUrl } = await startMockServer((_req, res) => {
       res.writeHead(200);
       res.end('local-ok');
     });
@@ -887,7 +850,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
       resolveServerSawAfterReal = resolveReady;
     });
 
-    const { url: mockUpstreamUrl } = await startMockHttpServer((req, res) => {
+    const { url: mockUpstreamUrl } = await startMockServer((req, res) => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       if (pathname === '/after-real') {
         resolveServerSawAfterReal?.();
@@ -1051,7 +1014,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     }
     expect(wrappedLogs.getCrashIndicators()).toHaveLength(4);
 
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       if (pathname === '/api/wrapped-crash') {
         const mode = cage.getCurrentChaosMode();
@@ -1193,7 +1156,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     controllersToCleanup.push(cage);
 
     let coldStartHits = 0;
-    const { url } = await startMockHttpServer(async (req, res) => {
+    const { url } = await startMockServer(async (req, res) => {
       const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
       if (pathname === '/api/cold-start') {
         coldStartHits += 1;
