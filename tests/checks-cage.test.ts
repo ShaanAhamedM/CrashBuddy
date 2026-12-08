@@ -10,7 +10,7 @@ import {
   analyzeCageMemoryWave,
   memoryAndEventLoopCheck,
 } from '../src/checks/cage/memory-and-event-loop.js';
-import { nPlusOneWaterfallCheck } from '../src/checks/cage/n-plus-one-waterfall.js';
+import { nPlusOneWaterfallCheck, normalizeOutboundPath } from '../src/checks/cage/n-plus-one-waterfall.js';
 import { outboundApiChaosCheck } from '../src/checks/cage/outbound-api-chaos.js';
 import {
   isAllowedServerlessFsPath,
@@ -474,7 +474,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
     });
     expect(highRes.passed).toBe(false);
     expect(highRes.severity).toBe('high');
-    expect(highRes.evidence).toContain('/api/high-n1 triggered 11 outbound calls');
+    expect(highRes.evidence).toContain('/api/high-n1 repeated the same outbound call 11 times (GET api.vendor.invalid/v1/item/:id (x11))');
 
     const medRes = await nPlusOneWaterfallCheck.run({
       targetPath: projectDir,
@@ -486,7 +486,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
     });
     expect(medRes.passed).toBe(false);
     expect(medRes.severity).toBe('medium');
-    expect(medRes.evidence).toContain('/api/med-n1 triggered 8 outbound calls');
+    expect(medRes.evidence).toContain('/api/med-n1 repeated the same outbound call 8 times');
 
     const safeRes = await nPlusOneWaterfallCheck.run({
       targetPath: projectDir,
@@ -498,6 +498,56 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
     });
     expect(safeRes.passed).toBe(true);
     expect(safeRes.severity).toBe('info');
+  });
+
+  it('does not call many DIFFERENT outbound calls an N+1; only repeats of the same call count', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-nplus1-distinct-'));
+    tempDirs.push(projectDir);
+    const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
+    controllersToCleanup.push(cage);
+
+    const distinctPaths = [
+      'users', 'orders', 'products', 'prices', 'stock', 'reviews',
+      'shipping', 'taxes', 'coupons', 'banners', 'menus', 'settings',
+    ];
+    const { url } = await startMockServer(async (_req, res) => {
+      for (const name of distinctPaths) {
+        await appendFile(
+          cage.telemetryPath,
+          `${JSON.stringify({
+            type: 'outbound',
+            ts: Date.now(),
+            method: 'GET',
+            host: 'api.vendor.invalid',
+            path: `/v1/${name}`,
+            chaosMode: 'passthrough',
+            aborted: false,
+            durationMs: 5,
+            status: 200,
+          })}\n`,
+          'utf8',
+        );
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+
+    const result = await nPlusOneWaterfallCheck.run({
+      targetPath: projectDir,
+      localUrl: url,
+      cage,
+      ignoredRoutes: ['/'],
+      discoveredRoutes: ['/api/dashboard'],
+      discovery: makeApiDiscovery([{ path: '/api/dashboard', methods: ['GET'] }], projectDir),
+    });
+    expect(result.passed).toBe(true);
+    expect(result.severity).toBe('info');
+    expect(result.summary).toContain('max 1 repeat(s) of the same call per request');
+
+    expect(normalizeOutboundPath('/v1/item/42')).toBe('/v1/item/:id');
+    expect(normalizeOutboundPath('/v1/item/3f2504e0-4f89-41d3-9a0c-0305e82c3301/lines')).toBe('/v1/item/:id/lines');
+    expect(normalizeOutboundPath('/v1/users/abcdef0123456789')).toBe('/v1/users/:id');
+    expect(normalizeOutboundPath('/v1/users/me')).toBe('/v1/users/me');
   });
 
   it('passes cage/outbound-api-chaos for a resilient route using AbortSignal.timeout() and graceful 503/429 handling, and resets chaos mode', async () => {
@@ -655,8 +705,8 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
 
       // Forbidden writes inside projectDir (even though projectDir itself lives inside os.tmpdir()!).
       writeSync(join(projectDir, 'uploads', 'direct.json'));
-      copySync('/tmp/src.bin', join(projectDir, 'public', 'copied.bin'));
-      renameSync('/tmp/src.bin', join(projectDir, 'uploads', 'moved.bin'));
+      copySync(join(realpathSync(tmpdir()), 'src.bin'), join(projectDir, 'public', 'copied.bin'));
+      renameSync(join(realpathSync(tmpdir()), 'src.bin'), join(projectDir, 'uploads', 'moved.bin'));
     }
 
     expect(violations.map((v) => `${v.op}:${v.targetPath}`)).toEqual([
@@ -674,6 +724,88 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     }
     expect(isAllowedServerlessFsPath('uploads/bad.json', projectDir)).toBe(false);
     expect(isAllowedServerlessFsPath(join(projectDir, 'uploads/bad.json'), projectDir)).toBe(false);
+  });
+
+  it('also traps deletes, truncation and rename sources, and ignores letter case only on Windows and macOS', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-fstrap-del-'));
+    tempDirs.push(projectDir);
+
+    // Pretend nothing exists on disk so the host file system's own case rules cannot influence the result.
+    const noRealpath = ((): string => {
+      throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+    }) as unknown as typeof realpathSync;
+
+    const install = (platform: NodeJS.Platform) => {
+      const violations: CageFsWriteViolation[] = [];
+      const fsMod: Record<string, unknown> = {
+        unlinkSync: () => undefined,
+        rmSync: () => undefined,
+        rmdirSync: () => undefined,
+        truncateSync: () => undefined,
+        renameSync: () => undefined,
+        writeFileSync: () => undefined,
+      };
+      const fsPromisesMod: Record<string, unknown> = {
+        rm: async () => undefined,
+        unlink: async () => undefined,
+        truncate: async () => undefined,
+        rename: async () => undefined,
+      };
+      patchReadOnlyFsTraps(
+        { fsMod, fsPromisesMod },
+        {
+          rootDir: projectDir,
+          telemetryPath: join(tmpdir(), 'cage-telemetry-del.ndjson'),
+          realpathSyncFn: noRealpath,
+          constants: fsConstants,
+          emitViolation: (v) => {
+            violations.push(v);
+          },
+          platform,
+        },
+      );
+      const call = async (mod: Record<string, unknown>, name: string, ...args: unknown[]): Promise<void> => {
+        const fn = mod[name];
+        if (typeof fn !== 'function') {
+          throw new Error(`Missing trapped function ${name}`);
+        }
+        await fn(...args);
+      };
+      return { fsMod, fsPromisesMod, violations, call };
+    };
+
+    // 1. Deleting, shrinking and renaming project files all count, in sync and promise APIs.
+    const linux = install('linux');
+    await linux.call(linux.fsMod, 'unlinkSync', join(projectDir, 'data', 'a.json'));
+    await linux.call(linux.fsMod, 'rmSync', join(projectDir, 'data'), { recursive: true });
+    await linux.call(linux.fsMod, 'rmdirSync', join(projectDir, 'empty'));
+    await linux.call(linux.fsMod, 'truncateSync', join(projectDir, 'log.txt'), 0);
+    await linux.call(linux.fsMod, 'renameSync', join(projectDir, 'old.txt'), join(tmpdir(), 'moved-out.txt'));
+    await linux.call(linux.fsPromisesMod, 'rm', join(projectDir, 'cache.bin'));
+    await linux.call(linux.fsPromisesMod, 'unlink', join(projectDir, 'x.bin'));
+    expect(linux.violations.map((v) => `${v.op}:${v.targetPath}`)).toEqual([
+      'fs.unlinkSync:data/a.json',
+      'fs.rmSync:data',
+      'fs.rmdirSync:empty',
+      'fs.truncateSync:log.txt',
+      'fs.renameSync:old.txt',
+      'fsPromises.rm:cache.bin',
+      'fsPromises.unlink:x.bin',
+    ]);
+
+    // 2. Deleting inside .next or the temp folder stays allowed.
+    const allowed = install('linux');
+    await allowed.call(allowed.fsMod, 'rmSync', join(projectDir, '.next', 'cache', 'old'), { recursive: true });
+    await allowed.call(allowed.fsMod, 'unlinkSync', join(tmpdir(), 'scratch.tmp'));
+    expect(allowed.violations).toEqual([]);
+
+    // 3. Letter case: `.NEXT` is a different folder on Linux (flagged) but the same folder on Windows and macOS.
+    const upperDotNext = join(projectDir, '.NEXT', 'cache', 'x.json');
+    for (const platform of ['linux', 'win32', 'darwin'] as const) {
+      const trap = install(platform);
+      await trap.call(trap.fsMod, 'writeFileSync', upperDotNext);
+      expect(trap.violations.length, `platform ${platform}`).toBe(platform === 'linux' ? 1 : 0);
+    }
   });
 
   it('handles loopback exclusions, AbortSignal.timeout in fetch & http.request delay mode, synthetic ClientRequest APIs, and scrubs query/fragment/userinfo', async () => {
@@ -1040,7 +1172,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
         }
         if (mode === 'status-503') {
           // Controlled HTTP 503 with clean JSON body, but emits a new crash line into the saturated ring buffer.
-          wrappedLogs.push('stderr', 'TypeError: crashed handling upstream 503\n');
+          wrappedLogs.push('stderr', 'uncaughtException: crashed handling upstream 503\n');
           res.writeHead(503, { 'content-type': 'application/json' });
           res.end('{"degraded":true}');
           return;
@@ -1084,6 +1216,61 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     expect(result.severity).toBe('high');
     expect(result.evidence).toContain('status-503');
     expect(result.evidence).toContain('1 server crash log(s)');
+  });
+
+  it('does not call a handled, logged upstream error a crash in outboundApiChaosCheck', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-handled-chaos-'));
+    tempDirs.push(projectDir);
+    const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
+    controllersToCleanup.push(cage);
+
+    const logs = new ServerLogSpy();
+
+    const { url } = await startMockServer(async (req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname !== '/api/handled') {
+        res.writeHead(200);
+        res.end('ok');
+        return;
+      }
+      const mode = cage.getCurrentChaosMode();
+      await appendFile(
+        cage.telemetryPath,
+        `${JSON.stringify({
+          type: 'outbound',
+          ts: Date.now(),
+          method: 'GET',
+          host: 'api.vendor.invalid',
+          path: '/v1/data',
+          chaosMode: mode,
+          aborted: mode === 'delay',
+          durationMs: 5,
+          status: mode === 'passthrough' ? 200 : null,
+        })}\n`,
+        'utf8',
+      );
+      if (mode !== 'passthrough') {
+        // The app copes: it logs the failure like any well-behaved service and serves a graceful fallback.
+        logs.push('stderr', 'Error: upstream vendor API unavailable, serving cached data\n');
+        logs.push('stderr', '    at fetchVendor (/app/lib/vendor.ts:20:11)\n');
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true,"cached":true}');
+    });
+
+    const result = await outboundApiChaosCheck.run({
+      targetPath: projectDir,
+      localUrl: url,
+      cage,
+      serverLogs: logs,
+      ignoredRoutes: ['/'],
+      discoveredRoutes: ['/api/handled'],
+      discovery: makeApiDiscovery([{ path: '/api/handled', methods: ['GET'] }], projectDir),
+    });
+
+    expect(logs.getCrashIndicators().length).toBeGreaterThan(0);
+    expect(result.evidence ?? '').not.toContain('server crash log');
+    expect(result.passed).toBe(true);
   });
 
   it('prevents GC sawtooth false positives, ignores N+1 background noise, and resets chaos mode after crashing checks', async () => {
