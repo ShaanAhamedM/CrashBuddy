@@ -27,6 +27,8 @@ export interface FixDossierRerunContext {
   readonly authConfigPath?: string;
   readonly auth?: AuthConfig;
   readonly plugins?: readonly CheckPlugin[];
+  /** Platform whose shell the re-check commands are quoted for. Defaults to the current platform. */
+  readonly platform?: NodeJS.Platform;
 }
 
 export interface AuditScorecardCounts {
@@ -171,12 +173,29 @@ function sanitizeDiscoveryForReport(
   };
 }
 
-function quoteShellArgIfNeeded(value: string): string {
+/** Characters that still expand inside double quotes in PowerShell, Git Bash, or cmd.exe. */
+const DOUBLE_QUOTE_EXPANSION_RE = /[$`%!^]/;
+
+/**
+ * Quotes one argument of a copy-pasted command. POSIX shells and PowerShell accept single quotes,
+ * but Windows `cmd.exe` does not, so on Windows prefer double quotes (understood by cmd.exe,
+ * PowerShell, and Git Bash) unless the value contains characters that expand inside them.
+ */
+export function quoteShellArgIfNeeded(
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const useWindowsQuotes = platform === 'win32';
   if (value === '') {
-    return "''";
+    return useWindowsQuotes ? '""' : "''";
   }
   if (UNQUOTED_SHELL_ARG_RE.test(value)) {
     return value;
+  }
+  if (useWindowsQuotes && !DOUBLE_QUOTE_EXPANSION_RE.test(value)) {
+    // Double any backslashes that precede an embedded quote or the closing quote, then escape quotes.
+    const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
+    return `"${escaped}"`;
   }
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -226,7 +245,9 @@ export function formatTargetedRerunCommand(options: {
   readonly authConfigPath?: string;
   readonly auth?: AuthConfig;
   readonly plugins?: readonly CheckPlugin[];
+  readonly platform?: NodeJS.Platform;
 }): string {
+  const quote = (value: string): string => quoteShellArgIfNeeded(value, options.platform);
   const cleanTarget = scrubReportText(options.targetInput, options.auth);
   const cleanCheckId = sanitizeForTerminal(options.checkId);
   const trimmedUrl = options.url?.trim();
@@ -238,13 +259,13 @@ export function formatTargetedRerunCommand(options: {
   const parts: string[] = [
     'crashtest',
     'run',
-    quoteShellArgIfNeeded(cleanTarget),
+    quote(cleanTarget),
     '--only',
-    quoteShellArgIfNeeded(cleanCheckId),
+    quote(cleanCheckId),
   ];
 
   if (hasExternalUrl) {
-    parts.push('--url', quoteShellArgIfNeeded(scrubUrlForDisplay(trimmedUrl, options.auth)));
+    parts.push('--url', quote(scrubUrlForDisplay(trimmedUrl, options.auth)));
   }
   if (shouldForceBuild) {
     parts.push('--force-build');
@@ -265,12 +286,12 @@ export function formatTargetedRerunCommand(options: {
     const cleanRoutes = options.ignoreRoutes
       .map((route) => scrubReportText(redactRouteForDisplay(route), options.auth))
       .join(',');
-    parts.push('--ignore-routes', quoteShellArgIfNeeded(cleanRoutes));
+    parts.push('--ignore-routes', quote(cleanRoutes));
   }
   if (options.authConfigPath !== undefined && options.authConfigPath.trim() !== '') {
     parts.push(
       '--auth-config',
-      quoteShellArgIfNeeded(scrubReportText(options.authConfigPath.trim(), options.auth)),
+      quote(scrubReportText(options.authConfigPath.trim(), options.auth)),
     );
   }
 
@@ -395,6 +416,7 @@ export function formatFixDossier(
           : {}),
         ...(rerunContext.auth !== undefined ? { auth: rerunContext.auth } : {}),
         ...(rerunContext.plugins !== undefined ? { plugins: rerunContext.plugins } : {}),
+        ...(rerunContext.platform !== undefined ? { platform: rerunContext.platform } : {}),
       });
       const rerunFence = buildSafeCodeFence(rerunCommand);
 

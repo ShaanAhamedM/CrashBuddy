@@ -238,6 +238,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       noBrowser: true,
       ignoreRoutes: ['/api/reset'],
       authConfigPath: './my auth.json',
+      platform: 'linux',
     });
     expect(cmd).toBe(
       "crashtest run '/tmp/demo app' --only auth/idor-cross-account --force-build --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
@@ -468,6 +469,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       checkId: 'auth/idor-cross-account',
       url: 'https://alice:url_pass_secret_333@preview.example.com/rerun_auth_secret_999?token=qp_tok_444&bare_secret#frag=555',
       auth,
+      platform: 'linux',
     });
     expect(scrubbedCmd).toBe(
       "crashtest run . --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/[REDACTED]?token=[REDACTED]&[REDACTED]#[REDACTED]'",
@@ -486,6 +488,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         targetInput: '.',
         checkId: 'auth/open-admin-routes',
         url: "https://preview.example.com/my app/it's",
+        platform: 'linux',
       }),
     ).toBe(
       "crashtest run . --only auth/open-admin-routes --url 'https://preview.example.com/my app/it'\\''s'",
@@ -514,6 +517,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       url: 'https://alice:url_pass_secret_333@preview.example.com/?token=qp_tok_444#frag=555',
       noBrowser: true,
       auth: sampleAuth,
+      platform: 'linux',
     });
     expect(externalUrlDossier).toContain(
       "crashtest run test-fixtures/victim-app --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/?token=[REDACTED]#[REDACTED]' --no-browser",
