@@ -7,11 +7,37 @@ import { elapsedMs } from '../http-probe.js';
 
 const CHECK_ID = 'config/leaked-client-secrets';
 
+export const PUBLIC_CLIENT_KEY_ALLOWLIST_FRAGMENTS = [
+  'PUBLISHABLE',
+  'ANON',
+  'PUBLIC_KEY',
+  'ANALYTICS',
+  'MAPBOX',
+  'POSTHOG',
+  'SENTRY_DSN',
+  'GOOGLE_MAPS',
+  'RECAPTCHA_SITE',
+  'FIREBASE_API_KEY',
+  'SUPABASE_ANON',
+  'CLERK_PUBLISHABLE',
+  'STRIPE_PUBLISHABLE',
+  'GTM',
+  'GA_',
+] as const;
+
+const PUBLIC_CLIENT_KEY_ALLOWLIST_RES = PUBLIC_CLIENT_KEY_ALLOWLIST_FRAGMENTS.map((fragment) =>
+  fragment.endsWith('_')
+    ? new RegExp(`(?:^|_)${fragment}`, 'i')
+    : new RegExp(`(?:^|_)${fragment}(?:_|$)`, 'i'),
+);
+
 const SENSITIVE_URL_KEY_RE =
   /(?:^|_)(?:DB_URL|DATABASE_URL|POSTGRES_URL|MONGO(?:DB)?_URI|REDIS_URL|CONNECTION_STRING)(?:_|$)/i;
 
-const SENSITIVE_SECRET_KEY_RE =
-  /(?:^|_)(?:SECRET|SERVICE_ROLE|PRIVATE|API_SECRET|PASS(?:WORD|WD)|TOKEN|AUTH_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|ADMIN_KEY|SERVICE_KEY|ACCESS_KEY)(?:_|$)/i;
+const VENDOR_OR_HIGH_CONFIDENCE_SECRET_RE =
+  /(?:^|_)(?:OPENAI|ANTHROPIC|STRIPE_SECRET|AWS_SECRET|TWILIO|SENDGRID|RESEND|SERVICE_ROLE|PRIVATE|SECRET|API_SECRET|PASS(?:WORD|WD)|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|ADMIN_KEY|SERVICE_KEY)(?:_|$)/i;
+
+const GENERIC_TOKEN_OR_AUTH_KEY_RE = /(?:^|_)(?:TOKEN|AUTH_KEY|ACCESS_KEY)(?:_|$)/i;
 
 const NON_SECRET_CONFIG_SUFFIX_RE =
   /_(?:MIN_LENGTH|MAX_LENGTH|LENGTH|POLICY|TTL|EXPIRY|TIMEOUT|HEADER|PARAM|ENABLED|DISABLED|URL|HOST|DOMAIN|ENDPOINT|LABEL|PLACEHOLDER)$/i;
@@ -19,6 +45,10 @@ const NON_SECRET_CONFIG_SUFFIX_RE =
 interface ExposedKeyFinding {
   readonly filePath: string;
   readonly key: string;
+}
+
+function isAllowlistedPublicClientKey(suffix: string): boolean {
+  return PUBLIC_CLIENT_KEY_ALLOWLIST_RES.some((re) => re.test(suffix));
 }
 
 function isExposedClientSecretKey(key: string): boolean {
@@ -29,10 +59,16 @@ function isExposedClientSecretKey(key: string): boolean {
   if (SENSITIVE_URL_KEY_RE.test(suffix)) {
     return true;
   }
-  if (!SENSITIVE_SECRET_KEY_RE.test(suffix)) {
+  if (NON_SECRET_CONFIG_SUFFIX_RE.test(suffix)) {
     return false;
   }
-  return !NON_SECRET_CONFIG_SUFFIX_RE.test(suffix);
+  if (VENDOR_OR_HIGH_CONFIDENCE_SECRET_RE.test(suffix)) {
+    return true;
+  }
+  if (isAllowlistedPublicClientKey(suffix)) {
+    return false;
+  }
+  return GENERIC_TOKEN_OR_AUTH_KEY_RE.test(suffix);
 }
 
 /** Flags NEXT_PUBLIC_* environment keys whose names suggest server-only secrets. */

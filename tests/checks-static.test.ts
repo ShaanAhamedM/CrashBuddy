@@ -5,7 +5,10 @@ import {
   extractProxyHeaderCandidates,
   extractProxyMatcherPaths,
 } from '../src/checks/runtime/proxy-header-parser.js';
-import { leakedClientSecretsCheck } from '../src/checks/static/leaked-client-secrets.js';
+import {
+  PUBLIC_CLIENT_KEY_ALLOWLIST_FRAGMENTS,
+  leakedClientSecretsCheck,
+} from '../src/checks/static/leaked-client-secrets.js';
 import { unprotectedServerActionsCheck } from '../src/checks/static/unprotected-server-actions.js';
 import { formatAuditReport, shouldFailCiGate } from '../src/core/format-report.js';
 import { MAX_SOURCE_FILE_BYTES, walkFiles } from '../src/discovery/fs-utils.js';
@@ -81,6 +84,87 @@ describe('leakedClientSecretsCheck', () => {
     expect(result.evidence).toContain('NEXT_PUBLIC_POSTGRES_URL');
     expect(result.evidence).toContain('NEXT_PUBLIC_SIGNING_KEY');
   });
+
+  it('allows public-by-design NEXT_PUBLIC_*_TOKEN/KEY allowlist fragments without flagging', async () => {
+    expect(PUBLIC_CLIENT_KEY_ALLOWLIST_FRAGMENTS).toEqual([
+      'PUBLISHABLE',
+      'ANON',
+      'PUBLIC_KEY',
+      'ANALYTICS',
+      'MAPBOX',
+      'POSTHOG',
+      'SENTRY_DSN',
+      'GOOGLE_MAPS',
+      'RECAPTCHA_SITE',
+      'FIREBASE_API_KEY',
+      'SUPABASE_ANON',
+      'CLERK_PUBLISHABLE',
+      'STRIPE_PUBLISHABLE',
+      'GTM',
+      'GA_',
+    ]);
+
+    const allowlistedKeys = [
+      'NEXT_PUBLIC_APP_PUBLISHABLE_TOKEN',
+      'NEXT_PUBLIC_ANON_TOKEN',
+      'NEXT_PUBLIC_VAPID_PUBLIC_KEY',
+      'NEXT_PUBLIC_ANALYTICS_TOKEN',
+      'NEXT_PUBLIC_MAPBOX_ACCESS_KEY',
+      'NEXT_PUBLIC_MAPBOX_TOKEN',
+      'NEXT_PUBLIC_POSTHOG_TOKEN',
+      'NEXT_PUBLIC_SENTRY_DSN_TOKEN',
+      'NEXT_PUBLIC_GOOGLE_MAPS_API_KEY',
+      'NEXT_PUBLIC_RECAPTCHA_SITE_TOKEN',
+      'NEXT_PUBLIC_FIREBASE_API_KEY',
+      'NEXT_PUBLIC_SUPABASE_ANON_TOKEN',
+      'NEXT_PUBLIC_CLERK_PUBLISHABLE_TOKEN',
+      'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY',
+      'NEXT_PUBLIC_GTM_TOKEN',
+      'NEXT_PUBLIC_GA_TOKEN',
+    ];
+
+    const discovery = {
+      ...createEmptyDiscovery('/tmp/public-allowlist-app'),
+      isNextJs: true,
+      envFiles: [{ filePath: '.env.production', keys: allowlistedKeys }],
+    };
+
+    const result = await leakedClientSecretsCheck.run(
+      buildContext('/tmp/public-allowlist-app', { discovery }),
+    );
+    expect(result.passed).toBe(true);
+    expect(result.severity).toBe('info');
+  });
+
+  it('flags vendor secret NEXT_PUBLIC_ keys even when named with API_KEY', async () => {
+    const vendorSecretKeys = [
+      'NEXT_PUBLIC_OPENAI_API_KEY',
+      'NEXT_PUBLIC_ANTHROPIC_API_KEY',
+      'NEXT_PUBLIC_STRIPE_SECRET_KEY',
+      'NEXT_PUBLIC_AWS_SECRET_ACCESS_KEY',
+      'NEXT_PUBLIC_TWILIO_API_KEY',
+      'NEXT_PUBLIC_SENDGRID_API_KEY',
+      'NEXT_PUBLIC_RESEND_API_KEY',
+      'NEXT_PUBLIC_DATABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY',
+      'NEXT_PUBLIC_JWT_PRIVATE_KEY',
+    ];
+
+    for (const secretKey of vendorSecretKeys) {
+      const discovery = {
+        ...createEmptyDiscovery('/tmp/vendor-secret-app'),
+        isNextJs: true,
+        envFiles: [{ filePath: '.env.local', keys: [secretKey] }],
+      };
+
+      const result = await leakedClientSecretsCheck.run(
+        buildContext('/tmp/vendor-secret-app', { discovery }),
+      );
+      expect(result.passed, `Expected ${secretKey} to fail`).toBe(false);
+      expect(result.severity).toBe('critical');
+      expect(result.evidence).toContain(secretKey);
+    }
+  });
 });
 
 describe('unprotectedServerActionsCheck', () => {
@@ -96,7 +180,7 @@ describe('unprotectedServerActionsCheck', () => {
         '  return session;',
         '}',
         'const assertSyncCookie = () => {',
-        '  const store = cookies();',
+        '  const store = cookies().get("session");',
         '  if (!store) throw new Error("Unauthorized");',
         '};',
         'export async function updateSettings(): Promise<{ ok: boolean }> {',
@@ -175,6 +259,108 @@ describe('unprotectedServerActionsCheck', () => {
     expect(result.evidence).toContain('src/components/InlineForm.tsx: inlineMutate()');
     expect(result.evidence).not.toContain('safeAction');
     expect(result.evidence).not.toContain('notADirective');
+  });
+
+  it('requires cookies()/headers() reads to use session/token/auth-like names and recognizes auth wrapper callees', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': JSON.stringify({ dependencies: { next: '16.0.0' } }),
+      'src/app/cookie-header-actions.ts': [
+        "'use server';",
+        'export async function bareCookiesOnly() {',
+        '  const store = await cookies();',
+        '  return Boolean(store);',
+        '}',
+        'export async function nonAuthCookieTheme() {',
+        '  const theme = (await cookies()).get("theme");',
+        '  return theme?.value ?? "light";',
+        '}',
+        'export async function nonAuthUserAgentHeader() {',
+        '  const hdrs = await headers();',
+        '  return hdrs.get("user-agent");',
+        '}',
+        'export async function sessionCookieDirect() {',
+        '  const sess = cookies().get("session");',
+        '  if (!sess) throw new Error("Unauthorized");',
+        '  return true;',
+        '}',
+        'export async function sessionCookieViaStoreVar() {',
+        '  const store = await cookies();',
+        '  const tok = store.get("auth_token");',
+        '  if (!tok) throw new Error("Unauthorized");',
+        '  return true;',
+        '}',
+        'export async function authorizationHeaderDirect() {',
+        '  const bearer = headers().get("authorization");',
+        '  if (!bearer) throw new Error("Unauthorized");',
+        '  return true;',
+        '}',
+      ].join('\n'),
+      'src/app/wrapped-actions.ts': [
+        "'use server';",
+        'export const wrappedWithAuth = withAuth(async (id: string) => {',
+        '  return db.update(id);',
+        '});',
+        'export const wrappedAuthedAction = authedAction.schema(z.object({})).action(async () => {',
+        '  return db.save();',
+        '});',
+        'export const wrappedRequireAuth = requireAuth(async () => {',
+        '  return db.remove();',
+        '});',
+        'export const wrappedRoleGuard = requireRole("admin")(async () => {',
+        '  return db.purge();',
+        '});',
+        'export const wrappedPermission = checkPermission("posts:write", async () => {',
+        '  return db.publish();',
+        '});',
+        'export const wrappedSessionGuard = sessionGuard(async () => {',
+        '  return db.touch();',
+        '});',
+        'export const wrappedSecure = secureMutation(async function inner() {',
+        '  "use server";',
+        '  return db.audit();',
+        '});',
+        'export const negatedWithoutAuth = withoutAuth(async () => {',
+        '  return db.openWrite();',
+        '});',
+        'export const negatedUnauthenticated = unauthenticatedAction(async () => {',
+        '  return db.anonWrite();',
+        '});',
+        'export const unwrappedLogger = withLogging(async () => {',
+        '  return db.unprotectedWrite();',
+        '});',
+        'export default protectAction(async () => {',
+        '  return db.defaultOp();',
+        '});',
+      ].join('\n'),
+    });
+
+    const discovery = await discoverNextJsProject(root);
+    const result = await unprotectedServerActionsCheck.run(buildContext(root, { discovery }));
+    expect(result.passed).toBe(false);
+    expect(result.severity).toBe('high');
+
+    // Bare or non-auth cookies()/headers() and non-auth wrappers must be flagged:
+    expect(result.evidence).toContain('bareCookiesOnly()');
+    expect(result.evidence).toContain('nonAuthCookieTheme()');
+    expect(result.evidence).toContain('nonAuthUserAgentHeader()');
+    expect(result.evidence).toContain('unwrappedLogger()');
+    expect(result.evidence).toContain('negatedWithoutAuth()');
+    expect(result.evidence).toContain('negatedUnauthenticated()');
+
+    // Auth-keyed cookies()/headers() and auth-named wrapper callees must count as protected:
+    expect(result.evidence).not.toContain('sessionCookieDirect');
+    expect(result.evidence).not.toContain('sessionCookieViaStoreVar');
+    expect(result.evidence).not.toContain('authorizationHeaderDirect');
+    expect(result.evidence).not.toContain('wrappedWithAuth');
+    expect(result.evidence).not.toContain('wrappedAuthedAction');
+    expect(result.evidence).not.toContain('wrappedRequireAuth');
+    expect(result.evidence).not.toContain('wrappedRoleGuard');
+    expect(result.evidence).not.toContain('wrappedPermission');
+    expect(result.evidence).not.toContain('wrappedSessionGuard');
+    expect(result.evidence).not.toContain('wrappedSecure');
+    expect(result.evidence).not.toContain('inner');
+    expect(result.evidence).not.toContain('default()');
   });
 
   it('handles unreadable or vanished Server Action files gracefully without crashing the check', async () => {
