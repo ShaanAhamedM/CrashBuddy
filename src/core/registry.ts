@@ -1,4 +1,5 @@
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
+import { createAbortError } from './abort.js';
 import { redactAuthSecretsFromText } from './auth-config.js';
 import { writeScrubbedWarning } from './warnings.js';
 
@@ -9,17 +10,7 @@ function formatThrownError(error: unknown): string {
   return `Non-Error value thrown: ${String(error)}`;
 }
 
-function createAbortError(signal: AbortSignal): Error {
-  const reason: unknown = signal.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== ''
-      ? reason
-      : 'CrashTest check execution aborted.',
-  );
-}
+const CHECK_ABORT_MESSAGE = 'CrashTest check execution aborted.';
 
 export class CheckRegistry {
   private readonly plugins = new Map<string, CheckPlugin>();
@@ -40,7 +31,7 @@ export class CheckRegistry {
     const results: CheckResult[] = [];
     for (const plugin of this.plugins.values()) {
       if (effectiveSignal?.aborted === true) {
-        throw createAbortError(effectiveSignal);
+        throw createAbortError(effectiveSignal, CHECK_ABORT_MESSAGE);
       }
       const result = await this.executeIsolated(plugin, ctx, effectiveSignal);
       results.push(result);
@@ -59,7 +50,7 @@ export class CheckRegistry {
     } catch (error: unknown) {
       // A cancelled audit is not a crashed check: surface it as cancellation, never as a finding.
       if (signal?.aborted === true) {
-        throw createAbortError(signal);
+        throw createAbortError(signal, CHECK_ABORT_MESSAGE);
       }
       const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
       const rawEvidence = formatThrownError(error);

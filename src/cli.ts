@@ -14,6 +14,7 @@ import {
 import { formatAuditReport } from './core/format-report.js';
 import { isEntryPoint } from './core/is-entry-point.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
+import { CRASHTEST_VERSION } from './core/version.js';
 import {
   DEFAULT_CAGE_MEMORY_MB,
   MAX_CAGE_MEMORY_MB,
@@ -163,7 +164,7 @@ export function createCli(): Command {
     .description(
       'Production-readiness auditing, load-testing, and browser chaos CLI for Vercel/Next.js apps',
     )
-    .version('0.1.0')
+    .version(CRASHTEST_VERSION)
     .configureOutput(redactedOutputConfig);
 
   program

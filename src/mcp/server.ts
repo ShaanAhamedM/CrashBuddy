@@ -14,6 +14,7 @@ import { checkRequiresServer, getRegisteredCheckCatalog } from '../checks/catalo
 import { parseHttpBaseUrl } from '../checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
 import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
+import { createAbortError, isSignalAborted } from '../core/abort.js';
 import {
   parseOnlyCheckIds,
   runAudit,
@@ -29,6 +30,7 @@ import {
   type FixDossierRerunContext,
 } from '../core/format-dossier.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
+import { CRASHTEST_VERSION } from '../core/version.js';
 import { hasControlChar } from '../core/text-guards.js';
 import { discoverNextJsProject } from '../discovery/nextjs.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
@@ -169,25 +171,11 @@ function scrubMcpText(text: string, auth?: AuthConfig): string {
     .join('\n');
 }
 
-function createAbortError(signal: AbortSignal, fallbackMessage: string): Error {
-  const reason: unknown = signal.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== '' ? reason : fallbackMessage,
-  );
-}
-
 /**
  * Abort-aware FIFO serialization queue ensuring concurrent `crashtest_audit` /
  * `crashtest_verify_check` calls never race over `.next/` builds, local server ports,
  * or duplicate Chromium processes.
  */
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
 class AuditExecutionQueue {
   private active = false;
   private readonly waiters: {
@@ -762,7 +750,7 @@ export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Serve
   const server = new Server(
     {
       name: 'crashtest',
-      version: '0.1.0',
+      version: CRASHTEST_VERSION,
     },
     {
       capabilities: {

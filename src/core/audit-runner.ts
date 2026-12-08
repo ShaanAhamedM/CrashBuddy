@@ -15,6 +15,7 @@ import type { AuthConfig } from '../types/auth.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
+import { isSignalAborted, throwIfAborted } from './abort.js';
 import { redactAuthSecretsFromText, redactHeaderSummary } from './auth-config.js';
 import { formatDiscoverySummary } from './format-discovery.js';
 import { shouldFailCiGate } from './format-report.js';
@@ -54,26 +55,10 @@ export interface AuditRunResult {
   readonly durationMs: number;
 }
 
-function createAuditAbortError(signal: AbortSignal): Error {
-  const reason: unknown = signal.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== ''
-      ? reason
-      : 'CrashTest audit aborted.',
-  );
-}
-
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
+const AUDIT_ABORT_MESSAGE = 'CrashTest audit aborted.';
 
 function throwIfAuditAborted(signal: AbortSignal | undefined): void {
-  if (signal !== undefined && signal.aborted) {
-    throw createAuditAbortError(signal);
-  }
+  throwIfAborted(signal, AUDIT_ABORT_MESSAGE);
 }
 
 /**
