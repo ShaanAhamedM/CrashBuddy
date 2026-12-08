@@ -32,6 +32,34 @@ describe('parseEnvKeys', () => {
   it('tracks multi-line quoted values with CRLF endings', () => {
     expect(parseEnvKeys('A="line1\r\nINNER=leak\r\nend"\r\nB=2')).toEqual(['A', 'B']);
   });
+
+  it('keeps following keys when double, single, or backtick quotes are never closed', () => {
+    const unclosedDouble = [
+      'BROKEN_DOUBLE="unterminated value',
+      'NEXT_PUBLIC_SECRET_KEY=still_seen',
+      'QUOTED_LATER="properly closed"',
+      'AFTER_QUOTED=1',
+    ].join('\n');
+    expect(parseEnvKeys(unclosedDouble)).toEqual([
+      'BROKEN_DOUBLE',
+      'NEXT_PUBLIC_SECRET_KEY',
+      'QUOTED_LATER',
+      'AFTER_QUOTED',
+    ]);
+
+    const unclosedSingleAndBacktick = [
+      "FIRST='never closed single",
+      'SECOND=`never closed backtick',
+      'ESCAPED_UNCLOSED="escaped \\" quote only',
+      'FINAL_KEY=ok',
+    ].join('\r\n');
+    expect(parseEnvKeys(unclosedSingleAndBacktick)).toEqual([
+      'FIRST',
+      'SECOND',
+      'ESCAPED_UNCLOSED',
+      'FINAL_KEY',
+    ]);
+  });
 });
 
 describe('isEnvFileName', () => {

@@ -23,7 +23,7 @@ function isQuoteChar(ch: string | undefined): ch is QuoteChar {
   return ch === '"' || ch === "'" || ch === '`';
 }
 
-function findClosingQuote(text: string, startIndex: number, quote: QuoteChar): boolean {
+function findClosingQuoteIndex(text: string, startIndex: number, quote: QuoteChar): number {
   for (let i = startIndex; i < text.length; i += 1) {
     const ch = text[i];
     if (quote !== "'" && ch === '\\') {
@@ -31,10 +31,36 @@ function findClosingQuote(text: string, startIndex: number, quote: QuoteChar): b
       continue;
     }
     if (ch === quote) {
-      return true;
+      return i;
     }
   }
-  return false;
+  return -1;
+}
+
+function findMultilineClosingLine(
+  lines: readonly string[],
+  startLine: number,
+  quote: QuoteChar,
+  noQuoteRemains: Record<QuoteChar, boolean>,
+): number {
+  if (noQuoteRemains[quote]) {
+    return -1;
+  }
+
+  for (let j = startLine + 1; j < lines.length; j += 1) {
+    const candidate = lines[j];
+    if (candidate === undefined) {
+      break;
+    }
+    const closeIndex = findClosingQuoteIndex(candidate, 0, quote);
+    if (closeIndex >= 0) {
+      const trailing = candidate.slice(closeIndex + 1).trimStart();
+      return trailing === '' || trailing.startsWith('#') ? j : -1;
+    }
+  }
+
+  noQuoteRemains[quote] = true;
+  return -1;
 }
 
 /** Returns true for file names Next.js treats as env files: `.env` and `.env.*`. */
@@ -42,32 +68,31 @@ export function isEnvFileName(name: string): boolean {
   return name === '.env' || name.startsWith('.env.');
 }
 
-type ParserState =
-  | { readonly mode: 'normal' }
-  | { readonly mode: 'quoted'; readonly quote: QuoteChar }
-  | { readonly mode: 'pem' };
+type ParserMode = 'normal' | 'pem';
 
 /**
  * Extracts only variable key names from .env content.
- * Secret values are never stored, returned, or logged. Lines inside multi-line
- * quoted values and unquoted PEM blocks are skipped so that secret material
+ * Secret values are never stored, returned, or logged. Lines inside terminated
+ * multi-line quoted values and unquoted PEM blocks are skipped so that secret material
  * (e.g. base64 key bodies ending in '=') can never be reported as a key name.
+ * Unterminated quotes only affect their own line and never swallow later keys.
  */
 export function parseEnvKeys(content: string): string[] {
   const keys: string[] = [];
   const seen = new Set<string>();
-  let state: ParserState = { mode: 'normal' };
+  const lines = content.split(LINE_SPLIT_RE);
+  const noQuoteRemains: Record<QuoteChar, boolean> = { '"': false, "'": false, '`': false };
+  let mode: ParserMode = 'normal';
 
-  for (const rawLine of content.split(LINE_SPLIT_RE)) {
-    if (state.mode === 'quoted') {
-      if (findClosingQuote(rawLine, 0, state.quote)) {
-        state = { mode: 'normal' };
-      }
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    if (rawLine === undefined) {
       continue;
     }
-    if (state.mode === 'pem') {
+
+    if (mode === 'pem') {
       if (PEM_END_RE.test(rawLine)) {
-        state = { mode: 'normal' };
+        mode = 'normal';
       }
       continue;
     }
@@ -91,11 +116,14 @@ export function parseEnvKeys(content: string): string[] {
     const valueStart = trimmed.slice(match[0].length).trimStart();
     const firstChar = valueStart[0];
     if (isQuoteChar(firstChar)) {
-      if (!findClosingQuote(valueStart, 1, firstChar)) {
-        state = { mode: 'quoted', quote: firstChar };
+      if (findClosingQuoteIndex(valueStart, 1, firstChar) < 0) {
+        const closingLine = findMultilineClosingLine(lines, i, firstChar, noQuoteRemains);
+        if (closingLine >= 0) {
+          i = closingLine;
+        }
       }
     } else if (PEM_BEGIN_RE.test(valueStart) && !PEM_END_RE.test(valueStart)) {
-      state = { mode: 'pem' };
+      mode = 'pem';
     }
   }
 
