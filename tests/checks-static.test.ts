@@ -285,4 +285,50 @@ describe('formatAuditReport and shouldFailCiGate', () => {
     expect(shouldFailCiGate(mediumOnly)).toBe(false);
     expect(formatAuditReport(mediumOnly)).toContain('Launch Gate: PASS');
   });
+
+  function mediumFailures(count: number): CheckResult[] {
+    return Array.from({ length: count }, (_, index) => ({
+      id: `config/medium-${String(index)}`,
+      passed: false,
+      severity: 'medium' as const,
+      summary: 'Medium problem',
+      evidence: 'example',
+      durationMs: 1,
+    }));
+  }
+
+  it('keeps the launch gate passing at 6 medium failures (score 64, RISKY)', () => {
+    const results = mediumFailures(6);
+    const report = formatAuditReport(results);
+
+    expect(shouldFailCiGate(results)).toBe(false);
+    expect(report).toContain('Survival Score: 64/100  [RISKY]');
+    expect(report).toContain('Launch Gate: PASS');
+  });
+
+  it('fails the launch gate when many medium failures push the verdict to DO NOT SHIP', () => {
+    const results = mediumFailures(7);
+    const report = formatAuditReport(results);
+
+    expect(shouldFailCiGate(results)).toBe(true);
+    expect(report).toContain('Survival Score: 58/100  [DO NOT SHIP]');
+    expect(report).toContain('Launch Gate: FAIL (Survival Score is below 60)');
+  });
+
+  it('explains a critical or high failure as the gate reason even when the verdict is DO NOT SHIP', () => {
+    const results: CheckResult[] = [
+      ...mediumFailures(7),
+      {
+        id: 'auth/open-admin-routes',
+        passed: false,
+        severity: 'high',
+        summary: 'Admin route exposed',
+        evidence: 'GET /admin -> 200',
+        durationMs: 1,
+      },
+    ];
+
+    expect(shouldFailCiGate(results)).toBe(true);
+    expect(formatAuditReport(results)).toContain('Launch Gate: FAIL (critical/high checks failed)');
+  });
 });

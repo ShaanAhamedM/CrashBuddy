@@ -21,12 +21,33 @@ const SEVERITY_RANK: Readonly<Record<CheckSeverity, number>> = {
   info: 4,
 };
 
-/** Returns true when any check failed with critical or high severity (CI/CD launch gate). */
-export function shouldFailCiGate(results: readonly CheckResult[]): boolean {
+function hasCriticalOrHighFailure(results: readonly CheckResult[]): boolean {
   return results.some(
     (result) =>
       !result.passed && (result.severity === 'critical' || result.severity === 'high'),
   );
+}
+
+/**
+ * Returns true when the CI/CD launch gate must fail: any check failed with critical or high
+ * severity, or the Launch Survival Score verdict is `DO NOT SHIP` (so many smaller failures can
+ * no longer pass the gate while the report says "do not ship").
+ */
+export function shouldFailCiGate(results: readonly CheckResult[]): boolean {
+  return (
+    hasCriticalOrHighFailure(results) ||
+    computeLaunchSurvivalVerdict(results).verdict === 'DO NOT SHIP'
+  );
+}
+
+function describeLaunchGate(results: readonly CheckResult[]): string {
+  if (hasCriticalOrHighFailure(results)) {
+    return 'FAIL (critical/high checks failed)';
+  }
+  if (shouldFailCiGate(results)) {
+    return 'FAIL (Survival Score is below 60)';
+  }
+  return 'PASS';
 }
 
 function formatSeverityBreakdown(failed: readonly CheckResult[]): string {
@@ -112,9 +133,7 @@ export function formatAuditReport(
     sections.push(lines.join('\n'));
   }
 
-  const gateStatus = shouldFailCiGate(results)
-    ? 'FAIL (critical/high checks failed)'
-    : 'PASS';
+  const gateStatus = describeLaunchGate(results);
 
   const scorecard = [
     'Scorecard:',
