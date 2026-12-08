@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildBypassHeaderList,
@@ -7,6 +8,7 @@ import {
 import { leakedClientSecretsCheck } from '../src/checks/static/leaked-client-secrets.js';
 import { unprotectedServerActionsCheck } from '../src/checks/static/unprotected-server-actions.js';
 import { formatAuditReport, shouldFailCiGate } from '../src/core/format-report.js';
+import { MAX_SOURCE_FILE_BYTES, walkFiles } from '../src/discovery/fs-utils.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import type { CheckContext, CheckResult } from '../src/types/check.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
@@ -187,6 +189,71 @@ describe('unprotectedServerActionsCheck', () => {
     expect(result.passed).toBe(false);
     expect(result.severity).toBe('high');
     expect(result.evidence).toContain('src/app/deleted-actions.ts');
+  });
+
+  it('skips files larger than 1 MB across walkFiles, discovery, and static checks without crashing, and says so', async () => {
+    const root = await createTempDir();
+    const actionHeader = "'use server';\nexport async function unsafeGiantAction() { return 1; }\n";
+    const oversizedAction = `${actionHeader}${'//'.padEnd(MAX_SOURCE_FILE_BYTES - actionHeader.length + 1, 'x')}`;
+    const exactLimitPrefix = "'use server';\nexport async function safeAtLimit() { await auth(); }\n";
+    const exactLimitAction = `${exactLimitPrefix}${'//'.padEnd(MAX_SOURCE_FILE_BYTES - exactLimitPrefix.length, 'y')}`;
+    const envHeader = 'NEXT_PUBLIC_STRIPE_SECRET_KEY=sk_live_giant\n';
+    const oversizedEnv = `${envHeader}#${'z'.repeat(MAX_SOURCE_FILE_BYTES - envHeader.length)}`;
+
+    expect(Buffer.byteLength(oversizedAction, 'utf8')).toBe(MAX_SOURCE_FILE_BYTES + 1);
+    expect(Buffer.byteLength(exactLimitAction, 'utf8')).toBe(MAX_SOURCE_FILE_BYTES);
+    expect(Buffer.byteLength(oversizedEnv, 'utf8')).toBe(MAX_SOURCE_FILE_BYTES + 1);
+
+    await writeFixtureFiles(root, {
+      'package.json': JSON.stringify({ dependencies: { next: '16.0.0' } }),
+      'src/app/giant-actions.ts': oversizedAction,
+      'src/app/at-limit-actions.ts': exactLimitAction,
+      '.env.local': oversizedEnv,
+      '.env': 'NEXT_PUBLIC_APP_URL=https://example.com\n',
+    });
+
+    const walkIssues: { path: string; operation: 'stat' | 'readdir' | 'read' | 'realpath' | 'symlink-cycle'; code: string }[] = [];
+    const walked = await walkFiles(join(root, 'src'), walkIssues);
+    expect(walked.some((filePath) => filePath.endsWith('giant-actions.ts'))).toBe(false);
+    expect(walked.some((filePath) => filePath.endsWith('at-limit-actions.ts'))).toBe(true);
+    expect(walkIssues).toEqual([]);
+
+    const discovery = await discoverNextJsProject(root);
+    expect(discovery.issues).toEqual([]);
+    expect(discovery.serverActionFiles).toEqual(['src/app/at-limit-actions.ts']);
+    expect(discovery.envFiles).toEqual([{ filePath: '.env', keys: ['NEXT_PUBLIC_APP_URL'] }]);
+
+    const actionsResult = await unprotectedServerActionsCheck.run(buildContext(root, { discovery }));
+    expect(actionsResult.passed).toBe(true);
+    expect(JSON.stringify(actionsResult)).not.toContain('giant-actions.ts');
+
+    // Also verify direct invocation of static checks when oversized paths are passed explicitly.
+    const directActionsResult = await unprotectedServerActionsCheck.run(
+      buildContext(root, {
+        discovery: {
+          ...discovery,
+          serverActionFiles: ['src/app/giant-actions.ts'],
+        },
+      }),
+    );
+    expect(directActionsResult.passed).toBe(true);
+    expect(directActionsResult.summary).toContain('could be scanned');
+    expect(directActionsResult.evidence).toContain('NOT scanned (over 1 MB): src/app/giant-actions.ts');
+
+    const directSecretsResult = await leakedClientSecretsCheck.run(
+      buildContext(root, {
+        discovery: {
+          ...discovery,
+          envFiles: [
+            { filePath: '.env.local', keys: ['NEXT_PUBLIC_STRIPE_SECRET_KEY'] },
+            { filePath: '.env', keys: ['NEXT_PUBLIC_APP_URL'] },
+          ],
+        },
+      }),
+    );
+    expect(directSecretsResult.passed).toBe(true);
+    expect(JSON.stringify(directSecretsResult)).not.toContain('NEXT_PUBLIC_STRIPE_SECRET_KEY');
+    expect(directSecretsResult.evidence).toContain('1 file(s) over 1 MB were NOT scanned');
   });
 });
 

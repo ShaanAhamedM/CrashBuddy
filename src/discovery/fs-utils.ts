@@ -15,6 +15,9 @@ export type IssueSink = RawFsIssue[];
 
 const MISSING_FS_CODES = new Set(['ENOENT', 'ENOTDIR']);
 
+/** Maximum file size (1 MB) inspected during static source scanning. */
+export const MAX_SOURCE_FILE_BYTES = 1024 * 1024;
+
 export interface WalkFilesOptions {
   /** Skip directories whose name starts with '_' (App Router private folders). */
   readonly skipUnderscoreDirs?: boolean;
@@ -98,8 +101,25 @@ export async function fileExists(filePath: string, issues: IssueSink): Promise<b
 }
 
 /**
- * Reads a UTF-8 text file. Returns undefined when the file is missing or unreadable;
- * unreadable files are recorded in issues. Error records never include file contents.
+ * Returns true when `filePath` exists on disk and is larger than `MAX_SOURCE_FILE_BYTES`.
+ * Missing or inaccessible paths return false so callers handle them via their normal path.
+ */
+export async function isOversizedSourceFile(filePath: string): Promise<boolean> {
+  try {
+    const stats = await stat(filePath);
+    return stats.size > MAX_SOURCE_FILE_BYTES;
+  } catch (error: unknown) {
+    if (getFsErrorCode(error) !== undefined) {
+      return false;
+    }
+    throw new Error(`Unexpected failure during stat of "${filePath}"`, { cause: error });
+  }
+}
+
+/**
+ * Reads a UTF-8 text file up to `MAX_SOURCE_FILE_BYTES`. Returns undefined when the file
+ * is missing, unreadable, or larger than 1 MB; unreadable files are recorded in issues.
+ * Error records never include file contents.
  */
 export async function readTextFile(
   filePath: string,
@@ -107,6 +127,10 @@ export async function readTextFile(
   reportMissing = false,
 ): Promise<string | undefined> {
   try {
+    const stats = await stat(filePath);
+    if (stats.size > MAX_SOURCE_FILE_BYTES) {
+      return undefined;
+    }
     return await readFile(filePath, 'utf8');
   } catch (error: unknown) {
     recordFsError(error, filePath, 'read', issues, reportMissing);
@@ -185,6 +209,15 @@ async function collectFiles(
     const entryPath = join(currentDir, entry.name);
     const kind = await resolveEntryKind(entry, entryPath, state.issues);
     if (kind === 'file') {
+      try {
+        const stats = await stat(entryPath);
+        if (stats.size > MAX_SOURCE_FILE_BYTES) {
+          continue;
+        }
+      } catch (error: unknown) {
+        recordFsError(error, entryPath, 'stat', state.issues, true);
+        continue;
+      }
       state.collected.push(entryPath);
       continue;
     }

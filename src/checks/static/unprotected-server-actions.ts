@@ -1,7 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { MAX_SOURCE_FILE_BYTES } from '../../discovery/fs-utils.js';
 import { isIdent, isPunct, tokenize, type Token } from '../../discovery/js-tokenizer.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs } from '../http-probe.js';
@@ -804,17 +805,26 @@ export const unprotectedServerActionsCheck: CheckPlugin = {
 
     const findings: UnprotectedActionFinding[] = [];
     const readErrors: string[] = [];
+    const inspectedFiles: string[] = [];
+    const oversizedFiles: string[] = [];
 
     for (const relPath of files) {
       throwIfAborted(ctx.signal);
+      const fullPath = join(ctx.discovery.rootDir, relPath);
       let source: string;
       try {
-        source = await readFile(join(ctx.discovery.rootDir, relPath), 'utf8');
+        const fileStats = await stat(fullPath);
+        if (fileStats.size > MAX_SOURCE_FILE_BYTES) {
+          oversizedFiles.push(relPath);
+          continue;
+        }
+        source = await readFile(fullPath, 'utf8');
       } catch (error: unknown) {
         const detail = error instanceof Error ? error.message : String(error);
         readErrors.push(`${sanitizeForTerminal(relPath)}: ${sanitizeForTerminal(detail)}`);
         continue;
       }
+      inspectedFiles.push(relPath);
 
       const parsed = parseModuleFunctions(source);
       const byName = new Map<string, ParsedFunction>();
@@ -878,12 +888,34 @@ export const unprotectedServerActionsCheck: CheckPlugin = {
       };
     }
 
+    const oversizedNote =
+      oversizedFiles.length > 0
+        ? ` NOT scanned (over 1 MB): ${oversizedFiles.map(sanitizeForTerminal).join(', ')}.`
+        : '';
+
+    if (inspectedFiles.length === 0) {
+      return {
+        id: CHECK_ID,
+        passed: true,
+        severity: 'info',
+        summary:
+          oversizedFiles.length > 0
+            ? `No Server Action file could be scanned: ${oversizedFiles.length} file(s) are over 1 MB.`
+            : 'No Server Action files discovered.',
+        evidence:
+          oversizedFiles.length > 0
+            ? oversizedNote.trim()
+            : 'Zero files with a "use server" directive were found.',
+        durationMs: elapsedMs(startedAt),
+      };
+    }
+
     return {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
-      summary: `All ${files.length} Server Action file(s) appear to check auth/session state.`,
-      evidence: `Inspected ${files.map(sanitizeForTerminal).join(', ')}.`,
+      summary: `All ${inspectedFiles.length} Server Action file(s) appear to check auth/session state.`,
+      evidence: `Inspected ${inspectedFiles.map(sanitizeForTerminal).join(', ')}.${oversizedNote}`,
       durationMs: elapsedMs(startedAt),
     };
   },

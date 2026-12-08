@@ -1,4 +1,7 @@
+import { join } from 'node:path';
+import { throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { isOversizedSourceFile } from '../../discovery/fs-utils.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs } from '../http-probe.js';
 
@@ -41,8 +44,16 @@ export const leakedClientSecretsCheck: CheckPlugin = {
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const findings: ExposedKeyFinding[] = [];
+    let scannedCount = 0;
+    let oversizedCount = 0;
 
     for (const envFile of ctx.discovery.envFiles) {
+      throwIfAborted(ctx.signal);
+      if (await isOversizedSourceFile(join(ctx.discovery.rootDir, envFile.filePath))) {
+        oversizedCount += 1;
+        continue;
+      }
+      scannedCount += 1;
       for (const key of envFile.keys) {
         if (isExposedClientSecretKey(key)) {
           findings.push({ filePath: envFile.filePath, key });
@@ -56,7 +67,7 @@ export const leakedClientSecretsCheck: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: 'No sensitive NEXT_PUBLIC_* environment variable names detected.',
-        evidence: `Scanned ${ctx.discovery.envFiles.length} .env* file(s) (key names only).`,
+        evidence: `Scanned ${scannedCount} .env* file(s) (key names only).${oversizedCount > 0 ? ` ${oversizedCount} file(s) over 1 MB were NOT scanned.` : ''}`,
         durationMs: elapsedMs(startedAt),
       };
     }
