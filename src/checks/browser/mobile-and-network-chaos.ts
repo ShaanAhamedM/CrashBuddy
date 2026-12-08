@@ -1,4 +1,4 @@
-import type { Page, Response, Route } from 'playwright';
+import type { Response, Route } from 'playwright';
 import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   sanitizeForTerminal,
@@ -7,13 +7,18 @@ import {
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, materializeRoutePath, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
+import { isRenderedPageBlank } from './blank-page.js';
 import {
+  isPageErrorAlreadyReported,
   parseUrlOrUndefined,
   requireBrowserTarget,
   selectPublicPageRoutes,
   waitForNetworkIdleBounded,
+  withAlreadyReportedNote,
   withIsolatedPage,
 } from './launcher.js';
+
+const MOBILE_CHAOS_CHECK_ID = 'browser/mobile-and-network-chaos';
 
 const MOBILE_VIEWPORT = { width: 390, height: 844 } as const;
 const MAX_NETWORK_CHAOS_ROUTES = 3;
@@ -53,23 +58,6 @@ function buildKnownApiPathnameSet(ctx: CheckContext): ReadonlySet<string> {
   return paths;
 }
 
-async function isPageBlankAfterChaos(page: Page): Promise<boolean> {
-  return page.evaluate(() => {
-    function isViewportGlobal(value: unknown): value is BrowserViewportGlobal {
-      return typeof value === 'object' && value !== null;
-    }
-    const root: unknown = globalThis;
-    if (!isViewportGlobal(root)) {
-      return false;
-    }
-    const body = root.document?.body;
-    if (body === null || body === undefined) {
-      return true;
-    }
-    return typeof body.innerText === 'string' && body.innerText.trim().length === 0;
-  });
-}
-
 async function measureMobileHorizontalOverflow(
   ctx: CheckContext,
   baseUrl: string,
@@ -87,6 +75,16 @@ async function measureMobileHorizontalOverflow(
       const mediumIssues: string[] = [];
 
       const onPageError = (error: Error): void => {
+        if (
+          isPageErrorAlreadyReported(
+            ctx,
+            MOBILE_CHAOS_CHECK_ID,
+            route,
+            sanitizeSingleLineForTerminal(error.message),
+          )
+        ) {
+          return;
+        }
         highIssues.push(
           `${safeRoute} [mobile 390x844]: uncaught JS error (${sanitizeSingleLineForTerminal(error.message)})`,
         );
@@ -208,6 +206,16 @@ async function testApi503Resilience(
     const highIssues: string[] = [];
 
     const onPageError = (error: Error): void => {
+      if (
+        isPageErrorAlreadyReported(
+          ctx,
+          MOBILE_CHAOS_CHECK_ID,
+          route,
+          sanitizeSingleLineForTerminal(error.message),
+        )
+      ) {
+        return;
+      }
       highIssues.push(
         `${safeRoute} [API 503 chaos]: unhandled frontend crash (${sanitizeSingleLineForTerminal(error.message)})`,
       );
@@ -264,7 +272,7 @@ async function testApi503Resilience(
       await page.waitForTimeout(200);
 
       const finalStatus = reloadNav?.status() ?? firstNav?.status() ?? 0;
-      if (injected503Count > 0 && finalStatus === 200 && (await isPageBlankAfterChaos(page))) {
+      if (injected503Count > 0 && finalStatus === 200 && (await isRenderedPageBlank(page))) {
         highIssues.push(
           `${safeRoute} [API 503 chaos]: page collapsed to a blank white screen after ${String(injected503Count)} injected API 503 response(s)`,
         );
@@ -351,7 +359,11 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: `Verified mobile layout (390x844) across ${String(routes.length)} route(s) and API 503 outage resilience across ${String(chaosRoutes.length)} route(s) with zero issues.`,
-        evidence: `Mobile routes: ${routes.map(sanitizeForTerminal).join(', ')} | API 503 routes: ${chaosRoutes.map(sanitizeForTerminal).join(', ')}`,
+        evidence: withAlreadyReportedNote(
+          ctx,
+          MOBILE_CHAOS_CHECK_ID,
+          `Mobile routes: ${routes.map(sanitizeForTerminal).join(', ')} | API 503 routes: ${chaosRoutes.map(sanitizeForTerminal).join(', ')}`,
+        ),
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -362,7 +374,7 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
       passed: false,
       severity,
       summary: `Detected ${String(combined.length)} mobile layout or API-503 failure(s) across ${String(affectedRoutes.size)} route(s).`,
-      evidence: combined.slice(0, 20).join('\n'),
+      evidence: withAlreadyReportedNote(ctx, MOBILE_CHAOS_CHECK_ID, combined.slice(0, 20).join('\n')),
       ...(affectedRoutes.size > 0 ? { affectedTarget: Array.from(affectedRoutes).join(', ') } : {}),
       fixHint:
         'Prevent horizontal overflow on 390px viewports (max-width: 100%, responsive tables/containers), check response.ok before parsing JSON, and wrap async UI state in error fallbacks.',

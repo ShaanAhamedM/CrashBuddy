@@ -7,14 +7,19 @@ import {
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
+import { VISUAL_CONTENT_SELECTOR } from './blank-page.js';
 import { isHydrationMismatchMessage } from './hydration-detector.js';
 import {
+  isPageErrorAlreadyReported,
   parseUrlOrUndefined,
   requireBrowserTarget,
   selectPublicPageRoutes,
   waitForNetworkIdleBounded,
+  withAlreadyReportedNote,
   withIsolatedPage,
 } from './launcher.js';
+
+const PAGE_HEALTH_CHECK_ID = 'browser/page-health-and-hydration';
 
 interface RouteHealthReport {
   readonly route: string;
@@ -73,7 +78,7 @@ async function inspectDomHealth(
   readonly brokenImages: readonly string[];
   readonly isBlankScreen: boolean;
 }> {
-  return page.evaluate((knownFailedUrls: readonly string[]) => {
+  return page.evaluate(({ knownFailedUrls, visualSelector }: { knownFailedUrls: readonly string[]; visualSelector: string }) => {
     function isDomGlobal(value: unknown): value is BrowserDomGlobal {
       return typeof value === 'object' && value !== null && 'document' in value;
     }
@@ -135,7 +140,7 @@ async function inspectDomHealth(
 
     const bodyTextLength = body.innerText.trim().length;
     let visibleVisualElements = 0;
-    for (const el of Array.from(body.querySelectorAll('img, svg, canvas, video, input, button'))) {
+    for (const el of Array.from(body.querySelectorAll(visualSelector))) {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         visibleVisualElements += 1;
@@ -147,7 +152,7 @@ async function inspectDomHealth(
       brokenImages: brokenImgs,
       isBlankScreen: bodyTextLength === 0 && visibleVisualElements === 0,
     };
-  }, failedImageUrls);
+  }, { knownFailedUrls: failedImageUrls, visualSelector: VISUAL_CONTENT_SELECTOR });
 }
 
 async function auditSingleRouteHealth(
@@ -168,7 +173,7 @@ async function auditSingleRouteHealth(
       const msg = sanitizeSingleLineForTerminal(error.message);
       if (isHydrationMismatchMessage(error.message)) {
         hydrationErrors.push(msg);
-      } else {
+      } else if (!isPageErrorAlreadyReported(ctx, PAGE_HEALTH_CHECK_ID, route, msg)) {
         pageErrors.push(msg);
       }
     };
@@ -343,7 +348,11 @@ export const pageHealthAndHydrationCheck: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: `Visited ${String(routes.length)} public route(s) cleanly with zero hydration errors, JS crashes, broken images, or 5xx responses.`,
-        evidence: `Clean routes: ${routes.map(sanitizeForTerminal).join(', ')}`,
+        evidence: withAlreadyReportedNote(
+          ctx,
+          PAGE_HEALTH_CHECK_ID,
+          `Clean routes: ${routes.map(sanitizeForTerminal).join(', ')}`,
+        ),
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -360,7 +369,11 @@ export const pageHealthAndHydrationCheck: CheckPlugin = {
       passed: false,
       severity,
       summary: `Detected ${String(allIssues.length)} frontend runtime/health issue(s) across ${String(affectedRoutes.length)} route(s).`,
-      evidence: `${preview.join('\n')}${overflowNote}`,
+      evidence: withAlreadyReportedNote(
+        ctx,
+        PAGE_HEALTH_CHECK_ID,
+        `${preview.join('\n')}${overflowNote}`,
+      ),
       ...(affectedRoutes.length > 0 ? { affectedTarget: affectedRoutes.join(', ') } : {}),
       fixHint:
         'Ensure SSR and client initial renders produce identical markup (defer Date.now()/random values to useEffect), wrap client trees in Error Boundaries, verify all asset URLs exist in public/, and eliminate uncaught runtime errors.',
