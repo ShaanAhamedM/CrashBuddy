@@ -15,8 +15,8 @@ import { requireLoadTargetUrl } from './local-guard.js';
 const CHECK_ID = 'concurrency/double-spend-race';
 const DEFAULT_CONCURRENCY = 10;
 const GENERIC_PROBE_AMOUNT = 25;
-const GENERIC_PROBE_CODE = 'CRASHTEST-COUPON-1';
-const GENERIC_PROBE_USER = 'crashtest-user-1';
+export const DOUBLE_SPEND_PROBE_CODE = 'CRASHTEST-DS-COUPON-1';
+const DOUBLE_SPEND_PROBE_USER = 'crashtest-user-1';
 
 const TRANSACTIONAL_SEGMENT_RE =
   /(?:^|[-_])(?:redeem|checkout|claim|coupon|transfer|withdraw|purchase|spend|credit)(?:$|[-_])/i;
@@ -104,6 +104,7 @@ function collectReferencedBodyKeys(tokens: readonly Token[]): ReadonlySet<string
 
 export interface TransactionalPayloadOptions {
   readonly probeUser?: string;
+  readonly probeCode?: string;
 }
 
 export async function buildTransactionalPayload(
@@ -111,14 +112,16 @@ export async function buildTransactionalPayload(
   filePath: string,
   options?: TransactionalPayloadOptions,
 ): Promise<{ readonly body: string; readonly readWarning?: string }> {
+  const probeCode = options?.probeCode ?? DOUBLE_SPEND_PROBE_CODE;
+  const probeUser = options?.probeUser ?? DOUBLE_SPEND_PROBE_USER;
   const payload: Record<string, unknown> = {
     amount: GENERIC_PROBE_AMOUNT,
     quantity: 1,
     points: GENERIC_PROBE_AMOUNT,
-    coupon: GENERIC_PROBE_CODE,
-    couponCode: GENERIC_PROBE_CODE,
-    code: GENERIC_PROBE_CODE,
-    userId: options?.probeUser ?? GENERIC_PROBE_USER,
+    coupon: probeCode,
+    couponCode: probeCode,
+    code: probeCode,
+    userId: probeUser,
   };
 
   let readWarning: string | undefined;
@@ -132,7 +135,7 @@ export async function buildTransactionalPayload(
       if (/^(?:price|total|value|credits|cost|qty|count)$/i.test(key)) {
         payload[key] = GENERIC_PROBE_AMOUNT;
       } else if (/^(?:voucher|promo|promocode|accountid|itemid|token)$/i.test(key)) {
-        payload[key] = GENERIC_PROBE_CODE;
+        payload[key] = probeCode;
       }
     }
   } catch (error: unknown) {
@@ -405,6 +408,10 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
           const { body, readWarning } = await buildTransactionalPayload(
             ctx.discovery.rootDir,
             target.filePath,
+            {
+              probeUser: DOUBLE_SPEND_PROBE_USER,
+              probeCode: DOUBLE_SPEND_PROBE_CODE,
+            },
           );
           if (readWarning !== undefined) {
             warnings.push(readWarning);

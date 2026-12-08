@@ -27,6 +27,8 @@ const CHECK_ID = 'concurrency/single-packet-race';
 const DEFAULT_SINGLE_PACKET_SOCKETS = 15;
 const PRE_FLUSH_SETTLE_MS = 15;
 const SOCKET_TIMEOUT_MS = 5_000;
+export const SINGLE_PACKET_PROBE_CODE = 'CRASHTEST-SP-COUPON-1';
+const SINGLE_PACKET_PROBE_USER = 'crashtest-sp-user-1';
 
 export interface SinglePacketRaceOptions {
   readonly concurrency?: number;
@@ -343,7 +345,10 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
           const { body, readWarning } = await buildTransactionalPayload(
             ctx.discovery.rootDir,
             target.filePath,
-            { probeUser: 'crashtest-sp-user-1' },
+            {
+              probeUser: SINGLE_PACKET_PROBE_USER,
+              probeCode: SINGLE_PACKET_PROBE_CODE,
+            },
           );
           if (readWarning !== undefined) {
             warnings.push(readWarning);

@@ -8,6 +8,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createClientStateTortureCheck } from '../src/checks/browser/client-state-torture.js';
 import { createBrowserSession, type BrowserSession } from '../src/checks/browser/launcher.js';
 import { DEFAULT_CHECK_PLUGINS, registerDefaultChecks } from '../src/checks/index.js';
+import {
+  createDoubleSpendRaceCheck,
+  DOUBLE_SPEND_PROBE_CODE,
+} from '../src/checks/load/double-spend-race.js';
 import { abruptTcpDisconnectCheck } from '../src/checks/torture/abrupt-tcp-disconnect.js';
 import {
   buildDeepProtoJsonBomb,
@@ -30,6 +34,7 @@ import {
 } from '../src/checks/torture/rsc-overfetch-leak.js';
 import {
   createSinglePacketRaceCheck,
+  SINGLE_PACKET_PROBE_CODE,
   singlePacketRaceCheck,
 } from '../src/checks/torture/single-packet-race.js';
 import { CheckRegistry } from '../src/core/registry.js';
@@ -240,6 +245,88 @@ describe('Step 8 raw-socket checks', () => {
     expect(raceRes.severity).toBe('critical');
     expect(raceRes.affectedTarget).toContain('/api/redeem');
     expect(raceRes.evidence).toContain('single-tick raw-socket 2xx mutations');
+  });
+
+  it('uses distinct coupon codes in single-packet-race and double-spend-race so back-to-back single-use coupon checks never contaminate each other', async () => {
+    expect(SINGLE_PACKET_PROBE_CODE).not.toBe(DOUBLE_SPEND_PROBE_CODE);
+
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'crashtest-coupon-isolation-'));
+    tempDirs.push(fixtureRoot);
+    const routeFile = join(fixtureRoot, 'src/app/api/coupon/route.ts');
+    await mkdir(dirname(routeFile), { recursive: true });
+    await writeFile(
+      routeFile,
+      'export async function POST(req: Request) { const { coupon, couponCode, code, voucher, promoCode } = await req.json(); return Response.json({ coupon, couponCode, code, voucher, promoCode }); }\n',
+      'utf8',
+    );
+
+    const usedCoupons = new Set<string>();
+    const spSentCodes = new Set<string>();
+    const dsSentCodes = new Set<string>();
+    let phase: 'sp' | 'ds' = 'sp';
+
+    const { url } = await startMockHttpServer(async (req, res) => {
+      const rawBody = await readRequestBody(req);
+      const parsed: unknown = JSON.parse(rawBody);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        res.writeHead(400);
+        res.end('invalid payload');
+        return;
+      }
+
+      const record = parsed as Record<string, unknown>;
+      const targetSet = phase === 'sp' ? spSentCodes : dsSentCodes;
+      for (const field of ['coupon', 'couponCode', 'code', 'voucher', 'promoCode']) {
+        const value = record[field];
+        if (typeof value === 'string' && value.length > 0) {
+          targetSet.add(value);
+        }
+      }
+
+      const couponValue = typeof record['couponCode'] === 'string' ? record['couponCode'] : '';
+      if (couponValue === '' || usedCoupons.has(couponValue)) {
+        res.writeHead(409, { 'content-type': 'text/plain' });
+        res.end('Coupon already used');
+        return;
+      }
+
+      // 25ms TOCTOU race window before marking the single-use coupon redeemed.
+      await new Promise((r) => setTimeout(r, 25));
+      usedCoupons.add(couponValue);
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('redeemed');
+    });
+
+    const ctx: CheckContext = {
+      targetPath: fixtureRoot,
+      localUrl: url,
+      discoveredRoutes: ['/api/coupon'],
+      discovery: makeApiDiscovery(
+        [{ path: '/api/coupon', methods: ['POST'], filePath: 'src/app/api/coupon/route.ts' }],
+        fixtureRoot,
+      ),
+    };
+
+    phase = 'sp';
+    const spResult = await createSinglePacketRaceCheck({ concurrency: 5 }).run(ctx);
+    expect(spResult.passed).toBe(false);
+    expect(spResult.severity).toBe('critical');
+    expect(spResult.evidence).toContain('/api/coupon');
+
+    // Run double-spend-race immediately against the SAME stateful server without resetting usedCoupons.
+    phase = 'ds';
+    const dsResult = await createDoubleSpendRaceCheck({ concurrency: 5 }).run(ctx);
+    expect(dsResult.passed).toBe(false);
+    expect(dsResult.severity).toBe('critical');
+    expect(dsResult.evidence).toContain('/api/coupon');
+
+    expect(spSentCodes.size).toBeGreaterThan(0);
+    expect(dsSentCodes.size).toBeGreaterThan(0);
+    for (const code of spSentCodes) {
+      expect(dsSentCodes.has(code)).toBe(false);
+    }
+    expect(spSentCodes).toEqual(new Set([SINGLE_PACKET_PROBE_CODE]));
+    expect(dsSentCodes).toEqual(new Set([DOUBLE_SPEND_PROBE_CODE]));
   });
 
   it('passes abrupt-tcp-disconnect on resilient servers and fails high when abrupt resets emit server crash logs', async () => {
