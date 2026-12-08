@@ -1,6 +1,15 @@
 {
   "name": "crashtest",
   "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ShaanAhamedM/CrashTest.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ShaanAhamedM/CrashTest/issues"
+  },
+  "homepage": "https://github.com/ShaanAhamedM/CrashTest#readme",
   "description": "Zero-config launch-day production crucible, serverless cage, chaos fuzzer, IDOR auditor, and MCP server for Next.js applications",
   "keywords": [
     "nextjs",
@@ -25,7 +34,8 @@
     "dist",
     "!dist/*.map",
     "!dist/.fuse_hidden*",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
