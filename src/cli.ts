@@ -12,6 +12,7 @@ import {
   writeFixDossier,
 } from './core/format-dossier.js';
 import { formatAuditReport } from './core/format-report.js';
+import { isEntryPoint } from './core/is-entry-point.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
 import {
   DEFAULT_CAGE_MEMORY_MB,
@@ -331,12 +332,14 @@ async function main(): Promise<void> {
   await program.parseAsync(process.argv);
 }
 
-main().catch((error: unknown) => {
-  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
-  const safeDetail = detail
-    .split('\n')
-    .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
-    .join('\n');
-  process.stderr.write(`crashtest: fatal error: ${safeDetail}\n`);
-  process.exitCode = 1;
-});
+if (isEntryPoint(import.meta.url, process.argv[1])) {
+  main().catch((error: unknown) => {
+    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+    const safeDetail = detail
+      .split('\n')
+      .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
+      .join('\n');
+    process.stderr.write(`crashtest: fatal error: ${safeDetail}\n`);
+    process.exitCode = 1;
+  });
+}
