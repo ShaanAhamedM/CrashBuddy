@@ -1,12 +1,21 @@
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isEntryPoint } from '../src/core/is-entry-point.js';
 import { getFsErrorCode } from '../src/discovery/fs-utils.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
+
+const UNSUPPORTED_SYMLINK_ERROR_CODES = new Set([
+  'EPERM',
+  'EACCES',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'ENOSYS',
+  'EROFS',
+]);
 
 function supportsFileSymlinks(): boolean {
   const probeDir = mkdtempSync(join(tmpdir(), 'crashtest-entry-symlink-probe-'));
@@ -17,7 +26,7 @@ function supportsFileSymlinks(): boolean {
     return true;
   } catch (error: unknown) {
     const code = getFsErrorCode(error);
-    if (code === 'EPERM' || code === 'EACCES') {
+    if (code !== undefined && UNSUPPORTED_SYMLINK_ERROR_CODES.has(code)) {
       return false;
     }
     throw new Error(`Unexpected error probing file symlink support: ${String(code ?? error)}`, {
@@ -46,10 +55,11 @@ describe('isEntryPoint', () => {
     const cliUrl = pathToFileURL(cliPath).href;
     expect(isEntryPoint(cliUrl, cliPath)).toBe(true);
 
-    // Simulates Windows .cmd shim invocations containing parent-dir traversal segments.
+    // Simulates Windows .cmd shim invocations containing literal parent-dir traversal segments.
     const binDir = join(root, 'node_modules', '.bin');
     await mkdir(binDir, { recursive: true });
-    const shimTargetPath = join(binDir, '..', '..', 'dist', 'cli.js');
+    const shimTargetPath = `${binDir}${sep}..${sep}..${sep}dist${sep}cli.js`;
+    expect(shimTargetPath).toContain(`${sep}..${sep}`);
     expect(isEntryPoint(cliUrl, shimTargetPath)).toBe(true);
 
     // Percent-encoded spaces in file:// URLs still match the literal filesystem path.
@@ -155,9 +165,14 @@ describe('isEntryPoint', () => {
       throw Object.assign(new Error(`ENOENT: no such file ${candidate}`), { code: 'ENOENT' });
     };
 
-    expect(isEntryPoint(pathToFileURL(targetMjs).href, extensionlessVirtual, stubRealpath)).toBe(
-      true,
-    );
+    expect(
+      isEntryPoint(
+        pathToFileURL(targetMjs).href,
+        extensionlessVirtual,
+        stubRealpath,
+        (candidate) => candidate === targetMjs,
+      ),
+    ).toBe(true);
     expect(probed).toEqual([
       extensionlessVirtual,
       `${extensionlessVirtual}.js`,
@@ -186,9 +201,9 @@ describe('isEntryPoint', () => {
       }
       throw Object.assign(new Error(`ENOENT: no such file ${candidate}`), { code: 'ENOENT' });
     };
-    expect(isEntryPoint(pathToFileURL(hiddenJsPath).href, trailingSlashEntry, trailingStub)).toBe(
-      false,
-    );
+    expect(
+      isEntryPoint(pathToFileURL(hiddenJsPath).href, trailingSlashEntry, trailingStub, () => true),
+    ).toBe(false);
     expect(trailingProbed).toEqual([trailingSlashEntry]);
 
     // Verify all candidates are probed before returning false via injected resolver.
@@ -205,6 +220,9 @@ describe('isEntryPoint', () => {
       `${missingBase}.js`,
       `${missingBase}.mjs`,
       `${missingBase}.cjs`,
+      `${missingBase}.ts`,
+      `${missingBase}.mts`,
+      `${missingBase}.cts`,
     ]);
   });
 
@@ -266,6 +284,120 @@ describe('isEntryPoint', () => {
     expect(() =>
       isEntryPoint(cliUrl, extensionlessCli, failingCandidateRealpath),
     ).toThrowError(/Failed to resolve real path/);
+  });
+
+  it('returns false without throwing when realpath throws UNKNOWN (unreachable UNC) or EISDIR', () => {
+    const moduleUrl = 'file:///D:/Proj/cli.js';
+    const uncEntry = '\\\\unreachable-server\\share\\cli.js';
+
+    const unknownProbed: string[] = [];
+    const unknownRealpath = (candidate: string): string => {
+      unknownProbed.push(candidate);
+      if (candidate === uncEntry) {
+        throw Object.assign(new Error(`UNKNOWN: unknown error, lstat '${candidate}'`), {
+          code: 'UNKNOWN',
+        });
+      }
+      return candidate;
+    };
+    expect(isEntryPoint(moduleUrl, uncEntry, unknownRealpath, () => true, 'win32')).toBe(false);
+    expect(unknownProbed).toEqual([uncEntry]);
+
+    const eisdirProbed: string[] = [];
+    const eisdirRealpath = (candidate: string): string => {
+      eisdirProbed.push(candidate);
+      if (candidate === uncEntry) {
+        throw Object.assign(new Error(`EISDIR: illegal operation on a directory '${candidate}'`), {
+          code: 'EISDIR',
+        });
+      }
+      return candidate;
+    };
+    expect(isEntryPoint(moduleUrl, uncEntry, eisdirRealpath, () => true, 'win32')).toBe(false);
+    expect(eisdirProbed).toEqual([uncEntry]);
+  });
+
+  it('compares canonical paths case-insensitively on win32 and case-sensitively on linux', () => {
+    const moduleUrl = 'file:///D:/Proj/cli.js';
+    const moduleFilePath = fileURLToPath(moduleUrl);
+    const canonicalModulePath = 'D:\\Proj\\cli.js';
+    const differingCaseEntry = 'd:\\proj\\CLI.js';
+
+    const stubRealpath = (candidate: string): string => {
+      if (candidate === moduleFilePath || candidate === canonicalModulePath) {
+        return canonicalModulePath;
+      }
+      if (candidate === differingCaseEntry) {
+        return differingCaseEntry;
+      }
+      throw Object.assign(new Error(`ENOENT: no such file ${candidate}`), { code: 'ENOENT' });
+    };
+    const stubIsFile = (candidate: string): boolean =>
+      candidate === differingCaseEntry || candidate === canonicalModulePath;
+
+    expect(isEntryPoint(moduleUrl, differingCaseEntry, stubRealpath, stubIsFile, 'win32')).toBe(
+      true,
+    );
+    expect(isEntryPoint(moduleUrl, differingCaseEntry, stubRealpath, stubIsFile, 'linux')).toBe(
+      false,
+    );
+    expect(isEntryPoint(moduleUrl, canonicalModulePath, stubRealpath, stubIsFile, 'linux')).toBe(
+      true,
+    );
+  });
+
+  it('falls back to extension candidates when an extensionless entry resolves to a directory', () => {
+    // Build paths from an absolute root so the test also works on Windows (needs a drive letter).
+    const dirEntry = join(resolve(sep), 'workspace', 'cli');
+    const fileEntry = `${dirEntry}.js`;
+    const moduleUrl = pathToFileURL(fileEntry).href;
+    const moduleFilePath = fileURLToPath(moduleUrl);
+
+    const stubRealpath = (candidate: string): string => {
+      if (candidate === dirEntry) {
+        return dirEntry;
+      }
+      if (candidate === fileEntry || candidate === moduleFilePath) {
+        return fileEntry;
+      }
+      throw Object.assign(new Error(`ENOENT: no such file ${candidate}`), { code: 'ENOENT' });
+    };
+    const stubIsFile = (candidate: string): boolean => candidate === fileEntry;
+
+    expect(isEntryPoint(moduleUrl, dirEntry, stubRealpath, stubIsFile, 'linux')).toBe(true);
+    expect(isEntryPoint(moduleUrl, `${dirEntry}${sep}`, stubRealpath, stubIsFile, 'linux')).toBe(
+      false,
+    );
+  });
+
+  it('resolves extensionless argv[1] to .ts when .js, .mjs, and .cjs candidates are missing', () => {
+    // Build paths from an absolute root so the test also works on Windows (needs a drive letter).
+    const extensionlessEntry = join(resolve(sep), 'workspace', 'src', 'cli');
+    const tsPath = `${extensionlessEntry}.ts`;
+    const moduleUrl = pathToFileURL(tsPath).href;
+    const moduleFilePath = fileURLToPath(moduleUrl);
+    const probed: string[] = [];
+
+    const stubRealpath = (candidate: string): string => {
+      probed.push(candidate);
+      if (candidate === tsPath || candidate === moduleFilePath) {
+        return tsPath;
+      }
+      throw Object.assign(new Error(`ENOENT: no such file ${candidate}`), { code: 'ENOENT' });
+    };
+    const stubIsFile = (candidate: string): boolean => candidate === tsPath;
+
+    expect(isEntryPoint(moduleUrl, extensionlessEntry, stubRealpath, stubIsFile, 'linux')).toBe(
+      true,
+    );
+    expect(probed).toEqual([
+      extensionlessEntry,
+      `${extensionlessEntry}.js`,
+      `${extensionlessEntry}.mjs`,
+      `${extensionlessEntry}.cjs`,
+      tsPath,
+      moduleFilePath,
+    ]);
   });
 
   it('allows importing createCli from src/cli.ts without executing main()', async () => {
