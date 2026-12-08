@@ -1,48 +1,104 @@
 import { execFile } from 'node:child_process';
-import { stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { isFsMissingError } from '../src/discovery/fs-utils.js';
 
 const execFileAsync = promisify(execFile);
 const ROOT_DIR = resolve(import.meta.dirname, '..');
-const CAGE_AGENT_PATH = resolve(ROOT_DIR, 'dist', 'cage-agent.mjs');
+const SRC_DIR = resolve(ROOT_DIR, 'src');
 const TSUP_CLI_PATH = resolve(ROOT_DIR, 'node_modules', 'tsup', 'dist', 'cli-default.js');
-const CAGE_SOURCE_FILES = [
-  resolve(ROOT_DIR, 'src', 'harness', 'cage-agent.ts'),
-  resolve(ROOT_DIR, 'src', 'harness', 'cage-fs-trap.ts'),
-  resolve(ROOT_DIR, 'src', 'harness', 'cage-outbound-trap.ts'),
-];
+const REQUIRED_DIST_ARTIFACTS = [
+  resolve(ROOT_DIR, 'dist', 'cli.js'),
+  resolve(ROOT_DIR, 'dist', 'cage-agent.mjs'),
+] as const;
+const ROOT_BUILD_INPUTS = [
+  resolve(ROOT_DIR, 'tsup.config.ts'),
+  resolve(ROOT_DIR, 'package.json'),
+] as const;
 
-async function isCageBuildFresh(): Promise<boolean> {
-  let builtMtimeMs: number;
-  try {
-    const info = await stat(CAGE_AGENT_PATH);
-    if (!info.isFile()) {
-      return false;
+async function collectSourceFiles(
+  dir: string,
+  visitedDirs: Set<string>,
+  collected: string[],
+): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    // Ignore dotfiles such as `.DS_Store` or transient `.fuse_hidden*` mount entries.
+    if (entry.name.startsWith('.')) {
+      continue;
     }
-    builtMtimeMs = info.mtimeMs;
-  } catch (statError: unknown) {
-    if (isFsMissingError(statError)) {
-      return false;
+
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const canonical = await realpath(fullPath);
+      if (!visitedDirs.has(canonical)) {
+        visitedDirs.add(canonical);
+        await collectSourceFiles(fullPath, visitedDirs, collected);
+      }
+      continue;
     }
-    throw statError;
+
+    if (entry.isFile()) {
+      collected.push(fullPath);
+      continue;
+    }
+
+    if (entry.isSymbolicLink()) {
+      const targetStat = await stat(fullPath);
+      if (targetStat.isDirectory()) {
+        const canonical = await realpath(fullPath);
+        if (!visitedDirs.has(canonical)) {
+          visitedDirs.add(canonical);
+          await collectSourceFiles(fullPath, visitedDirs, collected);
+        }
+      } else if (targetStat.isFile()) {
+        collected.push(fullPath);
+      }
+    }
+  }
+}
+
+async function isDistBuildFresh(): Promise<boolean> {
+  let oldestArtifactMtimeMs = Number.POSITIVE_INFINITY;
+
+  for (const artifactPath of REQUIRED_DIST_ARTIFACTS) {
+    try {
+      const info = await stat(artifactPath);
+      if (!info.isFile() || info.size === 0) {
+        return false;
+      }
+      if (info.mtimeMs < oldestArtifactMtimeMs) {
+        oldestArtifactMtimeMs = info.mtimeMs;
+      }
+    } catch (statError: unknown) {
+      if (isFsMissingError(statError)) {
+        return false;
+      }
+      throw new Error(`Failed to stat built artifact "${artifactPath}".`, { cause: statError });
+    }
   }
 
-  for (const srcPath of CAGE_SOURCE_FILES) {
-    const srcInfo = await stat(srcPath);
-    if (srcInfo.mtimeMs > builtMtimeMs) {
+  const rootReal = await realpath(SRC_DIR);
+  const sourceInputs: string[] = [...ROOT_BUILD_INPUTS];
+  await collectSourceFiles(SRC_DIR, new Set([rootReal]), sourceInputs);
+
+  for (const inputPath of sourceInputs) {
+    const inputStat = await stat(inputPath);
+    if (inputStat.mtimeMs > oldestArtifactMtimeMs) {
       return false;
     }
   }
+
   return true;
 }
 
 /**
- * Ensures `dist/cage-agent.mjs` exists and is up to date before running standalone Vitest suites.
+ * Ensures both `dist/cli.js` and `dist/cage-agent.mjs` exist and are newer than all build inputs
+ * (`src/**`, `tsup.config.ts`, `package.json`) once before any Vitest workers start.
  */
-export default async function setupCageAgent(): Promise<void> {
-  if (await isCageBuildFresh()) {
+export default async function setupDistArtifacts(): Promise<void> {
+  if (await isDistBuildFresh()) {
     return;
   }
 
