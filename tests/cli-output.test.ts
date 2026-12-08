@@ -8,6 +8,7 @@ describe('sanitizeForTerminal', () => {
   it('escapes ANSI escape sequences and bidi overrides', () => {
     expect(sanitizeForTerminal('16.0.0\u001b[2J\u202E')).toBe('16.0.0\\u{1b}[2J\\u{202e}');
     expect(sanitizeForTerminal('plain text')).toBe('plain text');
+    expect(sanitizeForTerminal('col1	col2')).toBe('col1	col2');
   });
 });
 
