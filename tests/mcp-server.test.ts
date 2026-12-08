@@ -10,6 +10,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
 import { runAudit, type AuditRunOptions, type AuditRunResult } from '../src/core/audit-runner.js';
+import { quoteShellArgIfNeeded } from '../src/core/format-dossier.js';
 import { createCrashTestMcpServer, installStdioStdoutGuard } from '../src/mcp/server.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
@@ -681,8 +682,12 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       });
       expect(queryUrlRes.isError).not.toBe(true);
       const queryDossier = extractTextBlocks(queryUrlRes)[1] ?? '';
+      // Quote the expected URL the same way the dossier does for the current platform.
+      const expectedQuotedUrl = quoteShellArgIfNeeded(
+        'http://127.0.0.1:3000/?token=[REDACTED]#[REDACTED]',
+      );
       expect(queryDossier).toContain(
-        "--only auth/open-admin-routes --url 'http://127.0.0.1:3000/?token=[REDACTED]#[REDACTED]' --no-browser",
+        `--only auth/open-admin-routes --url ${expectedQuotedUrl} --no-browser`,
       );
       expect(queryDossier).not.toContain('mcp_url_secret_777');
       expect(queryDossier).not.toContain('frag_888');
