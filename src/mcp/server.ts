@@ -1,4 +1,5 @@
 import { Console } from 'node:console';
+import { resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -21,11 +22,16 @@ import {
   type AuditRunOptions,
   type AuditRunResult,
 } from '../core/audit-runner.js';
-import { redactAuthSecretsFromText } from '../core/auth-config.js';
-import { formatFixDossier, formatJsonAuditReport } from '../core/format-dossier.js';
+import { loadAndMergeAuthConfig, redactAuthSecretsFromText } from '../core/auth-config.js';
+import {
+  buildJsonAuditReportPayload,
+  formatFixDossier,
+  type FixDossierRerunContext,
+} from '../core/format-dossier.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
 import { discoverNextJsProject } from '../discovery/nextjs.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
+import type { AuthConfig } from '../types/auth.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 
 const MCP_SHUTDOWN_DRAIN_TIMEOUT_MS = 3_000;
@@ -59,7 +65,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
   {
     name: 'crashtest_audit',
     description:
-      'Run CrashTest security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashTest skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code.',
+      'Run CrashTest security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashTest skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code. Pass authConfigPath (relative paths are resolved against targetDir) to run authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -94,6 +100,11 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
           type: 'string',
           description: 'Optional running http:// or https:// target URL to probe instead of starting a local server.',
         },
+        authConfigPath: {
+          type: 'string',
+          description:
+            'Optional path to an auth config JSON file defining userA/userB headers and ownedRoutes for authenticated checks (e.g., auth/idor-cross-account, auth/private-cache-headers). Relative paths are resolved against targetDir.',
+        },
       },
       required: ['targetDir'],
       additionalProperties: false,
@@ -102,7 +113,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
   {
     name: 'crashtest_verify_check',
     description:
-      'Re-run a single CrashTest check ID against a target directory to verify a fix and return structured JSON plus a Markdown Fix Dossier. Pass forceBuild: true after editing code so Next.js rebuilds instead of auditing a stale .next build; for checks that require a running server, forceBuild defaults to true automatically unless forceBuild: false is explicitly set.',
+      'Re-run a single CrashTest check ID against a target directory to verify a fix and return structured JSON plus a Markdown Fix Dossier. Pass forceBuild: true after editing code so Next.js rebuilds instead of auditing a stale .next build; for checks that require a running server, forceBuild defaults to true automatically unless forceBuild: false is explicitly set. Pass authConfigPath (relative paths are resolved against targetDir) to verify authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -132,6 +143,11 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
           description:
             'Force a fresh Next.js production build before launching. Always set forceBuild: true after editing code for server-dependent checks so your fix is included; defaults to true for checks that require a running server (pass forceBuild: false only if no code changed since the last build) and false for static source-file checks.',
         },
+        authConfigPath: {
+          type: 'string',
+          description:
+            'Optional path to an auth config JSON file defining userA/userB headers and ownedRoutes for authenticated checks (e.g., auth/idor-cross-account, auth/private-cache-headers). Relative paths are resolved against targetDir.',
+        },
       },
       required: ['targetDir', 'checkId'],
       additionalProperties: false,
@@ -155,10 +171,10 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-function scrubMcpText(text: string): string {
+function scrubMcpText(text: string, auth?: AuthConfig): string {
   return text
     .split('\n')
-    .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
+    .map((line) => redactAuthSecretsFromText(redactSecretsInText(line), auth))
     .join('\n');
 }
 
@@ -389,6 +405,7 @@ interface ParsedAuditArgs {
   readonly noBrowser?: boolean;
   readonly forceBuild?: boolean;
   readonly url?: string;
+  readonly authConfigPath?: string;
 }
 
 function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
@@ -397,7 +414,16 @@ function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
   }
   assertAllowedKeys(
     rawArgs,
-    new Set(['targetDir', 'onlyChecks', 'ignoreRoutes', 'noServer', 'noBrowser', 'forceBuild', 'url']),
+    new Set([
+      'targetDir',
+      'onlyChecks',
+      'ignoreRoutes',
+      'noServer',
+      'noBrowser',
+      'forceBuild',
+      'url',
+      'authConfigPath',
+    ]),
     'crashtest_audit',
   );
 
@@ -423,6 +449,7 @@ function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
   if (url !== undefined) {
     parseHttpBaseUrl(url);
   }
+  const authConfigPath = readOptionalString(rawArgs, 'authConfigPath', 'crashtest_audit');
 
   return {
     targetDir,
@@ -432,6 +459,7 @@ function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
     ...(noBrowser !== undefined ? { noBrowser } : {}),
     ...(forceBuild !== undefined ? { forceBuild } : {}),
     ...(url !== undefined ? { url } : {}),
+    ...(authConfigPath !== undefined ? { authConfigPath } : {}),
   };
 }
 
@@ -442,6 +470,7 @@ interface ParsedVerifyArgs {
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
   readonly forceBuild?: boolean;
+  readonly authConfigPath?: string;
 }
 
 function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
@@ -450,7 +479,15 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
   }
   assertAllowedKeys(
     rawArgs,
-    new Set(['targetDir', 'checkId', 'ignoreRoutes', 'noServer', 'noBrowser', 'forceBuild']),
+    new Set([
+      'targetDir',
+      'checkId',
+      'ignoreRoutes',
+      'noServer',
+      'noBrowser',
+      'forceBuild',
+      'authConfigPath',
+    ]),
     'crashtest_verify_check',
   );
 
@@ -469,6 +506,7 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
   const noServer = readOptionalBoolean(rawArgs, 'noServer', 'crashtest_verify_check');
   const noBrowser = readOptionalBoolean(rawArgs, 'noBrowser', 'crashtest_verify_check');
   const forceBuild = readOptionalBoolean(rawArgs, 'forceBuild', 'crashtest_verify_check');
+  const authConfigPath = readOptionalString(rawArgs, 'authConfigPath', 'crashtest_verify_check');
 
   return {
     targetDir,
@@ -477,6 +515,7 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
     ...(noServer !== undefined ? { noServer } : {}),
     ...(noBrowser !== undefined ? { noBrowser } : {}),
     ...(forceBuild !== undefined ? { forceBuild } : {}),
+    ...(authConfigPath !== undefined ? { authConfigPath } : {}),
   };
 }
 
@@ -520,8 +559,70 @@ function sanitizeDiscoveryPayload(discovery: DiscoveredProject): DiscoveredProje
   };
 }
 
-function writeDiagnosticToStderr(message: string): void {
-  process.stderr.write(scrubMcpText(message));
+function writeDiagnosticToStderr(message: string, auth?: AuthConfig): void {
+  process.stderr.write(scrubMcpText(message, auth));
+}
+
+interface LoadedMcpAuth {
+  readonly resolvedAuthConfigPath?: string;
+  readonly auth?: AuthConfig;
+}
+
+async function loadMcpAuthConfig(
+  resolvedDir: string,
+  authConfigPath: string | undefined,
+): Promise<LoadedMcpAuth> {
+  if (authConfigPath === undefined) {
+    return {};
+  }
+
+  const resolvedAuthConfigPath = resolve(resolvedDir, authConfigPath);
+  try {
+    const auth = await loadAndMergeAuthConfig({
+      authConfigPath: resolvedAuthConfigPath,
+      userAHeaders: [],
+      userBHeaders: [],
+      ownedRoutes: [],
+    });
+    return {
+      resolvedAuthConfigPath,
+      ...(auth !== undefined ? { auth } : {}),
+    };
+  } catch (authError: unknown) {
+    const detail = authError instanceof Error ? authError.message : String(authError);
+    const safePath = scrubMcpText(resolvedAuthConfigPath);
+    const safeDetail = scrubMcpText(detail);
+    if (safeDetail.includes(safePath)) {
+      throw new Error(safeDetail, { cause: authError });
+    }
+    throw new Error(`Failed to load auth config "${safePath}": ${safeDetail}`, {
+      cause: authError,
+    });
+  }
+}
+
+function formatMcpAuditCallResult(options: {
+  readonly audit: AuditRunResult;
+  readonly rerunContext: FixDossierRerunContext;
+  readonly verifyCheckId?: string;
+}): CallToolResult {
+  const basePayload = buildJsonAuditReportPayload(options.audit, options.rerunContext.auth);
+  const payload =
+    options.verifyCheckId !== undefined
+      ? {
+          ...basePayload,
+          checkId: options.verifyCheckId,
+          result: basePayload.results[0] ?? null,
+        }
+      : basePayload;
+  const dossier = formatFixDossier(options.audit, options.rerunContext);
+
+  return {
+    content: [
+      { type: 'text', text: JSON.stringify(payload, null, 2) },
+      { type: 'text', text: dossier },
+    ],
+  };
 }
 
 interface ToolExecutionContext {
@@ -529,6 +630,70 @@ interface ToolExecutionContext {
   readonly auditQueue: AuditExecutionQueue;
   readonly runAuditImpl: (options: AuditRunOptions) => Promise<AuditRunResult>;
   readonly trackActiveTask: <T>(task: Promise<T>) => Promise<T>;
+  readonly onAuthLoaded?: (auth: AuthConfig | undefined) => void;
+}
+
+interface McpAuditToolInvocation {
+  readonly targetDir: string;
+  readonly url?: string;
+  readonly onlyChecks?: readonly string[];
+  readonly verifyCheckId?: string;
+  readonly ignoreRoutes?: readonly string[];
+  readonly noServer?: boolean;
+  readonly noBrowser?: boolean;
+  readonly forceBuild?: boolean;
+  readonly authConfigPath?: string;
+}
+
+async function executeMcpAuditTool(
+  invocation: McpAuditToolInvocation,
+  execCtx: ToolExecutionContext,
+): Promise<CallToolResult> {
+  const resolvedDir = await validateTargetDirectory(invocation.targetDir);
+  const { resolvedAuthConfigPath, auth } = await loadMcpAuthConfig(
+    resolvedDir,
+    invocation.authConfigPath,
+  );
+  execCtx.onAuthLoaded?.(auth);
+  const writeAuditStderr = (message: string): void => {
+    writeDiagnosticToStderr(message, auth);
+  };
+
+  const audit = await execCtx.trackActiveTask(
+    execCtx.auditQueue.run(execCtx.signal, () =>
+      execCtx.runAuditImpl({
+        targetDir: resolvedDir,
+        ...(invocation.url !== undefined ? { url: invocation.url } : {}),
+        server: invocation.noServer !== true,
+        browser: invocation.noBrowser !== true,
+        ...(invocation.forceBuild !== undefined ? { forceBuild: invocation.forceBuild } : {}),
+        ...(invocation.ignoreRoutes !== undefined
+          ? { ignoreRoutes: invocation.ignoreRoutes }
+          : {}),
+        ...(invocation.onlyChecks !== undefined ? { onlyChecks: invocation.onlyChecks } : {}),
+        ...(auth !== undefined ? { auth } : {}),
+        // Enforce loopback-only safety for load checks triggered via MCP.
+        allowRemoteLoad: false,
+        signal: execCtx.signal,
+        onLog: writeAuditStderr,
+        onWarn: writeAuditStderr,
+      }),
+    ),
+  );
+
+  return formatMcpAuditCallResult({
+    audit,
+    ...(invocation.verifyCheckId !== undefined ? { verifyCheckId: invocation.verifyCheckId } : {}),
+    rerunContext: {
+      targetInput: invocation.targetDir,
+      ...(invocation.url !== undefined ? { url: invocation.url } : {}),
+      noServer: invocation.noServer === true,
+      noBrowser: invocation.noBrowser === true,
+      ...(invocation.ignoreRoutes !== undefined ? { ignoreRoutes: invocation.ignoreRoutes } : {}),
+      ...(resolvedAuthConfigPath !== undefined ? { authConfigPath: resolvedAuthConfigPath } : {}),
+      ...(auth !== undefined ? { auth } : {}),
+    },
+  });
 }
 
 async function handleToolCall(
@@ -556,92 +721,26 @@ async function handleToolCall(
 
   if (name === 'crashtest_audit') {
     const args = parseAuditArgs(rawArgs);
-    const resolvedDir = await validateTargetDirectory(args.targetDir);
-
-    const audit = await execCtx.trackActiveTask(
-      execCtx.auditQueue.run(execCtx.signal, () =>
-        execCtx.runAuditImpl({
-          targetDir: resolvedDir,
-          ...(args.url !== undefined ? { url: args.url } : {}),
-          server: args.noServer !== true,
-          browser: args.noBrowser !== true,
-          ...(args.forceBuild !== undefined ? { forceBuild: args.forceBuild } : {}),
-          ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
-          ...(args.onlyChecks !== undefined ? { onlyChecks: args.onlyChecks } : {}),
-          // Enforce loopback-only safety for load checks triggered via MCP.
-          allowRemoteLoad: false,
-          signal: execCtx.signal,
-          onLog: writeDiagnosticToStderr,
-          onWarn: writeDiagnosticToStderr,
-        }),
-      ),
-    );
-
-    const jsonReport = formatJsonAuditReport(audit);
-    const dossier = formatFixDossier(audit, {
-      targetInput: args.targetDir,
-      ...(args.url !== undefined ? { url: args.url } : {}),
-      noServer: args.noServer === true,
-      noBrowser: args.noBrowser === true,
-      ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
-    });
-
-    return {
-      content: [
-        { type: 'text', text: jsonReport.trimEnd() },
-        { type: 'text', text: dossier },
-      ],
-    };
+    return executeMcpAuditTool(args, execCtx);
   }
 
   if (name === 'crashtest_verify_check') {
     const args = parseVerifyCheckArgs(rawArgs);
-    const resolvedDir = await validateTargetDirectory(args.targetDir);
     const effectiveForceBuild =
       args.forceBuild ?? (args.noServer !== true && checkRequiresServer(args.checkId));
-
-    const audit = await execCtx.trackActiveTask(
-      execCtx.auditQueue.run(execCtx.signal, () =>
-        execCtx.runAuditImpl({
-          targetDir: resolvedDir,
-          server: args.noServer !== true,
-          browser: args.noBrowser !== true,
-          forceBuild: effectiveForceBuild,
-          ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
-          onlyChecks: [args.checkId],
-          allowRemoteLoad: false,
-          signal: execCtx.signal,
-          onLog: writeDiagnosticToStderr,
-          onWarn: writeDiagnosticToStderr,
-        }),
-      ),
+    return executeMcpAuditTool(
+      {
+        targetDir: args.targetDir,
+        onlyChecks: [args.checkId],
+        verifyCheckId: args.checkId,
+        forceBuild: effectiveForceBuild,
+        ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
+        ...(args.noServer !== undefined ? { noServer: args.noServer } : {}),
+        ...(args.noBrowser !== undefined ? { noBrowser: args.noBrowser } : {}),
+        ...(args.authConfigPath !== undefined ? { authConfigPath: args.authConfigPath } : {}),
+      },
+      execCtx,
     );
-
-    const summaryPayload = {
-      targetPath: scrubMcpText(audit.targetPath),
-      ...(audit.effectiveUrl !== undefined
-        ? { effectiveUrl: scrubMcpText(audit.effectiveUrl) }
-        : {}),
-      checkId: args.checkId,
-      launchGate: audit.launchGatePassed ? 'PASS' : 'FAIL',
-      cleanupFailed: audit.cleanupFailed,
-      durationMs: audit.durationMs,
-      result: audit.results[0] ?? null,
-    };
-
-    const dossier = formatFixDossier(audit, {
-      targetInput: args.targetDir,
-      noServer: args.noServer === true,
-      noBrowser: args.noBrowser === true,
-      ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
-    });
-
-    return {
-      content: [
-        { type: 'text', text: JSON.stringify(summaryPayload, null, 2) },
-        { type: 'text', text: dossier },
-      ],
-    };
   }
 
   throw new Error(`Unknown CrashTest MCP tool "${sanitizeForTerminal(name)}".`);
@@ -718,12 +817,16 @@ export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Serve
     hooks?.onRequestStart?.();
     const toolName = request.params.name;
     const combinedSignal = AbortSignal.any([extra.signal, shutdownController.signal]);
+    let activeAuth: AuthConfig | undefined;
     try {
       return await handleToolCall(toolName, request.params.arguments, {
         signal: combinedSignal,
         auditQueue,
         runAuditImpl,
         trackActiveTask,
+        onAuthLoaded: (auth) => {
+          activeAuth = auth;
+        },
       });
     } catch (toolError: unknown) {
       const detail = toolError instanceof Error ? toolError.message : String(toolError);
@@ -732,7 +835,7 @@ export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Serve
         content: [
           {
             type: 'text',
-            text: scrubMcpText(detail),
+            text: scrubMcpText(detail, activeAuth),
           },
         ],
       };

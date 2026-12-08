@@ -1,14 +1,15 @@
 import { execFile, spawn } from 'node:child_process';
 import { chmod, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
-import type { AuditRunOptions, AuditRunResult } from '../src/core/audit-runner.js';
+import { runAudit, type AuditRunOptions, type AuditRunResult } from '../src/core/audit-runner.js';
 import { createCrashTestMcpServer, installStdioStdoutGuard } from '../src/mcp/server.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
@@ -162,6 +163,11 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       const verifyJson = parseJsonRecord(verifyBlocks[0] ?? '{}');
       expect(verifyJson['checkId']).toBe('config/leaked-client-secrets');
       expect(verifyJson['launchGate']).toBe('FAIL');
+      expect(typeof verifyJson['survivalScore']).toBe('number');
+      expect(verifyJson['verdict']).toBe('DO NOT SHIP');
+      expect(isPlainRecord(verifyJson['scorecard'])).toBe(true);
+      expect(isPlainRecord(verifyJson['discovery'])).toBe(true);
+      expect(Array.isArray(verifyJson['results'])).toBe(true);
       const verifyResult = verifyJson['result'];
       expect(isPlainRecord(verifyResult)).toBe(true);
       if (isPlainRecord(verifyResult)) {
@@ -694,6 +700,609 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       const noUrlDossier = extractTextBlocks(noUrlRes)[1] ?? '';
       expect(noUrlDossier).toContain('--only auth/open-admin-routes --force-build --no-browser');
       expect(noUrlDossier).not.toContain('--url');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('loads authConfigPath (relative to targetDir or absolute) for both audit tools, redacts all secrets everywhere, and emits --auth-config in Fix Dossier', async () => {
+    const tmpDir = await createTempDir();
+    const secretValues = [
+      'mcp_secret_bearer_alpha_9911',
+      'mcp_secret_cookie_alpha_8822',
+      'mcp_secret_custom_hdr_alpha_7733',
+      'mcp_secret_bearer_beta_6644',
+      'mcp_secret_custom_hdr_beta_5555',
+    ];
+    await writeFixtureFiles(tmpDir, {
+      'configs/auth.json': JSON.stringify({
+        userA: {
+          label: 'Primary Account',
+          headers: {
+            Authorization: 'Bearer mcp_secret_bearer_alpha_9911',
+            Cookie: 'session_id=mcp_secret_cookie_alpha_8822; theme=dark',
+            'x-api-token': 'mcp_secret_custom_hdr_alpha_7733',
+          },
+          ownedRoutes: ['/api/orders/order-1'],
+        },
+        userB: {
+          label: 'Secondary Account',
+          headers: {
+            Authorization: 'Bearer mcp_secret_bearer_beta_6644',
+            'x-api-token': 'mcp_secret_custom_hdr_beta_5555',
+          },
+        },
+      }),
+    });
+    const absAuthPath = join(tmpDir, 'configs', 'auth.json');
+
+    const capturedOptions: AuditRunOptions[] = [];
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: string | Uint8Array): boolean => {
+        stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      });
+
+    let shouldThrowLeakingError = false;
+    const mockRunAudit = async (options: AuditRunOptions): Promise<AuditRunResult> => {
+      capturedOptions.push(options);
+      // Deliberately emit raw secrets to onLog and onWarn to verify MCP stderr scrubbing.
+      options.onLog?.(
+        'Diagnostic log containing mcp_secret_bearer_alpha_9911 and mcp_secret_cookie_alpha_8822\n',
+      );
+      options.onWarn?.(
+        'Diagnostic warn containing mcp_secret_custom_hdr_beta_5555 and mcp_secret_bearer_beta_6644\n',
+      );
+      if (shouldThrowLeakingError) {
+        throw new Error(
+          'Simulated upstream failure carrying mcp_secret_bearer_alpha_9911 and mcp_secret_custom_hdr_alpha_7733',
+        );
+      }
+
+      const checkId = options.onlyChecks?.[0] ?? 'auth/idor-cross-account';
+      return {
+        targetPath: options.targetDir,
+        effectiveUrl: 'http://127.0.0.1:4123/?token=mcp_secret_bearer_alpha_9911',
+        discovery: createEmptyDiscovery(options.targetDir),
+        results: [
+          {
+            id: checkId,
+            passed: false,
+            severity: 'critical',
+            summary: 'Cross-account IDOR detected with mcp_secret_bearer_alpha_9911',
+            evidence: [
+              'userA leaked token mcp_secret_custom_hdr_alpha_7733',
+              'cookie mcp_secret_cookie_alpha_8822 exposed',
+              'userB token mcp_secret_bearer_beta_6644 / mcp_secret_custom_hdr_beta_5555',
+            ].join('\n'),
+            affectedTarget: '/api/orders/order-1?auth=mcp_secret_custom_hdr_alpha_7733',
+            fixHint: 'Check session ownership; never echo mcp_secret_bearer_beta_6644.',
+            durationMs: 14,
+          },
+        ],
+        cageTelemetry: {
+          memoryLimitMb: 512,
+          sampleCount: 4,
+          peakHeapMb: 92.4,
+          maxEventLoopP99Ms: 3.1,
+          fsWriteViolationCount: 0,
+          outboundCallCount: 2,
+        },
+        launchGatePassed: false,
+        cleanupFailed: false,
+        durationMs: 22,
+      };
+    };
+
+    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const client = new Client({ name: 'auth-config-client', version: '0.1.0' });
+    activeClients.push(client);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // Tool schemas and descriptions must advertise authConfigPath and relative resolution against targetDir.
+      const listed = await client.listTools();
+      for (const toolName of ['crashtest_audit', 'crashtest_verify_check'] as const) {
+        const tool = listed.tools.find((item) => item.name === toolName);
+        expect(tool).toBeDefined();
+        expect(tool?.description).toMatch(/authConfigPath/i);
+        expect(tool?.description).toMatch(/targetDir/i);
+        const props = isPlainRecord(tool?.inputSchema?.properties)
+          ? tool.inputSchema.properties
+          : undefined;
+        const authProp = isPlainRecord(props?.['authConfigPath'])
+          ? props['authConfigPath']
+          : undefined;
+        expect(authProp?.['type']).toBe('string');
+        expect(String(authProp?.['description'])).toMatch(/relative paths.*targetDir/i);
+      }
+
+      // 1. Call crashtest_audit with a RELATIVE authConfigPath resolved against targetDir.
+      const auditRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: tmpDir,
+          onlyChecks: ['auth/idor-cross-account'],
+          authConfigPath: 'configs/auth.json',
+          noBrowser: true,
+        },
+      });
+      expect(auditRes.isError).not.toBe(true);
+      const auditBlocks = extractTextBlocks(auditRes);
+      expect(auditBlocks).toHaveLength(2);
+      expect(capturedOptions[0]?.auth?.userA?.headers['Authorization']).toBe(
+        'Bearer mcp_secret_bearer_alpha_9911',
+      );
+      expect(capturedOptions[0]?.auth?.userA?.ownedRoutes).toEqual(['/api/orders/order-1']);
+      expect(capturedOptions[0]?.auth?.userB?.headers['x-api-token']).toBe(
+        'mcp_secret_custom_hdr_beta_5555',
+      );
+
+      // 2. Call crashtest_verify_check with an ABSOLUTE authConfigPath.
+      const verifyRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: tmpDir,
+          checkId: 'auth/idor-cross-account',
+          authConfigPath: absAuthPath,
+          noBrowser: true,
+        },
+      });
+      expect(verifyRes.isError).not.toBe(true);
+      const verifyBlocks = extractTextBlocks(verifyRes);
+      expect(verifyBlocks).toHaveLength(2);
+      expect(capturedOptions[1]?.auth?.userA?.ownedRoutes).toEqual(['/api/orders/order-1']);
+      expect(capturedOptions[1]?.auth?.userB?.headers['Authorization']).toBe(
+        'Bearer mcp_secret_bearer_beta_6644',
+      );
+
+      // Both Fix Dossiers must include --auth-config with the resolved path and never inline header flags.
+      for (const dossier of [auditBlocks[1] ?? '', verifyBlocks[1] ?? '']) {
+        expect(dossier).toContain('--auth-config');
+        expect(dossier).toContain(absAuthPath);
+        expect(dossier).not.toContain('--user-a-header');
+        expect(dossier).not.toContain('--user-b-header');
+      }
+
+      // 3. Post-load error thrown during runAudit must also be scrubbed using loaded auth secrets.
+      shouldThrowLeakingError = true;
+      const errRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: tmpDir,
+          checkId: 'auth/idor-cross-account',
+          authConfigPath: 'configs/auth.json',
+        },
+      });
+      expect(errRes.isError).toBe(true);
+      const errText = extractTextBlocks(errRes)[0] ?? '';
+      expect(errText).toContain('[REDACTED]');
+
+      // Verify ZERO secret values appear in ANY returned text block (JSON, dossier, error) or stderr.
+      const allSurfaces = [
+        ...auditBlocks,
+        ...verifyBlocks,
+        errText,
+        stderrChunks.join(''),
+      ];
+      for (const surface of allSurfaces) {
+        for (const secret of secretValues) {
+          expect(surface).not.toContain(secret);
+        }
+      }
+    } finally {
+      stderrSpy.mockRestore();
+      await server.close();
+    }
+  });
+
+  it('rejects invalid, missing, unreadable, and malformed authConfigPath files with clear non-leaking errors', async () => {
+    const tmpDir = await createTempDir();
+    await writeFixtureFiles(tmpDir, {
+      'broken-syntax.json':
+        '{ "userA": { "headers": { "Authorization": "Bearer broken_syntax_secret_444" } ',
+      'broken-schema.json': JSON.stringify({
+        userA: {
+          headers: {
+            Authorization: 'Bearer broken_schema_secret_555',
+            'x-empty': '   ',
+          },
+        },
+      }),
+      'subdir/placeholder.txt': 'dir marker',
+    });
+
+    const server = createCrashTestMcpServer();
+    const client = new Client({ name: 'auth-error-client', version: '0.1.0' });
+    activeClients.push(client);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      // Argument-level validation on both tools
+      for (const call of [
+        {
+          name: 'crashtest_audit',
+          arguments: { targetDir: tmpDir, authConfigPath: '   ' },
+        },
+        {
+          name: 'crashtest_verify_check',
+          arguments: {
+            targetDir: tmpDir,
+            checkId: 'auth/idor-cross-account',
+            authConfigPath: 'auth\0.json',
+          },
+        },
+      ]) {
+        const res = await client.callTool(call);
+        expect(res.isError).toBe(true);
+      }
+
+      // Malformed JSON syntax: names file path and problem, never echoes file contents or secrets.
+      for (const call of [
+        {
+          name: 'crashtest_audit',
+          arguments: {
+            targetDir: tmpDir,
+            onlyChecks: ['auth/idor-cross-account'],
+            authConfigPath: 'broken-syntax.json',
+            noServer: true,
+          },
+        },
+        {
+          name: 'crashtest_verify_check',
+          arguments: {
+            targetDir: tmpDir,
+            checkId: 'auth/idor-cross-account',
+            authConfigPath: 'broken-syntax.json',
+            noServer: true,
+          },
+        },
+      ]) {
+        const res = await client.callTool(call);
+        expect(res.isError).toBe(true);
+        const text = extractTextBlocks(res)[0] ?? '';
+        expect(text).toContain(join(tmpDir, 'broken-syntax.json'));
+        expect(text).toMatch(/invalid JSON syntax/i);
+        expect(text).not.toContain('broken_syntax_secret_444');
+        expect(text).not.toContain('"headers"');
+      }
+
+      // Broken schema (empty header value alongside a secret header): names file path and problem, never echoes secrets.
+      const badSchemaRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: tmpDir,
+          checkId: 'auth/idor-cross-account',
+          authConfigPath: 'broken-schema.json',
+          noServer: true,
+        },
+      });
+      expect(badSchemaRes.isError).toBe(true);
+      const badSchemaText = extractTextBlocks(badSchemaRes)[0] ?? '';
+      expect(badSchemaText).toContain(join(tmpDir, 'broken-schema.json'));
+      expect(badSchemaText).toMatch(/value cannot be empty/i);
+      expect(badSchemaText).not.toContain('broken_schema_secret_555');
+
+      // Missing auth file: names resolved path and ENOENT / read problem.
+      const missingRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: tmpDir,
+          onlyChecks: ['auth/idor-cross-account'],
+          authConfigPath: 'does-not-exist.json',
+          noServer: true,
+        },
+      });
+      expect(missingRes.isError).toBe(true);
+      const missingText = extractTextBlocks(missingRes)[0] ?? '';
+      expect(missingText).toContain(join(tmpDir, 'does-not-exist.json'));
+      expect(missingText).toMatch(/Unable to read auth config file.*ENOENT/i);
+
+      // Directory passed instead of file: names resolved path and read problem.
+      const dirRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: tmpDir,
+          checkId: 'auth/idor-cross-account',
+          authConfigPath: 'subdir',
+          noServer: true,
+        },
+      });
+      expect(dirRes.isError).toBe(true);
+      const dirText = extractTextBlocks(dirRes)[0] ?? '';
+      expect(dirText).toContain(join(tmpDir, 'subdir'));
+      expect(dirText).toMatch(/Unable to read auth config file/i);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('runs real auth/idor-cross-account and auth/private-cache-headers checks without skipping when authConfigPath is provided', async () => {
+    const tmpDir = await createTempDir();
+    const secretA = 'live_idor_token_userA_8181';
+    const secretCookieA = 'live_cookie_userA_8282';
+    const secretB = 'live_idor_token_userB_8383';
+
+    await writeFixtureFiles(tmpDir, {
+      'auth.json': JSON.stringify({
+        userA: {
+          headers: {
+            Authorization: `Bearer ${secretA}`,
+            Cookie: `sid=${secretCookieA}`,
+          },
+          ownedRoutes: ['/api/orders/order-1'],
+        },
+        userB: {
+          headers: {
+            Authorization: `Bearer ${secretB}`,
+          },
+        },
+      }),
+    });
+
+    // Spin up a minimal loopback HTTP server with a planted cross-account IDOR & missing private Cache-Control.
+    const httpServer = createServer((req, res) => {
+      if (req.url === '/api/orders/order-1') {
+        const authHeader = req.headers['authorization'];
+        if (authHeader === undefined || authHeader.trim() === '') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+        // Deliberately ignores ownership and omits Cache-Control: private, no-store.
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            requestedBy: authHeader,
+            order: {
+              id: 'order-1',
+              userId: 'acct-alpha',
+              item: 'Confidential Plan',
+              amount: 499,
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not found' }));
+    });
+
+    await new Promise<void>((resolveListen, rejectListen) => {
+      httpServer.once('error', rejectListen);
+      httpServer.listen(0, '127.0.0.1', () => {
+        resolveListen();
+      });
+    });
+
+    const address = httpServer.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('Expected TCP AddressInfo for loopback test server.');
+    }
+    const localUrl = `http://127.0.0.1:${String(address.port)}`;
+
+    const server = createCrashTestMcpServer();
+    const client = new Client({ name: 'real-auth-checks-client', version: '0.1.0' });
+    activeClients.push(client);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    // Second server delegating to real runAudit with url injected so crashtest_verify_check exercises real plugins too.
+    const verifyServer = createCrashTestMcpServer({
+      runAuditImpl: (opts) => runAudit({ ...opts, url: localUrl, server: false, browser: false }),
+    });
+    const verifyClient = new Client({ name: 'real-auth-verify-client', version: '0.1.0' });
+    activeClients.push(verifyClient);
+    const [verifyClientTransport, verifyServerTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+      verifyServer.connect(verifyServerTransport),
+      verifyClient.connect(verifyClientTransport),
+    ]);
+
+    try {
+      // Baseline WITHOUT authConfigPath: both auth checks are skipped for lack of auth.
+      const unauthAuditRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: tmpDir,
+          url: localUrl,
+          onlyChecks: ['auth/idor-cross-account', 'auth/private-cache-headers'],
+          noServer: true,
+          noBrowser: true,
+        },
+      });
+      expect(unauthAuditRes.isError).not.toBe(true);
+      const unauthJson = parseJsonRecord(extractTextBlocks(unauthAuditRes)[0] ?? '{}');
+      const unauthScorecard = unauthJson['scorecard'];
+      expect(isPlainRecord(unauthScorecard)).toBe(true);
+      if (isPlainRecord(unauthScorecard)) {
+        expect(unauthScorecard['skipped']).toBe(2);
+      }
+
+      // WITH authConfigPath (relative to targetDir): neither check is skipped and both detect the planted bugs.
+      const authAuditRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: tmpDir,
+          url: localUrl,
+          onlyChecks: ['auth/idor-cross-account', 'auth/private-cache-headers'],
+          authConfigPath: 'auth.json',
+          noServer: true,
+          noBrowser: true,
+        },
+      });
+      expect(authAuditRes.isError).not.toBe(true);
+      const authAuditBlocks = extractTextBlocks(authAuditRes);
+      const authAuditJson = parseJsonRecord(authAuditBlocks[0] ?? '{}');
+      expect(authAuditJson['launchGate']).toBe('FAIL');
+      const authScorecard = authAuditJson['scorecard'];
+      expect(isPlainRecord(authScorecard)).toBe(true);
+      if (isPlainRecord(authScorecard)) {
+        expect(authScorecard['skipped']).toBe(0);
+        expect(authScorecard['failed']).toBe(2);
+      }
+      const authResults = authAuditJson['results'];
+      expect(Array.isArray(authResults)).toBe(true);
+      if (Array.isArray(authResults)) {
+        const idor = authResults.find(
+          (item) => isPlainRecord(item) && item['id'] === 'auth/idor-cross-account',
+        );
+        const cache = authResults.find(
+          (item) => isPlainRecord(item) && item['id'] === 'auth/private-cache-headers',
+        );
+        expect(isPlainRecord(idor) && idor['passed']).toBe(false);
+        expect(isPlainRecord(idor) && idor['skipped']).not.toBe(true);
+        expect(isPlainRecord(idor) && String(idor['summary'])).toContain('Cross-account IDOR detected');
+        expect(isPlainRecord(cache) && cache['passed']).toBe(false);
+        expect(isPlainRecord(cache) && cache['skipped']).not.toBe(true);
+      }
+      expect(authAuditBlocks[1]).toContain('--auth-config');
+
+      // crashtest_verify_check with authConfigPath executes real auth/idor-cross-account without skipping.
+      const verifyIdorRes = await verifyClient.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: tmpDir,
+          checkId: 'auth/idor-cross-account',
+          authConfigPath: 'auth.json',
+          noServer: true,
+          noBrowser: true,
+        },
+      });
+      expect(verifyIdorRes.isError).not.toBe(true);
+      const verifyIdorBlocks = extractTextBlocks(verifyIdorRes);
+      const verifyIdorJson = parseJsonRecord(verifyIdorBlocks[0] ?? '{}');
+      expect(verifyIdorJson['checkId']).toBe('auth/idor-cross-account');
+      expect(verifyIdorJson['launchGate']).toBe('FAIL');
+      expect(verifyIdorJson['survivalScore']).toBe(55);
+      expect(verifyIdorJson['verdict']).toBe('DO NOT SHIP');
+      const verifyResult = verifyIdorJson['result'];
+      expect(isPlainRecord(verifyResult)).toBe(true);
+      if (isPlainRecord(verifyResult)) {
+        expect(verifyResult['passed']).toBe(false);
+        expect(verifyResult['skipped']).not.toBe(true);
+        expect(String(verifyResult['summary'])).toContain('Cross-account IDOR detected');
+      }
+      expect(verifyIdorBlocks[1]).toContain('--auth-config');
+
+      // Ensure zero secrets leaked in any returned output.
+      for (const block of [...authAuditBlocks, ...verifyIdorBlocks]) {
+        expect(block).not.toContain(secretA);
+        expect(block).not.toContain(secretCookieA);
+        expect(block).not.toContain(secretB);
+      }
+    } finally {
+      await Promise.all([
+        server.close(),
+        verifyServer.close(),
+        new Promise<void>((resolveClose) => {
+          httpServer.close(() => {
+            resolveClose();
+          });
+        }),
+      ]);
+    }
+  });
+
+  it('returns the same full JSON audit shape from crashtest_verify_check and crashtest_audit while preserving verify_check fields', async () => {
+    const fixedAudit: AuditRunResult = {
+      targetPath: VICTIM_APP_DIR,
+      effectiveUrl: 'http://127.0.0.1:4567',
+      discovery: {
+        ...createEmptyDiscovery(VICTIM_APP_DIR),
+        isNextJs: true,
+        nextVersion: '16.0.0',
+        routerType: 'app',
+      },
+      results: [
+        {
+          id: 'auth/open-admin-routes',
+          passed: false,
+          severity: 'high',
+          summary: 'Admin route accessible without auth',
+          evidence: 'GET /admin returned HTTP 200',
+          affectedTarget: '/admin',
+          fixHint: 'Require an authenticated admin session.',
+          durationMs: 17,
+        },
+      ],
+      cageTelemetry: {
+        memoryLimitMb: 512,
+        sampleCount: 6,
+        peakHeapMb: 118.5,
+        maxEventLoopP99Ms: 4.2,
+        fsWriteViolationCount: 1,
+        outboundCallCount: 3,
+      },
+      launchGatePassed: false,
+      cleanupFailed: false,
+      durationMs: 42,
+    };
+
+    const server = createCrashTestMcpServer({
+      runAuditImpl: async () => fixedAudit,
+    });
+    const client = new Client({ name: 'shape-parity-client', version: '0.1.0' });
+    activeClients.push(client);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const auditRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          onlyChecks: ['auth/open-admin-routes'],
+          noBrowser: true,
+        },
+      });
+      const verifyRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          checkId: 'auth/open-admin-routes',
+          noBrowser: true,
+        },
+      });
+
+      expect(auditRes.isError).not.toBe(true);
+      expect(verifyRes.isError).not.toBe(true);
+
+      const auditPayload = parseJsonRecord(extractTextBlocks(auditRes)[0] ?? '{}');
+      const verifyPayload = parseJsonRecord(extractTextBlocks(verifyRes)[0] ?? '{}');
+
+      // verify_check must retain its existing backward-compatible fields.
+      expect(verifyPayload['checkId']).toBe('auth/open-admin-routes');
+      expect(verifyPayload['result']).toEqual(fixedAudit.results[0]);
+
+      // verify_check must include all full audit report fields (survivalScore, verdict, scorecard, cageTelemetry, discovery, results).
+      expect(verifyPayload['survivalScore']).toBe(85);
+      expect(verifyPayload['verdict']).toBe('RISKY');
+      expect(verifyPayload['scorecard']).toEqual({
+        total: 1,
+        passed: 0,
+        failed: 1,
+        skipped: 0,
+        severities: {
+          critical: 0,
+          high: 1,
+          medium: 0,
+          low: 0,
+          info: 0,
+        },
+      });
+      expect(verifyPayload['cageTelemetry']).toEqual(fixedAudit.cageTelemetry);
+      expect(verifyPayload['results']).toEqual(fixedAudit.results);
+
+      // Removing verify_check's two extra fields must leave the exact same payload as crashtest_audit.
+      const { checkId: _checkId, result: _result, ...sharedVerifyFields } = verifyPayload;
+      expect(sharedVerifyFields).toEqual(auditPayload);
     } finally {
       await server.close();
     }
