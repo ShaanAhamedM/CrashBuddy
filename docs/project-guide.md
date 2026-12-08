@@ -357,7 +357,6 @@ None of these break correctness of what is reported as a pass or fail in normal 
 - Parallel route slots (`@modal`) can produce a duplicate `/` route.
 - Source scanning has no file-size limit, and the tokenizer can be slow on huge generated data files.
 - In passthrough mode the Cage adds a listener to your app's outgoing requests, which can hide an unhandled network error that production would show.
-- `package.json` has no `license` or `repository` field yet.
 
 **Test gaps**
 

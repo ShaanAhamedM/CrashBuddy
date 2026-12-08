@@ -13,3 +13,5 @@ References/
 test-fixtures/**/.next/
 test-fixtures/**/node_modules/
 test-fixtures/**/uploads/
+
+crashtest-ad.mp4

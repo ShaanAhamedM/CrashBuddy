@@ -158,3 +158,7 @@ claude mcp add crashtest -- npx -y crashtest mcp
 ## Learn More
 
 The full handbook (how every part works, the 27 checks in detail, the Cage, development rules, how to add a check, and known limitations) is in [`docs/project-guide.md`](docs/project-guide.md).
+
+## License
+
+[MIT](LICENSE)
