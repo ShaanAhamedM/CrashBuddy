@@ -642,10 +642,47 @@ describe('Step 4B checks integration against test-fixtures/victim-app', () => {
         expect(loadStability.evidence).toContain('req/s');
         expect(loadStability.evidence).toContain('p99=');
 
-        const failed = results.filter((result) => !result.passed);
-        const passed = results.filter((result) => result.passed && result.skipped !== true);
-        expect(failed).toHaveLength(14);
-        expect(passed).toHaveLength(2);
+        // Verify explicit check IDs rather than hardcoded counts so adding new checks does not break this test.
+        // Derived from test-fixtures/victim-app/BUG_MANIFEST.md (with skipBrowser: true, no Cage, and no auth config).
+        const expectedFailedIds = [
+          'auth/open-admin-routes', // Bug 1
+          'auth/unprotected-server-actions', // Bug 3
+          'auth/unverified-webhooks', // Bug 4
+          'concurrency/single-packet-race', // Bug 5
+          'concurrency/double-spend-race', // Bug 5
+          'concurrency/missing-rate-limit', // Bug 6
+          'chaos/malformed-json-stack-leak', // Bug 7
+          'chaos/unbounded-payload-size', // Bug 8
+          'auth/fail-open-proxy-bypass', // Bug 9
+          'config/leaked-client-secrets', // Bug 10
+          'config/cors-and-headers', // Bug 11
+          'auth/rsc-overfetch-leak', // Bug 16
+          'chaos/parser-and-redos-bombs', // Bug 17
+          'chaos/abrupt-tcp-disconnect', // Unhandled stream abort logs on mutable victim-app POST routes
+        ] as const;
+
+        const expectedPassedIds = [
+          'config/workspace-sanity',
+          'concurrency/api-load-stability',
+        ] as const;
+
+        const failedIds = new Set(
+          results.filter((result) => !result.passed).map((result) => result.id),
+        );
+        const passedIds = new Set(
+          results
+            .filter((result) => result.passed && result.skipped !== true)
+            .map((result) => result.id),
+        );
+
+        for (const id of expectedFailedIds) {
+          expect(failedIds.has(id), `Expected "${id}" to fail on victim-app`).toBe(true);
+        }
+        for (const id of expectedPassedIds) {
+          expect(passedIds.has(id), `Expected "${id}" to pass (unskipped) on victim-app`).toBe(
+            true,
+          );
+        }
 
         const resetAfter = await fetch(`${server.url}/api/reset`, { method: 'POST' });
         expect(resetAfter.status).toBe(200);
