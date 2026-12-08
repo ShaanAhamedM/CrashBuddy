@@ -141,6 +141,7 @@ export const clientBundleLeaksCheck: CheckPlugin = {
   id: 'browser/client-bundle-leaks',
   name: 'Client Bundle & Storage Secret Leak Check',
   category: 'browser',
+  requiresServer: true,
 
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();

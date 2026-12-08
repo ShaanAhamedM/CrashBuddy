@@ -77,6 +77,7 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'N+1 Outbound Request Waterfall',
   category: 'cage',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
 

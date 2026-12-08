@@ -49,6 +49,7 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Malformed JSON 500 & Stack Trace Leak',
   category: 'chaos',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLocalUrl(ctx, CHECK_ID, startedAt);

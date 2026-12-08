@@ -193,6 +193,7 @@ export const idorCrossAccountCheck: CheckPlugin = {
   id: 'auth/idor-cross-account',
   name: 'Cross-Account IDOR & Object-Level Auth Check',
   category: 'auth',
+  requiresServer: true,
 
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();

@@ -273,6 +273,7 @@ export const interactiveUiChaosCheck: CheckPlugin = {
   id: 'browser/interactive-ui-chaos',
   name: 'Interactive UI & Rage-Click Chaos Check',
   category: 'browser',
+  requiresServer: true,
 
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();

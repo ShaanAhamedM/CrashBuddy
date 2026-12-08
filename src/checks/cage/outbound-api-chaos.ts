@@ -46,6 +46,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Outbound API Chaos & Timeout Resilience',
   category: 'cage',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
 

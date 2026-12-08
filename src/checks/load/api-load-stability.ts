@@ -111,6 +111,7 @@ export function createApiLoadStabilityCheck(
     id: CHECK_ID,
     name: 'API & Page Load Stability',
     category: 'concurrency',
+    requiresServer: true,
     async run(ctx: CheckContext): Promise<CheckResult> {
       const startedAt = performance.now();
       const req = requireLoadTargetUrl(ctx, CHECK_ID, startedAt);

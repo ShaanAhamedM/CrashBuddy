@@ -45,6 +45,7 @@ export const corsAndHeadersCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'CORS Wildcard Credentials & Security Headers',
   category: 'config',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLocalUrl(ctx, CHECK_ID, startedAt);

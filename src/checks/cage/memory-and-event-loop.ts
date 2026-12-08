@@ -188,6 +188,7 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Memory Leak, OOM & Event-Loop Freeze',
   category: 'cage',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
 

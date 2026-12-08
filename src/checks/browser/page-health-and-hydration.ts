@@ -311,6 +311,7 @@ export const pageHealthAndHydrationCheck: CheckPlugin = {
   id: 'browser/page-health-and-hydration',
   name: 'Page Health & Hydration Mismatch Check',
   category: 'browser',
+  requiresServer: true,
 
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();

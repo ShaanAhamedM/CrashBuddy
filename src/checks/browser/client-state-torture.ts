@@ -489,6 +489,7 @@ export function createClientStateTortureCheck(
     id: CHECK_ID,
     name: 'Browser Client-State, Timezone & Slow-3G Torture',
     category: 'browser',
+    requiresServer: true,
     async run(ctx: CheckContext): Promise<CheckResult> {
       const startedAt = performance.now();
       const requirement = requireBrowserTarget(ctx, CHECK_ID, startedAt);

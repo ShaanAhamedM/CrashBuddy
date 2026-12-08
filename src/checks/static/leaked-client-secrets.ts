@@ -37,6 +37,7 @@ export const leakedClientSecretsCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Leaked Client Environment Secrets',
   category: 'config',
+  requiresServer: false,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const findings: ExposedKeyFinding[] = [];

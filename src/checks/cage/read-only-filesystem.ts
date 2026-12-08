@@ -171,6 +171,7 @@ export const readOnlyFilesystemCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Serverless Read-Only Filesystem Trap',
   category: 'cage',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
 

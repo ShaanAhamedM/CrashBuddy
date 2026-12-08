@@ -356,7 +356,7 @@ describe('Step 7 Launch Survival Score & Verdict banners', () => {
         checkId: 'cage/memory-and-event-loop',
         cageMemoryMb: 1024,
       }),
-    ).toBe('crashtest run ./sample-app --only cage/memory-and-event-loop --cage-memory-mb 1024');
+    ).toBe('crashtest run ./sample-app --only cage/memory-and-event-loop --force-build --cage-memory-mb 1024');
   });
 });
 
@@ -922,6 +922,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
       id: 'cage/crashing-chaos',
       name: 'Crashing Chaos Plugin',
       category: 'cage',
+      requiresServer: true,
       async run(ctx: CheckContext): Promise<CheckResult> {
         await ctx.cage?.setChaosMode({ mode: 'delay', delayMs: 4_500 });
         throw new Error('simulated crash while chaos mode is delay');

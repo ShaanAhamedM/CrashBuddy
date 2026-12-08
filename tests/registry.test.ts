@@ -18,6 +18,7 @@ describe('CheckRegistry', () => {
       id: 'config/sample-pass',
       name: 'Sample Passing Check',
       category: 'config',
+      requiresServer: false,
       async run(ctx) {
         return {
           id: 'config/sample-pass',
@@ -52,6 +53,7 @@ describe('CheckRegistry', () => {
       id: 'chaos/exploding-check',
       name: 'Exploding Check',
       category: 'chaos',
+      requiresServer: false,
       async run() {
         throw new Error('Simulated unexpected AST parser crash');
       },
@@ -61,6 +63,7 @@ describe('CheckRegistry', () => {
       id: 'auth/trailing-pass',
       name: 'Trailing Auth Check',
       category: 'auth',
+      requiresServer: false,
       async run() {
         return {
           id: 'auth/trailing-pass',
@@ -102,6 +105,7 @@ describe('CheckRegistry', () => {
       id: 'observability/dup-id',
       name: 'Duplicate Check',
       category: 'observability',
+      requiresServer: false,
       async run() {
         return {
           id: 'observability/dup-id',

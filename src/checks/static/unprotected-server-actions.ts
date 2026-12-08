@@ -785,6 +785,7 @@ export const unprotectedServerActionsCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Unprotected Server Actions',
   category: 'auth',
+  requiresServer: false,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const files = ctx.discovery.serverActionFiles;

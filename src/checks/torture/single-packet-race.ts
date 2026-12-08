@@ -290,6 +290,7 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
     id: CHECK_ID,
     name: 'Raw-Socket Single-Packet Race Heist',
     category: 'concurrency',
+    requiresServer: true,
     async run(ctx: CheckContext): Promise<CheckResult> {
       const startedAt = performance.now();
       const req = requireLoadTargetUrl(ctx, CHECK_ID, startedAt);

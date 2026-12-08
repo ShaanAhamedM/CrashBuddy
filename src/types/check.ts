@@ -70,5 +70,7 @@ export interface CheckPlugin {
   readonly name: string;
   readonly category: CheckCategory;
   readonly description?: string;
+  /** True when the check probes a running server (so code fixes require rebuilding before re-checking). */
+  readonly requiresServer: boolean;
   run(ctx: CheckContext): Promise<CheckResult>;
 }

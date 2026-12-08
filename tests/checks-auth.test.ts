@@ -636,6 +636,7 @@ describe('Step 5 hostile-review regression tests', () => {
       id: 'auth/crash-test',
       name: 'Crashing Auth Test Plugin',
       category: 'auth',
+      requiresServer: false,
       run(): Promise<CheckResult> {
         return Promise.reject(
           new Error(

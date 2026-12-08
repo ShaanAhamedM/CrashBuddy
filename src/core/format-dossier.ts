@@ -1,9 +1,10 @@
 import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
+import { checkRequiresServer } from '../checks/catalog.js';
 import { compareOrdinal, getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import type { AuthConfig } from '../types/auth.js';
-import type { CheckResult, CheckSeverity } from '../types/check.js';
+import type { CheckPlugin, CheckResult, CheckSeverity } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
@@ -22,6 +23,7 @@ export interface FixDossierRerunContext {
   readonly ignoreRoutes?: readonly string[];
   readonly authConfigPath?: string;
   readonly auth?: AuthConfig;
+  readonly plugins?: readonly CheckPlugin[];
 }
 
 interface AuditScorecardCounts {
@@ -166,6 +168,7 @@ function formatInlineCode(text: string): string {
 export function formatTargetedRerunCommand(options: {
   readonly targetInput: string;
   readonly checkId: string;
+  readonly forceBuild?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
   readonly noCage?: boolean;
@@ -173,9 +176,13 @@ export function formatTargetedRerunCommand(options: {
   readonly ignoreRoutes?: readonly string[];
   readonly authConfigPath?: string;
   readonly auth?: AuthConfig;
+  readonly plugins?: readonly CheckPlugin[];
 }): string {
   const cleanTarget = scrubReportText(options.targetInput, options.auth);
   const cleanCheckId = sanitizeForTerminal(options.checkId);
+  const shouldForceBuild =
+    options.noServer !== true &&
+    (options.forceBuild ?? checkRequiresServer(options.checkId, options.plugins));
   const parts: string[] = [
     'crashtest',
     'run',
@@ -184,6 +191,9 @@ export function formatTargetedRerunCommand(options: {
     quoteShellArgIfNeeded(cleanCheckId),
   ];
 
+  if (shouldForceBuild) {
+    parts.push('--force-build');
+  }
   if (options.noServer === true) {
     parts.push('--no-server');
   }
@@ -320,6 +330,7 @@ export function formatFixDossier(
           ? { authConfigPath: rerunContext.authConfigPath }
           : {}),
         ...(rerunContext.auth !== undefined ? { auth: rerunContext.auth } : {}),
+        ...(rerunContext.plugins !== undefined ? { plugins: rerunContext.plugins } : {}),
       });
       const rerunFence = buildSafeCodeFence(rerunCommand);
 

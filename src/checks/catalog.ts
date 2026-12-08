@@ -7,6 +7,7 @@ export interface CheckCatalogEntry {
   readonly name: string;
   readonly category: CheckCategory;
   readonly description: string;
+  readonly requiresServer: boolean;
 }
 
 const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
@@ -77,7 +78,19 @@ export function getRegisteredCheckCatalog(
     name: plugin.name,
     category: plugin.category,
     description: plugin.description ?? BUILTIN_CHECK_DESCRIPTIONS[plugin.id] ?? plugin.name,
+    requiresServer: plugin.requiresServer,
   }));
+}
+
+/**
+ * Returns true when the matching check plugin requires a running server to execute.
+ */
+export function checkRequiresServer(
+  checkId: string,
+  plugins: readonly CheckPlugin[] = DEFAULT_CHECK_PLUGINS,
+): boolean {
+  const plugin = plugins.find((candidate) => candidate.id === checkId);
+  return plugin?.requiresServer === true;
 }
 
 /**

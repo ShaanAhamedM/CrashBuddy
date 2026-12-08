@@ -5,6 +5,7 @@ export const sanityCheckPlugin: CheckPlugin = {
   id: 'config/workspace-sanity',
   name: 'Workspace Sanity Check',
   category: 'config',
+  requiresServer: false,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     try {

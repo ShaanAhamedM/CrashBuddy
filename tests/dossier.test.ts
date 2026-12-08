@@ -1,7 +1,11 @@
 import { chmod, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { formatCheckCatalog, getRegisteredCheckCatalog } from '../src/checks/catalog.js';
+import {
+  checkRequiresServer,
+  formatCheckCatalog,
+  getRegisteredCheckCatalog,
+} from '../src/checks/catalog.js';
 import { parseHttpBaseUrl } from '../src/checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
 import { parseIgnoreRoutesOption } from '../src/checks/route-filter.js';
@@ -236,7 +240,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       authConfigPath: './my auth.json',
     });
     expect(cmd).toBe(
-      "crashtest run '/tmp/demo app' --only auth/idor-cross-account --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
+      "crashtest run '/tmp/demo app' --only auth/idor-cross-account --force-build --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
     );
 
     const markdown = formatFixDossier(audit, {
@@ -256,7 +260,9 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     expect(medIdx).toBeLessThan(lowIdx);
 
     expect(markdown).not.toContain('config/workspace-sanity');
-    expect(markdown).toContain('crashtest run test-fixtures/victim-app --only auth/idor-cross-account --no-browser --ignore-routes /api/reset');
+    expect(markdown).toContain(
+      'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --no-browser --ignore-routes /api/reset',
+    );
     expect(markdown).toContain('````text');
 
     expect(markdown).not.toContain('super_secret_token_A_999');
@@ -272,6 +278,155 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     expect(saved).toBe(resolve(targetFile));
     const onDisk = await readFile(saved, 'utf8');
     expect(onDisk).toBe(markdown);
+  });
+
+  it('includes --force-build in re-check commands for server-needing checks and omits it for static checks', () => {
+    // Check catalog metadata accurately distinguishes static vs server-needing checks.
+    const catalog = getRegisteredCheckCatalog();
+    const byId = new Map(catalog.map((entry) => [entry.id, entry]));
+    expect(byId.get('config/leaked-client-secrets')?.requiresServer).toBe(false);
+    expect(byId.get('auth/unprotected-server-actions')?.requiresServer).toBe(false);
+    expect(byId.get('config/workspace-sanity')?.requiresServer).toBe(false);
+    expect(byId.get('auth/idor-cross-account')?.requiresServer).toBe(true);
+    expect(byId.get('auth/open-admin-routes')?.requiresServer).toBe(true);
+    expect(byId.get('browser/page-health-and-hydration')?.requiresServer).toBe(true);
+    expect(byId.get('cage/read-only-filesystem')?.requiresServer).toBe(true);
+    expect(checkRequiresServer('config/leaked-client-secrets')).toBe(false);
+    expect(checkRequiresServer('auth/unprotected-server-actions')).toBe(false);
+    expect(checkRequiresServer('auth/open-admin-routes')).toBe(true);
+
+    // Server-needing checks include --force-build so fixes are rebuilt before re-checking.
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+      }),
+    ).toBe('crashtest run . --only auth/open-admin-routes --force-build');
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'browser/page-health-and-hydration',
+      }),
+    ).toBe('crashtest run . --only browser/page-health-and-hydration --force-build');
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'cage/read-only-filesystem',
+      }),
+    ).toBe('crashtest run . --only cage/read-only-filesystem --force-build');
+
+    // Static source-file checks do not need a build and omit --force-build.
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'config/leaked-client-secrets',
+      }),
+    ).toBe('crashtest run . --only config/leaked-client-secrets');
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/unprotected-server-actions',
+      }),
+    ).toBe('crashtest run . --only auth/unprotected-server-actions');
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'config/workspace-sanity',
+      }),
+    ).toBe('crashtest run . --only config/workspace-sanity');
+
+    // When --no-server is requested, --force-build is omitted even for server-needing checks.
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+        noServer: true,
+      }),
+    ).toBe('crashtest run . --only auth/open-admin-routes --no-server');
+
+    // Derives behavior dynamically from plugin metadata rather than a hardcoded ID list.
+    const customPlugins: readonly CheckPlugin[] = [
+      {
+        id: 'custom/runtime-probe',
+        name: 'Custom Runtime Probe',
+        category: 'chaos',
+        requiresServer: true,
+        run(): Promise<CheckResult> {
+          throw new Error('not executed');
+        },
+      },
+      {
+        id: 'custom/static-lint',
+        name: 'Custom Static Lint',
+        category: 'config',
+        requiresServer: false,
+        run(): Promise<CheckResult> {
+          throw new Error('not executed');
+        },
+      },
+    ];
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'custom/runtime-probe',
+        plugins: customPlugins,
+      }),
+    ).toBe('crashtest run . --only custom/runtime-probe --force-build');
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'custom/static-lint',
+        plugins: customPlugins,
+      }),
+    ).toBe('crashtest run . --only custom/static-lint');
+
+    // Fix Dossier combines both kinds cleanly in the same report.
+    const mixedAudit: AuditRunResult = {
+      targetPath: '/tmp/mixed-app',
+      discovery: createEmptyDiscovery('/tmp/mixed-app'),
+      results: [
+        {
+          id: 'auth/open-admin-routes',
+          passed: false,
+          severity: 'critical',
+          summary: 'Admin route accessible without auth',
+          evidence: 'GET /admin returned 200',
+          affectedTarget: '/admin',
+          fixHint: 'Require admin session.',
+          durationMs: 12,
+        },
+        {
+          id: 'config/leaked-client-secrets',
+          passed: false,
+          severity: 'critical',
+          summary: 'Secret key exposed via NEXT_PUBLIC_',
+          evidence: '.env.local: NEXT_PUBLIC_STRIPE_SECRET_KEY',
+          affectedTarget: '.env.local',
+          fixHint: 'Remove NEXT_PUBLIC_ prefix.',
+          durationMs: 2,
+        },
+        {
+          id: 'auth/unprotected-server-actions',
+          passed: false,
+          severity: 'high',
+          summary: 'Server action missing auth check',
+          evidence: 'src/app/actions.ts: deleteUser',
+          affectedTarget: 'src/app/actions.ts',
+          fixHint: 'Verify session inside action.',
+          durationMs: 5,
+        },
+      ],
+      launchGatePassed: false,
+      cleanupFailed: false,
+      durationMs: 19,
+    };
+
+    const dossier = formatFixDossier(mixedAudit, { targetInput: '.' });
+    expect(dossier).toContain('```bash\ncrashtest run . --only auth/open-admin-routes --force-build\n```');
+    expect(dossier).toContain('```bash\ncrashtest run . --only config/leaked-client-secrets\n```');
+    expect(dossier).toContain('```bash\ncrashtest run . --only auth/unprotected-server-actions\n```');
+    expect(dossier).not.toContain('config/leaked-client-secrets --force-build');
+    expect(dossier).not.toContain('auth/unprotected-server-actions --force-build');
   });
 });
 
@@ -403,6 +558,7 @@ describe('Step 6 hostile-review regression tests (validation, redaction, Markdow
       id: 'test/abort-probe',
       name: 'Abort Probe',
       category: 'config',
+      requiresServer: false,
       run(): Promise<CheckResult> {
         checkRan = true;
         return Promise.resolve({

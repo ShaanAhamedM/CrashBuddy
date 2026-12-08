@@ -263,6 +263,7 @@ export const privateCacheHeadersCheck: CheckPlugin = {
   id: 'auth/private-cache-headers',
   name: 'Authenticated Response Cache-Control Check',
   category: 'auth',
+  requiresServer: true,
 
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();

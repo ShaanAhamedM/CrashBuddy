@@ -78,6 +78,7 @@ export const failOpenProxyBypassCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Fail-Open Proxy & Middleware Header Bypass',
   category: 'auth',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLocalUrl(ctx, CHECK_ID, startedAt);

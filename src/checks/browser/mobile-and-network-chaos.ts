@@ -287,6 +287,7 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
   id: 'browser/mobile-and-network-chaos',
   name: 'Mobile Responsiveness & API 503 Chaos Check',
   category: 'browser',
+  requiresServer: true,
 
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();

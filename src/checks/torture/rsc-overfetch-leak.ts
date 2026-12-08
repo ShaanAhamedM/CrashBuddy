@@ -476,6 +476,7 @@ export const rscOverfetchLeakCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'RSC Flight Wire Over-Fetch Leak',
   category: 'auth',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLocalUrl(ctx, CHECK_ID, startedAt);

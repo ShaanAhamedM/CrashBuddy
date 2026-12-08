@@ -78,6 +78,7 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
   id: CHECK_ID,
   name: 'Unverified Webhook Endpoints',
   category: 'auth',
+  requiresServer: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLocalUrl(ctx, CHECK_ID, startedAt);
