@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import type { ServerLogSpy } from './log-spy.js';
 import { spawnManagedProcess, waitWithTimeout } from './process-tree.js';
@@ -53,12 +53,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function regularFileExists(filePath: string): Promise<boolean> {
+const PERMISSION_FS_CODES = new Set(['EACCES', 'EPERM']);
+
+type NextPackageLookup =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'found'; readonly entryPath: string };
+
+function isIgnorableAncestorFsError(error: unknown): boolean {
+  const code = getFsErrorCode(error);
+  return code !== undefined && PERMISSION_FS_CODES.has(code);
+}
+
+async function regularFileExists(
+  filePath: string,
+  ignorePermissionErrors = false,
+): Promise<boolean> {
   try {
     const stats = await stat(filePath);
     return stats.isFile();
   } catch (error: unknown) {
-    if (isFsMissingError(error)) {
+    if (isFsMissingError(error) || (ignorePermissionErrors && isIgnorableAncestorFsError(error))) {
       return false;
     }
     throw error;
@@ -70,14 +85,20 @@ function isPathInsideDir(baseDir: string, candidatePath: string): boolean {
   return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
-async function readNextPackageBinPath(nextPkgDir: string): Promise<string | undefined> {
+async function inspectNextPackageJson(
+  nextPkgDir: string,
+  ignorePermissionErrors = false,
+): Promise<NextPackageLookup> {
   const pkgJsonPath = join(nextPkgDir, 'package.json');
   let raw: string;
   try {
     raw = await readFile(pkgJsonPath, 'utf8');
   } catch (error: unknown) {
-    if (isFsMissingError(error)) {
-      return undefined;
+    if (isFsMissingError(error) || (ignorePermissionErrors && isIgnorableAncestorFsError(error))) {
+      return { kind: 'missing' };
+    }
+    if (getFsErrorCode(error) === 'EISDIR') {
+      return { kind: 'invalid' };
     }
     throw error;
   }
@@ -87,13 +108,13 @@ async function readNextPackageBinPath(nextPkgDir: string): Promise<string | unde
     parsed = JSON.parse(raw);
   } catch (error: unknown) {
     if (error instanceof SyntaxError) {
-      return undefined;
+      return { kind: 'invalid' };
     }
     throw new Error(`Unexpected failure while parsing "${pkgJsonPath}"`, { cause: error });
   }
 
   if (!isRecord(parsed)) {
-    return undefined;
+    return { kind: 'invalid' };
   }
 
   const binField = parsed['bin'];
@@ -105,32 +126,34 @@ async function readNextPackageBinPath(nextPkgDir: string): Promise<string | unde
   }
 
   if (binRel === undefined) {
-    return undefined;
+    return { kind: 'invalid' };
   }
 
   const resolvedEntry = resolve(nextPkgDir, binRel);
   if (!isPathInsideDir(nextPkgDir, resolvedEntry)) {
-    return undefined;
+    return { kind: 'invalid' };
   }
 
-  return (await regularFileExists(resolvedEntry)) ? resolvedEntry : undefined;
+  return (await regularFileExists(resolvedEntry, ignorePermissionErrors))
+    ? { kind: 'found', entryPath: resolvedEntry }
+    : { kind: 'invalid' };
 }
 
 /**
- * Resolves the target project's local Next.js CLI entrypoint so it can be launched
- * directly with `shell: false` on every OS (avoiding `cmd.exe` command injection and
- * spaces-in-path breakage on Windows).
+ * Resolves the target project's local (or monorepo-hoisted) Next.js CLI entrypoint so it
+ * can be launched directly with `shell: false` on every OS (avoiding `cmd.exe` command
+ * injection and spaces-in-path breakage on Windows).
  */
 export async function resolveNextCommand(rootDir: string): Promise<NextCommand> {
   const resolvedRoot = resolve(rootDir);
   const nextPkgDir = join(resolvedRoot, 'node_modules', 'next');
 
-  const pkgBinEntry = await readNextPackageBinPath(nextPkgDir);
-  if (pkgBinEntry !== undefined) {
+  const projectLookup = await inspectNextPackageJson(nextPkgDir);
+  if (projectLookup.kind === 'found') {
     return {
       command: process.execPath,
-      baseArgs: [pkgBinEntry],
-      entryPath: pkgBinEntry,
+      baseArgs: [projectLookup.entryPath],
+      entryPath: projectLookup.entryPath,
     };
   }
 
@@ -153,6 +176,30 @@ export async function resolveNextCommand(rootDir: string): Promise<NextCommand> 
         baseArgs: [],
         entryPath: posixBin,
       };
+    }
+  }
+
+  if (projectLookup.kind === 'missing') {
+    let currentDir = resolvedRoot;
+    for (;;) {
+      const parentDir = dirname(currentDir);
+      if (parentDir === currentDir) {
+        break;
+      }
+      currentDir = parentDir;
+
+      const ancestorNextPkgDir = join(currentDir, 'node_modules', 'next');
+      const ancestorLookup = await inspectNextPackageJson(ancestorNextPkgDir, true);
+      if (ancestorLookup.kind === 'found') {
+        return {
+          command: process.execPath,
+          baseArgs: [ancestorLookup.entryPath],
+          entryPath: ancestorLookup.entryPath,
+        };
+      }
+      if (ancestorLookup.kind === 'invalid') {
+        break;
+      }
     }
   }
 

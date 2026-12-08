@@ -82,6 +82,37 @@ describe('resolveNextCommand and ensureNextProductionBuild', () => {
     await expect(resolveNextCommand(root)).rejects.toThrowError(/npm install/);
   });
 
+  it('walks up parent directories for hoisted monorepos while preferring project-local next when present', async () => {
+    const monorepoRoot = await createSyntheticNextProject('crashtest-monorepo-', 'process.exit(0);\n');
+    const hoistedEntry = join(monorepoRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
+    const workspaceApp = join(monorepoRoot, 'apps', 'storefront');
+    await mkdir(workspaceApp, { recursive: true });
+
+    const hoistedResolved = await resolveNextCommand(workspaceApp);
+    expect(hoistedResolved).toEqual({
+      command: process.execPath,
+      baseArgs: [hoistedEntry],
+      entryPath: hoistedEntry,
+    });
+
+    // When the workspace app also has its own node_modules/next, project-local takes precedence.
+    const localCli = join(workspaceApp, 'node_modules', 'next', 'dist', 'bin', 'next');
+    await mkdir(dirname(localCli), { recursive: true });
+    await writeFile(
+      join(workspaceApp, 'node_modules', 'next', 'package.json'),
+      JSON.stringify({ name: 'next', version: '16.1.0', bin: './dist/bin/next' }),
+      'utf8',
+    );
+    await writeFile(localCli, 'process.exit(0);\n', 'utf8');
+
+    const localResolved = await resolveNextCommand(workspaceApp);
+    expect(localResolved).toEqual({
+      command: process.execPath,
+      baseArgs: [localCli],
+      entryPath: localCli,
+    });
+  });
+
   it('enforces buildTimeoutMs and terminates hung build processes cleanly', async () => {
     const root = await createSyntheticNextProject(
       'crashtest-build-timeout-',
