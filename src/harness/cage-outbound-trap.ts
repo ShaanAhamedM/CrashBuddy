@@ -742,6 +742,34 @@ function createSyntheticClientRequest(options: {
 }
 
 /**
+ * Clones `http.request` arguments for deferred execution, stripping the trailing response
+ * callback (owned by `proxyReq`) and any `timeout` option (re-applied with remaining budget).
+ */
+function buildUnderlyingRequestArgs(
+  rawArgs: readonly unknown[],
+  hasCallback: boolean,
+): unknown[] {
+  const args = hasCallback ? rawArgs.slice(0, -1) : [...rawArgs];
+  const optIndex =
+    typeof args[0] === 'string' || args[0] instanceof URL
+      ? isRecord(args[1]) && !(args[1] instanceof URL)
+        ? 1
+        : -1
+      : isRecord(args[0])
+        ? 0
+        : -1;
+  if (optIndex >= 0) {
+    const originalOpt = args[optIndex];
+    if (isRecord(originalOpt) && 'timeout' in originalOpt) {
+      const clonedOpt: Record<string, unknown> = { ...originalOpt };
+      delete clonedOpt['timeout'];
+      args[optIndex] = clonedOpt;
+    }
+  }
+  return args;
+}
+
+/**
  * Defers opening the underlying `http.request`/`https.request` socket until the chaos delay
  * completes (matching `fetch` semantics so offline hosts also experience latency), while honoring
  * `AbortSignal`, `req.setTimeout()`, `req.abort()`, and `req.destroy()` with zero timer leaks.
@@ -764,6 +792,8 @@ function createDelayedClientRequest(options: {
   let cancelled = false;
   let timeoutTimer: NodeJS.Timeout | undefined;
   let configuredTimeoutMs = options.initialTimeoutMs;
+  let timeoutDeadlineAt: number | undefined;
+  let timeoutFiredDuringDelay = false;
 
   const clearRequestTimeout = (): void => {
     if (timeoutTimer !== undefined) {
@@ -796,19 +826,47 @@ function createDelayedClientRequest(options: {
       return;
     }
 
-    // Strip the trailing response callback from rawArgs because proxyReq already owns it.
-    const argsWithoutCb =
-      options.callback !== undefined ? options.rawArgs.slice(0, -1) : [...options.rawArgs];
+    clearRequestTimeout();
+
+    let remainingTimeoutMs: number | undefined;
+    if (
+      configuredTimeoutMs !== undefined &&
+      timeoutDeadlineAt !== undefined &&
+      !timeoutFiredDuringDelay
+    ) {
+      const remaining = Math.ceil(timeoutDeadlineAt - performance.now());
+      if (remaining <= 0) {
+        timeoutFiredDuringDelay = true;
+        proxyReq.emit('timeout');
+        if (cancelled || proxyReq.destroyed) {
+          return;
+        }
+      } else {
+        remainingTimeoutMs = remaining;
+      }
+    }
+
+    const argsWithoutCb = buildUnderlyingRequestArgs(
+      options.rawArgs,
+      options.callback !== undefined,
+    );
     const underlying = Reflect.apply(options.rawFn, undefined, argsWithoutCb) as ClientRequest;
     realReq = underlying;
 
     for (const [name, value] of headerStore.entries()) {
       underlying.setHeader(name, value);
     }
-    if (configuredTimeoutMs !== undefined) {
-      underlying.setTimeout(configuredTimeoutMs, () => {
+
+    // Forward every timeout emitted by the underlying request so req.setTimeout() works
+    // whether armed before or after realReq exists.
+    underlying.on('timeout', () => {
+      if (!cancelled && !proxyReq.destroyed) {
         proxyReq.emit('timeout');
-      });
+      }
+    });
+
+    if (remainingTimeoutMs !== undefined) {
+      underlying.setTimeout(remainingTimeoutMs);
     }
 
     underlying.once('response', (res: IncomingMessage) => {
@@ -876,13 +934,18 @@ function createDelayedClientRequest(options: {
 
   const armTimeoutTimer = (msecs: number): void => {
     clearRequestTimeout();
+    timeoutFiredDuringDelay = false;
     if (!Number.isFinite(msecs) || msecs <= 0) {
+      configuredTimeoutMs = undefined;
+      timeoutDeadlineAt = undefined;
       return;
     }
     configuredTimeoutMs = msecs;
+    timeoutDeadlineAt = performance.now() + msecs;
     timeoutTimer = setTimeout(() => {
       timeoutTimer = undefined;
       if (!cancelled && realReq === undefined && !proxyReq.destroyed) {
+        timeoutFiredDuringDelay = true;
         proxyReq.emit('timeout');
       }
     }, msecs);

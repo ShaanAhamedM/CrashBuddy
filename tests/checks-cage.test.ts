@@ -30,8 +30,10 @@ import { computeLaunchSurvivalVerdict } from '../src/core/survival-score.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import {
   CageController,
+  renameWithTransientRetry,
   validateCageMemoryLimitMb,
 } from '../src/harness/cage-controller.js';
+import { ServerLogSpy } from '../src/harness/log-spy.js';
 import { patchReadOnlyFsTraps } from '../src/harness/cage-fs-trap.js';
 import {
   createControlStateReader,
@@ -237,6 +239,93 @@ describe('Step 7 CageController telemetry, atomic control, and cleanup', () => {
     expect(controller.getSummary()).toEqual(summary);
     expect(controller.getFsWriteViolations()).toHaveLength(1);
     expect(controller.getOutboundEvents()).toHaveLength(1);
+  });
+
+  it('retries control.json rename on transient Windows EPERM/EBUSY/EACCES errors and rethrows with context on exhaustion', async () => {
+    const makeErrno = (code: string, message: string): NodeJS.ErrnoException => {
+      const err: NodeJS.ErrnoException = new Error(message);
+      err.code = code;
+      return err;
+    };
+
+    // 1. Retries transient EPERM, EBUSY, EACCES and succeeds on attempt 4.
+    const transientCodes = ['EPERM', 'EBUSY', 'EACCES'] as const;
+    let attempts = 0;
+    const sleepCalls: number[] = [];
+    await renameWithTransientRetry('/tmp/control.tmp', '/tmp/control.json', {
+      maxAttempts: 5,
+      baseDelayMs: 5,
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      renameFn: async () => {
+        const code = transientCodes[attempts];
+        attempts += 1;
+        if (code !== undefined) {
+          throw makeErrno(code, `transient ${code}`);
+        }
+      },
+    });
+    expect(attempts).toBe(4);
+    expect(sleepCalls).toEqual([5, 10, 15]);
+
+    // 2. Exhausting maxAttempts rethrows a contextual Error wrapping the last errno error as cause.
+    const finalCause = makeErrno('EBUSY', 'resource busy');
+    let exhaustedAttempts = 0;
+    const exhaustedSleeps: number[] = [];
+    let caughtExhausted: unknown;
+    try {
+      await renameWithTransientRetry('/tmp/a.tmp', '/tmp/control.json', {
+        maxAttempts: 5,
+        baseDelayMs: 4,
+        sleepFn: async (ms) => {
+          exhaustedSleeps.push(ms);
+        },
+        renameFn: async () => {
+          exhaustedAttempts += 1;
+          throw finalCause;
+        },
+      });
+    } catch (err: unknown) {
+      caughtExhausted = err;
+    }
+    expect(exhaustedAttempts).toBe(5);
+    expect(exhaustedSleeps).toEqual([4, 8, 12, 16]);
+    expect(caughtExhausted).toBeInstanceOf(Error);
+    if (caughtExhausted instanceof Error) {
+      expect(caughtExhausted.message).toContain('after 5 attempts');
+      expect(caughtExhausted.message).toContain('EBUSY');
+      expect(caughtExhausted.message).toContain('/tmp/control.json');
+      expect(caughtExhausted.cause).toBe(finalCause);
+    }
+
+    // 3. Non-transient errors (e.g., ENOENT) fail immediately on attempt 1 with zero retries.
+    const enoent = makeErrno('ENOENT', 'no such file');
+    let nonTransientAttempts = 0;
+    const nonTransientSleeps: number[] = [];
+    await expect(
+      renameWithTransientRetry('/tmp/missing.tmp', '/tmp/control.json', {
+        maxAttempts: 5,
+        baseDelayMs: 5,
+        sleepFn: async (ms) => {
+          nonTransientSleeps.push(ms);
+        },
+        renameFn: async () => {
+          nonTransientAttempts += 1;
+          throw enoent;
+        },
+      }),
+    ).rejects.toBe(enoent);
+    expect(nonTransientAttempts).toBe(1);
+    expect(nonTransientSleeps).toEqual([]);
+
+    // 4. Rejects invalid retry configuration upfront.
+    await expect(
+      renameWithTransientRetry('/tmp/a', '/tmp/b', { maxAttempts: 0 }),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      renameWithTransientRetry('/tmp/a', '/tmp/b', { baseDelayMs: -1 }),
+    ).rejects.toThrow(RangeError);
   });
 });
 
@@ -790,6 +879,248 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     expect(timedOutCleanly).toBe(true);
     expect(performance.now() - delayStart).toBeLessThan(1_000);
     expect(httpEvents[httpEvents.length - 1]?.aborted).toBe(true);
+  });
+
+  it('forwards delayed http.request setTimeout() after realReq exists, subtracts delay window from timeout budget, and honors setTimeout(0)', async () => {
+    let resolveServerSawAfterReal: (() => void) | undefined;
+    const serverSawAfterReal = new Promise<void>((resolveReady) => {
+      resolveServerSawAfterReal = resolveReady;
+    });
+
+    const { url: mockUpstreamUrl } = await startMockHttpServer((req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/after-real') {
+        resolveServerSawAfterReal?.();
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200);
+            res.end('too-late');
+          }
+        }, 2_000);
+        timer.unref();
+        req.once('close', () => clearTimeout(timer));
+        return;
+      }
+      if (pathname === '/budget') {
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200);
+            res.end('delayed-ok');
+          }
+        }, 300);
+        timer.unref();
+        req.once('close', () => clearTimeout(timer));
+        return;
+      }
+      if (pathname === '/disable-timeout') {
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200);
+            res.end('disabled-ok');
+          }
+        }, 180);
+        timer.unref();
+        req.once('close', () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    const mockOrigin = new URL(mockUpstreamUrl);
+    // Redirect external test URL to local mock server inside rawHttpRequest so real ClientRequest
+    // sockets are exercised completely offline while still passing the non-loopback trap check.
+    const redirectedRawHttpRequest = ((...args: unknown[]) => {
+      const rewritten = [...args];
+      if (typeof rewritten[0] === 'string') {
+        const parsed = new URL(rewritten[0]);
+        parsed.protocol = mockOrigin.protocol;
+        parsed.hostname = mockOrigin.hostname;
+        parsed.port = mockOrigin.port;
+        rewritten[0] = parsed.toString();
+      }
+      return Reflect.apply(httpRequest, undefined, rewritten);
+    }) as typeof httpRequest;
+
+    let currentState: { readonly mode: 'passthrough' | 'delay' | 'status-503' | 'status-429'; readonly delayMs?: number } =
+      { mode: 'delay', delayMs: 30 };
+
+    const fakeHttpMod: NodeHttpLikeModule = {
+      request: redirectedRawHttpRequest,
+      get: redirectedRawHttpRequest,
+    };
+    const fakeHttpsMod: NodeHttpLikeModule = { request: httpsRequest, get: httpsRequest };
+
+    patchNodeHttpModules({
+      httpMod: fakeHttpMod,
+      httpsMod: fakeHttpsMod,
+      rawHttpRequest: redirectedRawHttpRequest,
+      rawHttpsRequest: httpsRequest,
+      readControlState: () => currentState,
+      emitTelemetry: () => undefined,
+    });
+
+    // 1. Calling req.setTimeout(msecs, cb) AFTER realReq already exists must forward 'timeout' to cb.
+    const lateTimeoutFired = await new Promise<boolean>((resolveCase, rejectCase) => {
+      const guard = setTimeout(() => rejectCase(new Error('Post-realReq setTimeout cb never fired')), 1_200);
+      guard.unref();
+
+      const req = fakeHttpMod.get('http://slow.vendor.invalid/after-real');
+      req.on('error', () => {
+        // Expected after req.destroy() inside timeout callback.
+      });
+      req.once('response', () => {
+        clearTimeout(guard);
+        resolveCase(false);
+      });
+
+      void serverSawAfterReal.then(() => {
+        req.setTimeout(80, () => {
+          clearTimeout(guard);
+          req.destroy(new Error('late client timeout'));
+          resolveCase(true);
+        });
+      });
+    });
+    expect(lateTimeoutFired).toBe(true);
+
+    // 2. Configured timeout must subtract time spent sleeping in the delay window:
+    //    delay=250ms + server=300ms = 550ms > timeout=350ms (and < re-armed 250+350=600ms) ->
+    //    must time out around ~350ms before the server replies.
+    currentState = { mode: 'delay', delayMs: 250 };
+    const budgetStart = performance.now();
+    const budgetOutcome = await new Promise<'timeout' | 'response'>((resolveCase, rejectCase) => {
+      const guard = setTimeout(() => rejectCase(new Error('Budget timeout case stalled')), 1_500);
+      guard.unref();
+
+      const req = fakeHttpMod.get('http://slow.vendor.invalid/budget', { timeout: 350 });
+      req.once('timeout', () => {
+        clearTimeout(guard);
+        req.destroy(new Error('budget timeout'));
+        resolveCase('timeout');
+      });
+      req.once('response', (res: IncomingMessage) => {
+        res.resume();
+        clearTimeout(guard);
+        resolveCase('response');
+      });
+      req.on('error', () => {
+        // Expected after req.destroy()
+      });
+    });
+    const budgetElapsedMs = performance.now() - budgetStart;
+    expect(budgetOutcome).toBe('timeout');
+    expect(budgetElapsedMs).toBeLessThan(500);
+
+    // 3. Calling req.setTimeout(0) during the delay clears initial options.timeout cleanly.
+    currentState = { mode: 'delay', delayMs: 40 };
+    const disabledOutcome = await new Promise<'timeout' | number>((resolveCase, rejectCase) => {
+      const guard = setTimeout(() => rejectCase(new Error('Disabled timeout case stalled')), 1_500);
+      guard.unref();
+
+      const req = fakeHttpMod.get('http://slow.vendor.invalid/disable-timeout', { timeout: 70 });
+      req.setTimeout(0);
+      req.once('timeout', () => {
+        clearTimeout(guard);
+        req.destroy();
+        resolveCase('timeout');
+      });
+      req.once('response', (res: IncomingMessage) => {
+        res.resume();
+        clearTimeout(guard);
+        resolveCase(res.statusCode ?? 0);
+      });
+      req.once('error', (err) => {
+        clearTimeout(guard);
+        rejectCase(err);
+      });
+    });
+    expect(disabledOutcome).toBe(200);
+  });
+
+  it('catches new server crash logs in outboundApiChaosCheck even when ServerLogSpy ring buffer is already wrapped', async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-wrap-chaos-'));
+    tempDirs.push(projectDir);
+    const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
+    controllersToCleanup.push(cage);
+
+    // Pre-fill a tiny 4-line ring buffer past capacity with prior crash lines so length stays saturated at 4.
+    const wrappedLogs = new ServerLogSpy(4);
+    for (let i = 0; i < 6; i += 1) {
+      wrappedLogs.push('stderr', `TypeError: pre-existing crash ${i}\n`);
+    }
+    expect(wrappedLogs.getCrashIndicators()).toHaveLength(4);
+
+    const { url } = await startMockHttpServer(async (req, res) => {
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/api/wrapped-crash') {
+        const mode = cage.getCurrentChaosMode();
+        if (mode === 'passthrough') {
+          await appendFile(
+            cage.telemetryPath,
+            `${JSON.stringify({
+              type: 'outbound',
+              ts: Date.now(),
+              method: 'GET',
+              host: 'api.vendor.invalid',
+              path: '/v1/data',
+              chaosMode: 'passthrough',
+              aborted: false,
+              durationMs: 5,
+              status: 200,
+            })}\n`,
+            'utf8',
+          );
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"ok":true}');
+          return;
+        }
+        if (mode === 'status-503') {
+          // Controlled HTTP 503 with clean JSON body, but emits a new crash line into the saturated ring buffer.
+          wrappedLogs.push('stderr', 'TypeError: crashed handling upstream 503\n');
+          res.writeHead(503, { 'content-type': 'application/json' });
+          res.end('{"degraded":true}');
+          return;
+        }
+        if (mode === 'delay') {
+          await appendFile(
+            cage.telemetryPath,
+            `${JSON.stringify({
+              type: 'outbound',
+              ts: Date.now(),
+              method: 'GET',
+              host: 'api.vendor.invalid',
+              path: '/v1/data',
+              chaosMode: 'delay',
+              aborted: true,
+              durationMs: 50,
+              status: null,
+            })}\n`,
+            'utf8',
+          );
+        }
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end('{"degraded":true}');
+        return;
+      }
+      res.writeHead(200);
+      res.end('ok');
+    });
+
+    const result = await outboundApiChaosCheck.run({
+      targetPath: projectDir,
+      localUrl: url,
+      cage,
+      serverLogs: wrappedLogs,
+      ignoredRoutes: ['/'],
+      discoveredRoutes: ['/api/wrapped-crash'],
+      discovery: makeApiDiscovery([{ path: '/api/wrapped-crash', methods: ['GET'] }], projectDir),
+    });
+
+    expect(result.passed).toBe(false);
+    expect(result.severity).toBe('high');
+    expect(result.evidence).toContain('status-503');
+    expect(result.evidence).toContain('1 server crash log(s)');
   });
 
   it('prevents GC sawtooth false positives, ignores N+1 background noise, and resets chaos mode after crashing checks', async () => {

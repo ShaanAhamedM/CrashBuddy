@@ -24,6 +24,20 @@ const MAX_FS_VIOLATIONS = 5_000;
 const MAX_OUTBOUND_EVENTS = 10_000;
 const TELEMETRY_READ_CHUNK_BYTES = 256 * 1024;
 const BYTES_PER_MB = 1024 * 1024;
+const DEFAULT_RENAME_MAX_ATTEMPTS = 5;
+const DEFAULT_RENAME_RETRY_DELAY_MS = 15;
+const TRANSIENT_RENAME_ERROR_CODES: ReadonlySet<string> = new Set([
+  'EPERM',
+  'EBUSY',
+  'EACCES',
+]);
+
+export interface RenameWithRetryOptions {
+  readonly renameFn?: (oldPath: string, newPath: string) => Promise<void>;
+  readonly maxAttempts?: number;
+  readonly baseDelayMs?: number;
+  readonly sleepFn?: (ms: number) => Promise<void>;
+}
 
 export interface CreateCageControllerOptions {
   readonly rootDir: string;
@@ -57,6 +71,74 @@ function parseChaosMode(value: unknown): CageChaosMode | undefined {
 
 function roundOneDecimal(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+function getFsErrorCode(error: unknown): string | undefined {
+  if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return undefined;
+}
+
+function isTransientRenameError(error: unknown): boolean {
+  const code = getFsErrorCode(error);
+  return code !== undefined && TRANSIENT_RENAME_ERROR_CODES.has(code);
+}
+
+function sleepDelay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => {
+    const timer = setTimeout(resolveDelay, ms);
+    timer.unref();
+  });
+}
+
+/**
+ * Atomically renames a file with bounded retries on transient Windows file-lock errors
+ * (`EPERM`, `EBUSY`, `EACCES`) that can occur when the child process concurrently reads the file.
+ */
+export async function renameWithTransientRetry(
+  sourcePath: string,
+  targetPath: string,
+  options: RenameWithRetryOptions = {},
+): Promise<void> {
+  const renameFn = options.renameFn ?? rename;
+  const maxAttempts = options.maxAttempts ?? DEFAULT_RENAME_MAX_ATTEMPTS;
+  const baseDelayMs = options.baseDelayMs ?? DEFAULT_RENAME_RETRY_DELAY_MS;
+  const sleepFn = options.sleepFn ?? sleepDelay;
+
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
+    throw new RangeError(
+      `maxAttempts must be a positive integer, received ${String(maxAttempts)}.`,
+    );
+  }
+  if (!Number.isFinite(baseDelayMs) || baseDelayMs < 0) {
+    throw new RangeError(
+      `baseDelayMs must be a non-negative finite number, received ${String(baseDelayMs)}.`,
+    );
+  }
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await renameFn(sourcePath, targetPath);
+      return;
+    } catch (renameError: unknown) {
+      lastError = renameError;
+      if (!isTransientRenameError(renameError)) {
+        throw renameError;
+      }
+      if (attempt < maxAttempts) {
+        await sleepFn(baseDelayMs * attempt);
+      }
+    }
+  }
+
+  const code = getFsErrorCode(lastError) ?? 'UNKNOWN';
+  const detail = lastError instanceof Error ? lastError.message : String(lastError);
+  throw new Error(
+    `Failed to rename "${sourcePath}" to "${targetPath}" after ${String(maxAttempts)} attempts (${code}): ${detail}`,
+    { cause: lastError },
+  );
 }
 
 function parseTelemetryRecord(rawLine: string): CageTelemetryRecord | undefined {
@@ -298,7 +380,7 @@ export class CageController {
       });
       try {
         await writeFile(tmpControl, payload, 'utf8');
-        await rename(tmpControl, this.controlPath);
+        await renameWithTransientRetry(tmpControl, this.controlPath);
         this.currentMode = normalized.mode;
       } catch (writeError: unknown) {
         await rm(tmpControl, { force: true }).catch((rmErr: unknown) => {
