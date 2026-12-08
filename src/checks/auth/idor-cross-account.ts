@@ -13,7 +13,10 @@ import {
   compareOwnedResourceLeak,
   extractAutoDiscoveredIds,
   extractAutoDiscoveredItems,
+  extractCollectionBaselineLeaves,
+  extractOwnedItemUniqueLeaves,
   isMeaningfulOwnedResource,
+  type LeakComparisonContext,
 } from './resource-matcher.js';
 
 const DYNAMIC_CHILD_GET_ROUTE_RE = /^(\/api\/.+)\/\[([^\].]+)\]$/;
@@ -68,15 +71,58 @@ function appendUniqueRoute(routes: string[], seen: Set<string>, route: string): 
   }
 }
 
+interface CollectionListingSnapshot {
+  readonly paramName: string;
+  readonly listABody: string;
+  readonly listBBody?: string;
+  readonly anonLeaves: ReadonlySet<string>;
+}
+
+interface DiscoveredOwnedCandidates {
+  readonly candidates: readonly string[];
+  readonly routeContexts: ReadonlyMap<string, LeakComparisonContext>;
+}
+
+function buildRouteComparisonContext(
+  snapshot: CollectionListingSnapshot,
+  targetItemId: string,
+): LeakComparisonContext {
+  const userBLeaves = new Set<string>(snapshot.anonLeaves);
+  if (snapshot.listBBody !== undefined) {
+    for (const leaf of extractCollectionBaselineLeaves(
+      snapshot.listBBody,
+      snapshot.paramName,
+      targetItemId,
+    )) {
+      userBLeaves.add(leaf);
+    }
+  }
+  // The id of the resource under test is the one thing userB must never be able to open, so it always
+  // counts as new information even when the same small value shows up elsewhere (e.g. quantity: 1).
+  userBLeaves.delete(targetItemId);
+  const userAListingLeaves = extractOwnedItemUniqueLeaves(
+    snapshot.listABody,
+    snapshot.paramName,
+    targetItemId,
+    userBLeaves,
+  );
+  return {
+    userBCollectionLeaves: userBLeaves,
+    userAListingLeaves,
+  };
+}
+
 async function discoverCandidateOwnedRoutes(
   ctx: CheckContext,
   localUrl: string,
   userA: AuthIdentity,
   userB: AuthIdentity,
   discoveryErrors: string[],
-): Promise<readonly string[]> {
+): Promise<DiscoveredOwnedCandidates> {
   const candidates: string[] = [];
   const seen = new Set<string>();
+  const routeContexts = new Map<string, LeakComparisonContext>();
+  const collectionSnapshots = new Map<string, CollectionListingSnapshot>();
 
   for (const rawOwnedRoute of userA.ownedRoutes ?? []) {
     let normalizedOwned: string;
@@ -154,20 +200,30 @@ async function discoverCandidateOwnedRoutes(
     }
 
     const anonResp = listOutcomeAnon.response;
-    const publicIds =
-      anonResp !== undefined && anonResp.status >= 200 && anonResp.status < 300
-        ? new Set(
-            extractAutoDiscoveredIds(anonResp.bodyText, paramName, PUBLIC_ID_EXCLUSION_SCAN_LIMIT),
-          )
-        : new Set<string>();
+    const anonIs2xx = anonResp !== undefined && anonResp.status >= 200 && anonResp.status < 300;
+    const publicIds = anonIs2xx
+      ? new Set(
+          extractAutoDiscoveredIds(anonResp.bodyText, paramName, PUBLIC_ID_EXCLUSION_SCAN_LIMIT),
+        )
+      : new Set<string>();
 
     const userBResp = listOutcomeB.response;
-    const userBIds =
-      userBResp !== undefined && userBResp.status >= 200 && userBResp.status < 300
-        ? new Set(
-            extractAutoDiscoveredIds(userBResp.bodyText, paramName, PUBLIC_ID_EXCLUSION_SCAN_LIMIT),
-          )
-        : new Set<string>();
+    const userBIs2xx = userBResp !== undefined && userBResp.status >= 200 && userBResp.status < 300;
+    const userBIds = userBIs2xx
+      ? new Set(
+          extractAutoDiscoveredIds(userBResp.bodyText, paramName, PUBLIC_ID_EXCLUSION_SCAN_LIMIT),
+        )
+      : new Set<string>();
+
+    const snapshot: CollectionListingSnapshot = {
+      paramName,
+      listABody: listResp.bodyText,
+      ...(userBIs2xx ? { listBBody: userBResp.bodyText } : {}),
+      anonLeaves: anonIs2xx
+        ? extractCollectionBaselineLeaves(anonResp.bodyText, paramName)
+        : new Set<string>(),
+    };
+    collectionSnapshots.set(parentPath, snapshot);
 
     const discoveredItems = extractAutoDiscoveredItems(
       listResp.bodyText,
@@ -188,6 +244,7 @@ async function discoverCandidateOwnedRoutes(
       const materialized = `${parentPath}/${encodeURIComponent(item.id)}`;
       if (!isRouteIgnored(materialized, ctx.ignoredRoutes)) {
         appendUniqueRoute(candidates, seen, materialized);
+        routeContexts.set(materialized, buildRouteComparisonContext(snapshot, item.id));
         addedForCollection += 1;
       }
       if (addedForCollection >= MAX_IDS_PER_COLLECTION) {
@@ -196,7 +253,37 @@ async function discoverCandidateOwnedRoutes(
     }
   }
 
-  return candidates;
+  for (const route of candidates) {
+    if (routeContexts.has(route)) {
+      continue;
+    }
+    const qIdx = route.indexOf('?');
+    const cleanPath = qIdx >= 0 ? route.slice(0, qIdx) : route;
+    const slashIdx = cleanPath.lastIndexOf('/');
+    if (slashIdx <= 0) {
+      continue;
+    }
+    const parentDir = cleanPath.slice(0, slashIdx);
+    const snapshot = collectionSnapshots.get(parentDir);
+    if (snapshot !== undefined) {
+      const rawSegment = cleanPath.slice(slashIdx + 1);
+      let decodedId = rawSegment;
+      if (rawSegment.includes('%')) {
+        try {
+          decodedId = decodeURIComponent(rawSegment);
+        } catch (decodeError: unknown) {
+          const detail = decodeError instanceof Error ? decodeError.message : String(decodeError);
+          discoveryErrors.push(
+            `${redactRouteForDisplay(route)}: invalid percent-encoding (${redactAuthSecretsFromText(detail, ctx.auth)})`,
+          );
+          continue;
+        }
+      }
+      routeContexts.set(route, buildRouteComparisonContext(snapshot, decodedId));
+    }
+  }
+
+  return { candidates, routeContexts };
 }
 
 export const idorCrossAccountCheck: CheckPlugin = {
@@ -233,7 +320,7 @@ export const idorCrossAccountCheck: CheckPlugin = {
     }
 
     const discoveryErrors: string[] = [];
-    const candidateRoutes = await discoverCandidateOwnedRoutes(
+    const { candidates: candidateRoutes, routeContexts } = await discoverCandidateOwnedRoutes(
       ctx,
       requirement.localUrl,
       userA,
@@ -297,13 +384,19 @@ export const idorCrossAccountCheck: CheckPlugin = {
       ]);
       throwIfAborted(ctx.signal, 'Cross-account IDOR check aborted.');
 
+      const comparisonContext = routeContexts.get(route);
+
       if (outcomeB.errorDetail !== undefined) {
         probeFailures.push(`userB ${outcomeB.errorDetail}`);
       } else if (
         outcomeB.response !== undefined &&
         isMeaningfulOwnedResource(outcomeB.response.status, outcomeB.response.bodyText)
       ) {
-        const cmp = compareOwnedResourceLeak(respA.bodyText, outcomeB.response.bodyText);
+        const cmp = compareOwnedResourceLeak(
+          respA.bodyText,
+          outcomeB.response.bodyText,
+          comparisonContext,
+        );
         if (cmp.leaked) {
           findings.push({
             route,
@@ -321,7 +414,11 @@ export const idorCrossAccountCheck: CheckPlugin = {
         outcomeAnon.response !== undefined &&
         isMeaningfulOwnedResource(outcomeAnon.response.status, outcomeAnon.response.bodyText)
       ) {
-        const cmp = compareOwnedResourceLeak(respA.bodyText, outcomeAnon.response.bodyText);
+        const cmp = compareOwnedResourceLeak(
+          respA.bodyText,
+          outcomeAnon.response.bodyText,
+          comparisonContext,
+        );
         if (cmp.leaked) {
           findings.push({
             route,

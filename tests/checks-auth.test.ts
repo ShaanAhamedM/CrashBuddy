@@ -942,6 +942,247 @@ describe('Step 5 hostile-review regression tests', () => {
     expect(JSON.stringify(partialFailRes)).not.toContain('tok-B-888');
   });
 
+  it('passes when userA and userB share identical plan/tenant/settings sub-objects, and fails when userA email leaks into userB response', async () => {
+    const sharedPlan = { id: 'plan-pro', name: 'Pro Plan', price: 29, currency: 'USD' };
+    const sharedTenant = { id: 'tenant-acme', orgId: 'org-acme', name: 'Acme Workspace' };
+    const sharedOrgSettings = { id: 'settings-1', timezone: 'UTC', ssoRequired: false };
+    const sharedFeatureFlags = { id: 'flags-1', newBillingUi: true };
+    const sharedCurrencies = [{ id: 'USD', symbol: '$' }, { id: 'EUR', symbol: '€' }];
+    const sharedBundle = { id: 'bundle-starter', title: 'Starter Add-on', seats: 5 };
+
+    // Direct matcher check: shared plan/tenant/settings/flags/currencies without userA identity leak -> must pass.
+    const unitSafe = compareOwnedResourceLeak(
+      JSON.stringify({
+        id: 'acct-alice',
+        email: 'alice@example.com',
+        name: 'Alice',
+        plan: sharedPlan,
+        tenant: sharedTenant,
+        orgSettings: sharedOrgSettings,
+        featureFlags: sharedFeatureFlags,
+        currencies: sharedCurrencies,
+      }),
+      JSON.stringify({
+        id: 'acct-bob',
+        email: 'bob@example.com',
+        name: 'Bob',
+        plan: sharedPlan,
+        tenant: sharedTenant,
+        orgSettings: sharedOrgSettings,
+        featureFlags: sharedFeatureFlags,
+        currencies: sharedCurrencies,
+      }),
+    );
+    expect(unitSafe.leaked).toBe(false);
+
+    // Direct matcher check: userA's email appearing in userB's response -> must fail without echoing raw email.
+    const unitEmailLeak = compareOwnedResourceLeak(
+      JSON.stringify({
+        id: 'acct-alice',
+        email: 'alice@example.com',
+        name: 'Alice',
+        plan: sharedPlan,
+      }),
+      JSON.stringify({
+        id: 'acct-bob',
+        email: 'bob@example.com',
+        name: 'Bob',
+        billingOwnerEmail: 'alice@example.com',
+        plan: sharedPlan,
+      }),
+    );
+    expect(unitEmailLeak.leaked).toBe(true);
+    if (unitEmailLeak.leaked) {
+      expect(unitEmailLeak.structuralProof).not.toContain('alice@example.com');
+    }
+
+    const { url } = await startMockServer((req, res) => {
+      const authHeader = req.headers.authorization;
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+      if (authHeader !== 'Bearer user-a-tok' && authHeader !== 'Bearer user-b-tok') {
+        res.writeHead(401);
+        res.end('{"error":"unauthorized"}');
+        return;
+      }
+
+      const isUserA = authHeader === 'Bearer user-a-tok';
+
+      // Collection listing where both users have their own items sharing `plan` and a custom `bundle` sub-object.
+      if (reqUrl.pathname === '/api/subscriptions') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            data: [
+              isUserA
+                ? {
+                    id: 'sub-alice',
+                    userId: 'usr-alice',
+                    email: 'alice@example.com',
+                    plan: sharedPlan,
+                    bundle: sharedBundle,
+                  }
+                : {
+                    id: 'sub-bob',
+                    userId: 'usr-bob',
+                    email: 'bob@example.com',
+                    plan: sharedPlan,
+                    bundle: sharedBundle,
+                  },
+            ],
+          }),
+        );
+        return;
+      }
+
+      // Safe detail endpoint: userB does not get Alice's subscription, only their own fallback + shared plan/bundle.
+      if (reqUrl.pathname === '/api/subscriptions/sub-alice') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            isUserA
+              ? {
+                  subscription: { id: 'sub-alice', userId: 'usr-alice', email: 'alice@example.com' },
+                  plan: sharedPlan,
+                  tenant: sharedTenant,
+                  bundle: sharedBundle,
+                }
+              : {
+                  subscription: { id: 'sub-bob', userId: 'usr-bob', email: 'bob@example.com' },
+                  plan: sharedPlan,
+                  tenant: sharedTenant,
+                  bundle: sharedBundle,
+                },
+          ),
+        );
+        return;
+      }
+
+      // Leaky endpoint: userB gets their own view ID, shared plan, AND userA's email leaked inside `ownerContact`.
+      if (reqUrl.pathname === '/api/workspaces/ws-alice') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            isUserA
+              ? {
+                  id: 'view-a',
+                  email: 'alice@example.com',
+                  name: 'Alice',
+                  plan: sharedPlan,
+                }
+              : {
+                  id: 'view-b',
+                  email: 'bob@example.com',
+                  name: 'Bob',
+                  ownerContact: { email: 'alice@example.com' },
+                  plan: sharedPlan,
+                },
+          ),
+        );
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('{"error":"not found"}');
+    });
+
+    // 1. Shared plan/tenant/bundle sub-object fixture -> MUST PASS (and not skip).
+    const sharedPlanRes = await idorCrossAccountCheck.run({
+      targetPath: '/tmp/shared-plan-safe',
+      localUrl: url,
+      auth: {
+        userA: { headers: { Authorization: 'Bearer user-a-tok' } },
+        userB: { headers: { Authorization: 'Bearer user-b-tok' } },
+      },
+      discoveredRoutes: ['/api/subscriptions', '/api/subscriptions/[id]'],
+      discovery: makeApiDiscovery([
+        { path: '/api/subscriptions', methods: ['GET'] },
+        { path: '/api/subscriptions/[id]', methods: ['GET'] },
+      ]),
+    });
+    expect(sharedPlanRes.passed).toBe(true);
+    expect(sharedPlanRes.skipped).not.toBe(true);
+    expect(sharedPlanRes.severity).toBe('info');
+
+    // 2. Fixture where userA's email appears in userB's response -> MUST FAIL (critical) without leaking raw email.
+    const emailLeakRes = await idorCrossAccountCheck.run({
+      targetPath: '/tmp/email-leak-fail',
+      localUrl: url,
+      auth: {
+        userA: {
+          headers: { Authorization: 'Bearer user-a-tok' },
+          ownedRoutes: ['/api/workspaces/ws-alice'],
+        },
+        userB: { headers: { Authorization: 'Bearer user-b-tok' } },
+      },
+      discoveredRoutes: ['/api/workspaces/[id]'],
+      discovery: makeApiDiscovery([{ path: '/api/workspaces/[id]', methods: ['GET'] }]),
+    });
+    expect(emailLeakRes.passed).toBe(false);
+    expect(emailLeakRes.severity).toBe('critical');
+    expect(emailLeakRes.evidence).toContain('/api/workspaces/ws-alice');
+    expect(JSON.stringify(emailLeakRes)).not.toContain('alice@example.com');
+    expect(JSON.stringify(emailLeakRes)).not.toContain('user-a-tok');
+    expect(JSON.stringify(emailLeakRes)).not.toContain('user-b-tok');
+  });
+
+  it('still reports a leaked order when every value in it also appears somewhere in userB\'s own listing', async () => {
+    // Small sequential ids and tiny quantities collide easily. The target id must always count as new information.
+    const { url } = await startMockServer((req, res) => {
+      const authHeader = req.headers.authorization;
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+      if (authHeader !== 'Bearer user-a-tok' && authHeader !== 'Bearer user-b-tok') {
+        res.writeHead(401);
+        res.end('{"error":"unauthorized"}');
+        return;
+      }
+
+      const isUserA = authHeader === 'Bearer user-a-tok';
+      res.writeHead(200, { 'content-type': 'application/json' });
+
+      if (reqUrl.pathname === '/api/orders') {
+        res.end(
+          JSON.stringify({
+            data: [
+              isUserA
+                ? { id: 1, quantity: 1, status: 'paid' }
+                : { id: 2, quantity: 1, status: 'paid' },
+            ],
+          }),
+        );
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/orders/1') {
+        // IDOR: userB receives userA's order exactly as userA does.
+        res.end(JSON.stringify({ id: 1, quantity: 1, status: 'paid' }));
+        return;
+      }
+
+      res.writeHead(404);
+      res.end('{"error":"not found"}');
+    });
+
+    const result = await idorCrossAccountCheck.run({
+      targetPath: '/tmp/idor-colliding-values',
+      localUrl: url,
+      auth: {
+        userA: { headers: { Authorization: 'Bearer user-a-tok' } },
+        userB: { headers: { Authorization: 'Bearer user-b-tok' } },
+      },
+      discoveredRoutes: ['/api/orders', '/api/orders/[id]'],
+      discovery: makeApiDiscovery([
+        { path: '/api/orders', methods: ['GET'] },
+        { path: '/api/orders/[id]', methods: ['GET'] },
+      ]),
+    });
+
+    expect(result.passed).toBe(false);
+    expect(result.severity).toBe('critical');
+    expect(result.evidence).toContain('/api/orders/1');
+  });
+
   it('parses RFC 9111 Cache-Control accurately, catches CDN override headers, respects dynamic public routes, and fails on probe errors', async () => {
     // Unit tests for parseCacheControl edge cases.
     const quotedComma = parseCacheControl('private="Set-Cookie, Authorization", max-age="60"');

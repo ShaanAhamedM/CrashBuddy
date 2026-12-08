@@ -33,9 +33,6 @@ const OWNERSHIP_HINT_KEYS = new Set([
   'owner',
   'email',
   'memberid',
-  'tenantid',
-  'orgid',
-  'organizationid',
 ]);
 const NON_RESOURCE_NESTED_KEYS = new Set([
   'pagination',
@@ -48,9 +45,32 @@ const NON_RESOURCE_NESTED_KEYS = new Set([
   'capabilities',
   'features',
   'flags',
+  'featureflags',
+  'feature_flags',
   'config',
   'settings',
+  'orgsettings',
+  'org_settings',
+  'organizationsettings',
+  'tenantsettings',
+  'workspacesettings',
   'permissions',
+  'plan',
+  'plans',
+  'tier',
+  'tiers',
+  'pricing',
+  'tenant',
+  'tenants',
+  'org',
+  'organization',
+  'workspace',
+  'currencies',
+  'currency',
+  'currencylist',
+  'currency_list',
+  'locales',
+  'roles',
   'error',
   'errors',
   'debug',
@@ -58,6 +78,20 @@ const NON_RESOURCE_NESTED_KEYS = new Set([
   'timing',
   'stats',
 ]);
+
+const SHARED_CONTEXT_KEY_RE =
+  /(?:^|[_-])(?:plans?|tiers?|pricing|tenants?|orgs?|organizations?|workspaces?|teams?|settings|configs?|features?|flags?|currenc(?:y|ies)|locales?|countries|timezones?|permissions?|capabilities|limits|roles?|pagination|paging|pageinfo|meta|metadata|links|stats|timing|headers|debug|errors?)(?:$|[_-])|^(?:org|organization|tenant|workspace|app|site|system|global|feature|currency|billing|subscription)(?:plan|plans|tier|settings|config|flags|features|limits|permissions|currencies|list)$/i;
+
+const EMAIL_VALUE_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const EMAIL_KEY_RE = /(?:^|[_-])e?mail(?:$|[_-]|address)/i;
+const OWNER_ID_KEY_RE =
+  /^(?:user_?id|owner_?id|customer_?id|author_?id|created_?by|owner|ssn|tax_?id)$/i;
+const PERSON_NAME_KEY_RE =
+  /^(?:user_?name|owner_?name|author_?name|customer_?name|full_?name|display_?name)$/i;
+const TARGET_ID_OR_OWNER_KEY_RE =
+  /(?:^|[_-])(?:id|_id|uuid|user_?id|owner_?id|account_?id|customer_?id|author_?id|member_?id|created_?by|owner|user|author|account|customer|ssn|tax_?id)(?:$|[_-])/i;
+const TARGET_NAME_OR_OWNER_KEY_RE =
+  /(?:^|[_-])(?:name|user_?name|owner_?name|author_?name|customer_?name|full_?name|display_?name|owner|author|created_?by)(?:$|[_-])/i;
 const ERROR_ONLY_KEYS = new Set(['error', 'errors', 'message', 'status', 'statuscode', 'ok', 'success']);
 const EMPTY_COLLECTION_META_KEYS = new Set([
   'data',
@@ -396,6 +430,381 @@ function objectLooksLikeResource(record: Record<string, unknown>): boolean {
   });
 }
 
+function isSharedContextKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return NON_RESOURCE_NESTED_KEYS.has(lower) || SHARED_CONTEXT_KEY_RE.test(lower);
+}
+
+function toScalarLeafString(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+
+function collectScalarLeaves(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 20 || value === null || value === undefined) {
+    return;
+  }
+  const scalar = toScalarLeafString(value);
+  if (scalar !== undefined) {
+    out.add(scalar);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectScalarLeaves(item, out, depth + 1);
+    }
+    return;
+  }
+  if (isPlainObject(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (!VOLATILE_KEYS.has(key.toLowerCase())) {
+        collectScalarLeaves(child, out, depth + 1);
+      }
+    }
+  }
+}
+
+function extractPrimaryItemId(
+  record: Record<string, unknown>,
+  candidateKeys: readonly string[],
+): string | undefined {
+  for (const key of candidateKeys) {
+    const rawId = record[key];
+    if (isScalarIdentifier(rawId)) {
+      return String(rawId).trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts non-volatile scalar leaf values from a JSON collection response so shared sub-objects
+ * present in `userB`'s own listing (excluding `excludeItemId`) are not misreported as `userA` leaks.
+ */
+export function extractCollectionBaselineLeaves(
+  jsonText: string,
+  paramName: string,
+  excludeItemId?: string,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  const parsed = tryParseJson(jsonText.trim());
+  if (!parsed.ok) {
+    return out;
+  }
+  const stripped = stripVolatileKeysRecursive(parsed.value);
+  const items = findCollectionArray(stripped);
+  const candidateKeys = Array.from(new Set([paramName, ...IDENTIFIER_KEYS]));
+
+  if (items !== undefined) {
+    for (const item of items) {
+      if (excludeItemId !== undefined && isPlainObject(item)) {
+        const itemId = extractPrimaryItemId(item, candidateKeys);
+        if (itemId === excludeItemId) {
+          continue;
+        }
+      }
+      collectScalarLeaves(item, out);
+    }
+    if (isPlainObject(stripped)) {
+      for (const [key, val] of Object.entries(stripped)) {
+        if (val !== items && !VOLATILE_KEYS.has(key.toLowerCase())) {
+          collectScalarLeaves(val, out);
+        }
+      }
+    }
+    return out;
+  }
+
+  collectScalarLeaves(stripped, out);
+  return out;
+}
+
+/**
+ * Extracts non-shared scalar leaves belonging specifically to `targetItemId` in `userA`'s listing.
+ */
+export function extractOwnedItemUniqueLeaves(
+  jsonText: string,
+  paramName: string,
+  targetItemId: string,
+  excludedLeaves: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  const parsed = tryParseJson(jsonText.trim());
+  if (!parsed.ok) {
+    return out;
+  }
+  const stripped = stripVolatileKeysRecursive(parsed.value);
+  const items = findCollectionArray(stripped);
+  if (items === undefined) {
+    return out;
+  }
+  const candidateKeys = Array.from(new Set([paramName, ...IDENTIFIER_KEYS]));
+  for (const item of items) {
+    if (!isPlainObject(item)) {
+      continue;
+    }
+    if (extractPrimaryItemId(item, candidateKeys) !== targetItemId) {
+      continue;
+    }
+    for (const [key, val] of Object.entries(item)) {
+      if (!VOLATILE_KEYS.has(key.toLowerCase()) && !isSharedContextKey(key)) {
+        const itemLeaves = new Set<string>();
+        collectScalarLeaves(val, itemLeaves);
+        for (const leaf of itemLeaves) {
+          if (!excludedLeaves.has(leaf)) {
+            out.add(leaf);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function subtreeHasLeafOutsideSet(
+  value: unknown,
+  excluded: ReadonlySet<string>,
+  skipSharedSubtrees = false,
+  depth = 0,
+): boolean {
+  if (depth > 20 || value === null || value === undefined) {
+    return false;
+  }
+  const scalar = toScalarLeafString(value);
+  if (scalar !== undefined) {
+    return !excluded.has(scalar);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => subtreeHasLeafOutsideSet(item, excluded, skipSharedSubtrees, depth + 1));
+  }
+  if (isPlainObject(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (VOLATILE_KEYS.has(key.toLowerCase())) {
+        continue;
+      }
+      if (skipSharedSubtrees && isSharedContextKey(key)) {
+        continue;
+      }
+      if (subtreeHasLeafOutsideSet(child, excluded, skipSharedSubtrees, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface UserAIdentityLeaf {
+  readonly keyPath: string;
+  readonly keyLower: string;
+  readonly valueStr: string;
+  readonly kind: 'email' | 'ownerId' | 'name';
+}
+
+function recordLooksLikePersonOrAccount(record: Record<string, unknown>): boolean {
+  return Object.keys(record).some((k) => {
+    const lower = k.toLowerCase();
+    return (
+      EMAIL_KEY_RE.test(lower) ||
+      OWNER_ID_KEY_RE.test(lower) ||
+      PERSON_NAME_KEY_RE.test(lower) ||
+      lower === 'role' ||
+      lower === 'username'
+    );
+  });
+}
+
+function collectUserAIdentityLeaves(
+  value: unknown,
+  excluded: ReadonlySet<string> | undefined,
+  extraOwnedLeaves: ReadonlySet<string> | undefined,
+): readonly UserAIdentityLeaf[] {
+  const results: UserAIdentityLeaf[] = [];
+  const seen = new Set<string>();
+
+  const pushLeaf = (
+    keyPath: string,
+    keyLower: string,
+    valueStr: string,
+    kind: 'email' | 'ownerId' | 'name',
+  ): void => {
+    if (excluded?.has(valueStr) === true) {
+      return;
+    }
+    const dedup = `${kind}:${valueStr.toLowerCase()}`;
+    if (!seen.has(dedup)) {
+      seen.add(dedup);
+      results.push({ keyPath, keyLower, valueStr, kind });
+    }
+  };
+
+  const walk = (
+    node: unknown,
+    pathPrefix: string,
+    parentRecord: Record<string, unknown> | undefined,
+    insideSharedContext: boolean,
+    depth: number,
+  ): void => {
+    if (depth > 20 || node === null || node === undefined) {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        walk(item, pathPrefix, undefined, insideSharedContext, depth + 1);
+      }
+      return;
+    }
+    if (isPlainObject(node)) {
+      for (const [key, child] of Object.entries(node)) {
+        const lower = key.toLowerCase();
+        if (VOLATILE_KEYS.has(lower)) {
+          continue;
+        }
+        const childPath = pathPrefix.length > 0 ? `${pathPrefix}.${key}` : key;
+        const childShared = insideSharedContext || isSharedContextKey(key);
+        const scalar = toScalarLeafString(child);
+        if (scalar !== undefined) {
+          if (
+            EMAIL_VALUE_RE.test(scalar) ||
+            (!childShared && typeof child === 'string' && scalar.length >= 3 && EMAIL_KEY_RE.test(lower))
+          ) {
+            pushLeaf(childPath, lower, scalar, 'email');
+          } else if (!childShared && OWNER_ID_KEY_RE.test(lower) && scalar.length >= 2) {
+            pushLeaf(childPath, lower, scalar, 'ownerId');
+          } else if (
+            !childShared &&
+            typeof child === 'string' &&
+            scalar.length >= 2 &&
+            (PERSON_NAME_KEY_RE.test(lower) ||
+              (lower === 'name' && parentRecord !== undefined && recordLooksLikePersonOrAccount(parentRecord)))
+          ) {
+            pushLeaf(childPath, lower, scalar, 'name');
+          }
+        } else {
+          walk(child, childPath, node, childShared, depth + 1);
+        }
+      }
+    }
+  };
+
+  walk(value, '', undefined, false, 0);
+
+  if (extraOwnedLeaves !== undefined) {
+    for (const leaf of extraOwnedLeaves) {
+      if (EMAIL_VALUE_RE.test(leaf)) {
+        pushLeaf('email', 'email', leaf, 'email');
+      }
+    }
+  }
+
+  return results;
+}
+
+function findMatchingUserAIdentityLeakInChallenger(
+  challengerValue: unknown,
+  identityLeavesA: readonly UserAIdentityLeaf[],
+  excluded: ReadonlySet<string> | undefined,
+): { readonly sourcePath: string; readonly targetPath: string } | undefined {
+  if (identityLeavesA.length === 0) {
+    return undefined;
+  }
+
+  const walk = (
+    node: unknown,
+    pathPrefix: string,
+    insideSharedContext: boolean,
+    depth: number,
+  ): { readonly sourcePath: string; readonly targetPath: string } | undefined => {
+    if (depth > 20 || node === null || node === undefined) {
+      return undefined;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const hit = walk(item, pathPrefix, insideSharedContext, depth + 1);
+        if (hit !== undefined) {
+          return hit;
+        }
+      }
+      return undefined;
+    }
+    if (isPlainObject(node)) {
+      for (const [key, child] of Object.entries(node)) {
+        const lower = key.toLowerCase();
+        if (VOLATILE_KEYS.has(lower)) {
+          continue;
+        }
+        const childPath = pathPrefix.length > 0 ? `${pathPrefix}.${key}` : key;
+        const childShared = insideSharedContext || isSharedContextKey(key);
+        const scalar = toScalarLeafString(child);
+        if (scalar !== undefined) {
+          if (excluded?.has(scalar) !== true) {
+            for (const aLeaf of identityLeavesA) {
+              if (aLeaf.kind === 'email' && scalar.toLowerCase() === aLeaf.valueStr.toLowerCase()) {
+                return { sourcePath: aLeaf.keyPath, targetPath: childPath };
+              }
+              if (
+                aLeaf.kind === 'ownerId' &&
+                scalar === aLeaf.valueStr &&
+                (lower === aLeaf.keyLower || TARGET_ID_OR_OWNER_KEY_RE.test(lower))
+              ) {
+                return { sourcePath: aLeaf.keyPath, targetPath: childPath };
+              }
+              if (
+                !childShared &&
+                aLeaf.kind === 'name' &&
+                scalar === aLeaf.valueStr &&
+                TARGET_NAME_OR_OWNER_KEY_RE.test(lower)
+              ) {
+                return { sourcePath: aLeaf.keyPath, targetPath: childPath };
+              }
+            }
+          }
+        } else {
+          const hit = walk(child, childPath, childShared, depth + 1);
+          if (hit !== undefined) {
+            return hit;
+          }
+        }
+      }
+    }
+    return undefined;
+  };
+
+  return walk(challengerValue, '', false, 0);
+}
+
+function haveConflictingPrimaryIdentities(
+  objA: Record<string, unknown>,
+  objB: Record<string, unknown>,
+): boolean {
+  const keysB = new Map<string, string>();
+  for (const key of Object.keys(objB)) {
+    keysB.set(key.toLowerCase(), key);
+  }
+  const checkKeys = ['id', '_id', 'uuid', 'email', 'userid', 'user_id', 'ownerid', 'owner_id'];
+  for (const keyA of Object.keys(objA)) {
+    const lower = keyA.toLowerCase();
+    if (!checkKeys.includes(lower)) {
+      continue;
+    }
+    const keyB = keysB.get(lower);
+    if (keyB === undefined) {
+      continue;
+    }
+    const valA = toScalarLeafString(objA[keyA]);
+    const valB = toScalarLeafString(objB[keyB]);
+    if (valA !== undefined && valB !== undefined && valA.toLowerCase() !== valB.toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function unwrapPrimaryResourceObject(record: Record<string, unknown>): Record<string, unknown> {
   for (const wrapperKey of WRAPPER_OBJECT_KEYS) {
     const candidate = record[wrapperKey];
@@ -404,9 +813,20 @@ function unwrapPrimaryResourceObject(record: Record<string, unknown>): Record<st
     }
   }
 
+  const hasOwnResourceMarkers = Object.keys(record).some((key) => {
+    const lower = key.toLowerCase();
+    return (
+      IDENTIFIER_KEYS.some((idKey) => idKey === lower && isScalarIdentifier(record[key])) ||
+      OWNERSHIP_HINT_KEYS.has(lower)
+    );
+  });
+  if (hasOwnResourceMarkers) {
+    return record;
+  }
+
   for (const [key, val] of Object.entries(record)) {
     if (
-      !NON_RESOURCE_NESTED_KEYS.has(key.toLowerCase()) &&
+      !isSharedContextKey(key) &&
       isPlainObject(val) &&
       IDENTIFIER_KEYS.some((idKey) => isScalarIdentifier(val[idKey]))
     ) {
@@ -415,6 +835,13 @@ function unwrapPrimaryResourceObject(record: Record<string, unknown>): Record<st
   }
 
   return record;
+}
+
+export interface LeakComparisonContext {
+  /** Scalar leaf values observed in userB's own listing of the same collection or public listings. */
+  readonly userBCollectionLeaves?: ReadonlySet<string>;
+  /** Scalar leaf values unique to userA's own item in userA's listing of the same collection. */
+  readonly userAListingLeaves?: ReadonlySet<string>;
 }
 
 export type ResourceLeakComparison =
@@ -427,6 +854,7 @@ export type ResourceLeakComparison =
 export function compareOwnedResourceLeak(
   userABody: string,
   challengerBody: string,
+  context?: LeakComparisonContext,
 ): ResourceLeakComparison {
   const parsedA = tryParseJson(userABody.trim());
   const parsedB = tryParseJson(challengerBody.trim());
@@ -451,6 +879,8 @@ export function compareOwnedResourceLeak(
     return { leaked: false };
   }
 
+  const userBLeaves = context?.userBCollectionLeaves;
+
   if (Array.isArray(parsedA.value) && Array.isArray(parsedB.value)) {
     const normArrA = stripVolatileKeysRecursive(parsedA.value);
     const normArrB = stripVolatileKeysRecursive(parsedB.value);
@@ -458,6 +888,13 @@ export function compareOwnedResourceLeak(
       parsedA.value.length > 0 &&
       canonicalizeJson(normArrA) === canonicalizeJson(normArrB)
     ) {
+      if (
+        userBLeaves !== undefined &&
+        userBLeaves.size > 0 &&
+        !subtreeHasLeafOutsideSet(normArrA, userBLeaves)
+      ) {
+        return { leaked: false };
+      }
       return {
         leaked: true,
         structuralProof: `identical JSON array (${String(parsedA.value.length)} item(s))`,
@@ -473,41 +910,87 @@ export function compareOwnedResourceLeak(
   const normA = stripVolatileObject(parsedA.value);
   const normB = stripVolatileObject(parsedB.value);
   const keysA = Object.keys(normA);
+  const identityLeavesA = collectUserAIdentityLeaves(normA, userBLeaves, context?.userAListingLeaves);
 
   if (keysA.length > 0 && canonicalizeJson(normA) === canonicalizeJson(normB)) {
+    const onlySharedContextContainers = keysA.every(
+      (k) => isSharedContextKey(k) && (isPlainObject(normA[k]) || Array.isArray(normA[k])),
+    );
+    if (onlySharedContextContainers && identityLeavesA.length === 0) {
+      return { leaked: false };
+    }
+    if (
+      userBLeaves !== undefined &&
+      userBLeaves.size > 0 &&
+      !subtreeHasLeafOutsideSet(normA, userBLeaves, true) &&
+      identityLeavesA.length === 0
+    ) {
+      return { leaked: false };
+    }
     return {
       leaked: true,
       structuralProof: `identical JSON resource (${String(keysA.length)} key(s): ${formatKeyList(keysA)})`,
     };
   }
 
-  // Only treat an identical nested object as an IDOR when it is NOT shared envelope metadata
-  // (e.g. pagination/meta/links/features) and looks like an actual resource object.
+  const objA = unwrapPrimaryResourceObject(normA);
+  const objB = unwrapPrimaryResourceObject(normB);
+  const conflictingPrimaryEntities = haveConflictingPrimaryIdentities(objA, objB);
+
+  // Only treat an identical nested object as an IDOR when it is NOT shared envelope/catalog metadata
+  // (e.g. plan, tenant, orgSettings, featureFlags, currencies, pagination) and carries userA-specific data.
   for (const key of keysA) {
     const lowerKey = key.toLowerCase();
-    if (NON_RESOURCE_NESTED_KEYS.has(lowerKey)) {
-      continue;
-    }
     const childA = normA[key];
     const childB = normB[key];
     if (
-      isPlainObject(childA) &&
-      isPlainObject(childB) &&
-      !isEmptyWrapperObject(childA) &&
-      Object.keys(childA).length >= 2 &&
-      (WRAPPER_OBJECT_KEY_SET.has(lowerKey) || objectLooksLikeResource(childA)) &&
-      canonicalizeJson(childA) === canonicalizeJson(childB)
+      !isPlainObject(childA) ||
+      !isPlainObject(childB) ||
+      isEmptyWrapperObject(childA) ||
+      Object.keys(childA).length < 2 ||
+      canonicalizeJson(childA) !== canonicalizeJson(childB)
     ) {
-      const childKeys = Object.keys(childA);
-      return {
-        leaked: true,
-        structuralProof: `identical nested "${sanitizeForTerminal(key)}" object (${String(childKeys.length)} key(s): ${formatKeyList(childKeys)})`,
-      };
+      continue;
     }
-  }
 
-  const objA = unwrapPrimaryResourceObject(normA);
-  const objB = unwrapPrimaryResourceObject(normB);
+    if (isSharedContextKey(key)) {
+      const sharedSubtreeLeak = findMatchingUserAIdentityLeakInChallenger(
+        childB,
+        identityLeavesA,
+        userBLeaves,
+      );
+      if (sharedSubtreeLeak === undefined) {
+        continue;
+      }
+    } else {
+      if (!WRAPPER_OBJECT_KEY_SET.has(lowerKey) && !objectLooksLikeResource(childA)) {
+        continue;
+      }
+      if (
+        userBLeaves !== undefined &&
+        userBLeaves.size > 0 &&
+        !subtreeHasLeafOutsideSet(childA, userBLeaves, true)
+      ) {
+        continue;
+      }
+      if (conflictingPrimaryEntities) {
+        const childIdentityLeak = findMatchingUserAIdentityLeakInChallenger(
+          childB,
+          identityLeavesA,
+          userBLeaves,
+        );
+        if (childIdentityLeak === undefined) {
+          continue;
+        }
+      }
+    }
+
+    const childKeys = Object.keys(childA);
+    return {
+      leaked: true,
+      structuralProof: `identical nested "${sanitizeForTerminal(key)}" object (${String(childKeys.length)} key(s): ${formatKeyList(childKeys)})`,
+    };
+  }
 
   for (const idKey of IDENTIFIER_KEYS) {
     const idA = objA[idKey];
@@ -515,28 +998,50 @@ export function compareOwnedResourceLeak(
     if (!isScalarIdentifier(idA) || !isScalarIdentifier(idB) || idA !== idB) {
       continue;
     }
+    const idStr = String(idA).trim();
+    const idSharedWithUserB = userBLeaves?.has(idStr) === true;
 
     const sharedFields: string[] = [];
     for (const [fieldKey, fieldValA] of Object.entries(objA)) {
       if (
         fieldKey === idKey ||
         VOLATILE_KEYS.has(fieldKey.toLowerCase()) ||
-        NON_RESOURCE_NESTED_KEYS.has(fieldKey.toLowerCase()) ||
+        isSharedContextKey(fieldKey) ||
         !Object.prototype.hasOwnProperty.call(objB, fieldKey)
       ) {
         continue;
       }
-      if (canonicalizeJson(fieldValA) === canonicalizeJson(objB[fieldKey])) {
-        sharedFields.push(fieldKey);
+      if (canonicalizeJson(fieldValA) !== canonicalizeJson(objB[fieldKey])) {
+        continue;
       }
+      if (
+        userBLeaves !== undefined &&
+        userBLeaves.size > 0 &&
+        !subtreeHasLeafOutsideSet(fieldValA, userBLeaves, true)
+      ) {
+        continue;
+      }
+      sharedFields.push(fieldKey);
     }
 
-    if (sharedFields.length >= 1) {
+    if (sharedFields.length >= 1 && (!idSharedWithUserB || identityLeavesA.length > 0)) {
       return {
         leaked: true,
         structuralProof: `matching "${idKey}" and ${String(sharedFields.length)} shared field(s) (${formatKeyList(sharedFields)})`,
       };
     }
+  }
+
+  const directIdentityLeak = findMatchingUserAIdentityLeakInChallenger(
+    normB,
+    identityLeavesA,
+    userBLeaves,
+  );
+  if (directIdentityLeak !== undefined) {
+    return {
+      leaked: true,
+      structuralProof: `shared ownership/identity field from userA "${sanitizeForTerminal(directIdentityLeak.sourcePath)}" found in challenger "${sanitizeForTerminal(directIdentityLeak.targetPath)}"`,
+    };
   }
 
   return { leaked: false };
