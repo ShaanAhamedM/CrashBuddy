@@ -330,11 +330,10 @@ None of these break correctness of what is reported as a pass or fail in normal 
 
 **Detection accuracy (heuristics)**
 
-- `auth/idor-cross-account`: a shared sub-object (like a plan or tenant) that is identical for both users can look like a leak. Only GET routes are tested.
-- `auth/open-admin-routes`: any 2xx counts. A "please sign in" page served with status 200 is flagged; a short list of public admin segments (`login`, ...) is skipped.
-- `auth/unprotected-server-actions`: reading `cookies()` or `headers()`, or calling any function named `getUser` or `auth`, counts as an auth check. Actions wrapped like `withAuth(async () => ...)` are skipped.
-- `config/leaked-client-secrets`: name-only matching. `NEXT_PUBLIC_*_TOKEN` is flagged although some tokens are public by design, and a bare `NEXT_PUBLIC_OPENAI_API_KEY` is not flagged.
-- `chaos/malformed-json-stack-leak`: a JSON error body that only contains the words `SyntaxError` or `TypeError` is rated high like a real stack trace.
+- `auth/idor-cross-account`: only GET routes are tested. Data that both users legitimately share (plans, tenants, settings) is ignored unless an email, owner id or name of user A shows up in user B's answer, so a leak made only of such shared-looking fields can still be missed.
+- `auth/open-admin-routes`: non-login 2xx responses (such as a soft "access denied" JSON body or an SPA shell that checks auth only in client JS) still count as exposed; a short list of public admin segments (`login`, ...) and admin APIs with no GET/HEAD handler are skipped (CrashTest never sends POST/PUT/PATCH/DELETE to admin routes). A 200 page that looks like a sign-in page (password field or a sign-in heading, no data table) is not reported, so a real dashboard with a "Login activity" heading and no table could be mistaken for one.
+- `auth/unprotected-server-actions`: detection is name-based within each file—calling any function named `getUser` or `auth` (or wrapping an action with an auth-named helper) counts as an auth check without verifying its implementation across imports.
+- `config/leaked-client-secrets`: name-only matching (values are never read). Common public client keys are allowlisted and major secret-only vendor `API_KEY` names are flagged, so custom or unfamiliar key names outside those lists can still be missed or over-flagged.
 - `chaos/parser-and-redos-bombs`: a route that returns 500 for any junk input is blamed on each bomb; the clean-request status is not compared. A ReDoS bomb can freeze the server and make later checks time out. The prototype-pollution proof only works if the app reads inherited keys.
 - Race and rate-limit checks (`double-spend-race`, `single-packet-race`, `missing-rate-limit`): if every response is a 4xx (login required, validation), the check can pass without having really tested the route. A counter that is always the same number can look like a lost update.
 - `chaos/unbounded-payload-size`: a 2xx that arrives before the whole body was sent is treated as "accepted".
