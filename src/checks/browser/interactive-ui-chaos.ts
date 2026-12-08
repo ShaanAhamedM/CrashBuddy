@@ -9,12 +9,16 @@ import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.j
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 import {
+  isPageErrorAlreadyReported,
   parseUrlOrUndefined,
   requireBrowserTarget,
   selectPublicPageRoutes,
   waitForNetworkIdleBounded,
+  withAlreadyReportedNote,
   withIsolatedPage,
 } from './launcher.js';
+
+const INTERACTIVE_CHECK_ID = 'browser/interactive-ui-chaos';
 
 const MAX_BUTTONS_PER_PAGE = 5;
 const DESTRUCTIVE_BUTTON_RE =
@@ -116,6 +120,16 @@ async function testRouteButtons(
     let activeButtonLabel = '';
 
     const onPageError = (error: Error): void => {
+      if (
+        isPageErrorAlreadyReported(
+          ctx,
+          INTERACTIVE_CHECK_ID,
+          route,
+          sanitizeSingleLineForTerminal(error.message),
+        )
+      ) {
+        return;
+      }
       const label = activeButtonLabel !== '' ? ` after clicking "${activeButtonLabel}"` : '';
       highIssues.push(
         `${safeRoute}: uncaught JS error${label}: ${sanitizeSingleLineForTerminal(error.message)}`,
@@ -313,7 +327,11 @@ export const interactiveUiChaosCheck: CheckPlugin = {
         passed: true,
         severity: 'info',
         summary: `Rage-clicked ${String(totalButtonsClicked)} interactive button(s) across ${String(routes.length)} route(s) with zero JS crashes, 5xx failures, or duplicate mutations.`,
-        evidence: `Routes exercised: ${routes.map(sanitizeForTerminal).join(', ')}`,
+        evidence: withAlreadyReportedNote(
+          ctx,
+          INTERACTIVE_CHECK_ID,
+          `Routes exercised: ${routes.map(sanitizeForTerminal).join(', ')}`,
+        ),
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -324,7 +342,7 @@ export const interactiveUiChaosCheck: CheckPlugin = {
       passed: false,
       severity,
       summary: `Found ${String(combined.length)} interactive UI failure(s) across ${String(affectedRoutes.size)} route(s) while clicking ${String(totalButtonsClicked)} button(s).`,
-      evidence: combined.slice(0, 20).join('\n'),
+      evidence: withAlreadyReportedNote(ctx, INTERACTIVE_CHECK_ID, combined.slice(0, 20).join('\n')),
       ...(affectedRoutes.size > 0 ? { affectedTarget: Array.from(affectedRoutes).join(', ') } : {}),
       fixHint:
         'Disable submit/action buttons while async mutations are pending to prevent duplicate submissions, handle API failures gracefully in the UI, and eliminate uncaught click-handler errors.',

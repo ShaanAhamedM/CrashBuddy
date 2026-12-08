@@ -34,6 +34,14 @@ export interface BrowserSession {
     signal?: AbortSignal,
     auth?: AuthConfig,
   ): Promise<T>;
+  /**
+   * Records that `checkId` saw the uncaught page error `errorKey`. Returns the id of the EARLIER check
+   * that already reported the same error (the caller should then not report it again), or undefined
+   * when this check is the first (or the same check) to report it.
+   */
+  claimPageError(errorKey: string, checkId: string): string | undefined;
+  /** Returns, and clears, the "already reported by ..." note for errors `checkId` skipped. */
+  takeAlreadyReportedNote(checkId: string): string | undefined;
   /** Closes all active contexts, stops the Chromium browser, and unregisters shutdown hooks. */
   close(): Promise<void>;
 }
@@ -180,6 +188,8 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
   let closingPromise: Promise<void> | undefined;
   let unregisterShutdown: (() => void) | undefined;
   let closed = false;
+  const pageErrorOwners = new Map<string, string>();
+  const skippedPageErrors = new Map<string, Map<string, number>>();
   const activeContexts = new Set<BrowserContext>();
 
   function detachShutdownHook(): void {
@@ -418,8 +428,37 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
     );
   }
 
+  function claimPageError(errorKey: string, checkId: string): string | undefined {
+    const owner = pageErrorOwners.get(errorKey);
+    if (owner === undefined) {
+      pageErrorOwners.set(errorKey, checkId);
+      return undefined;
+    }
+    if (owner === checkId) {
+      return undefined;
+    }
+    const perOwner = skippedPageErrors.get(checkId) ?? new Map<string, number>();
+    perOwner.set(owner, (perOwner.get(owner) ?? 0) + 1);
+    skippedPageErrors.set(checkId, perOwner);
+    return owner;
+  }
+
+  function takeAlreadyReportedNote(checkId: string): string | undefined {
+    const perOwner = skippedPageErrors.get(checkId);
+    skippedPageErrors.delete(checkId);
+    if (perOwner === undefined || perOwner.size === 0) {
+      return undefined;
+    }
+    return Array.from(
+      perOwner,
+      ([owner, count]) => `${String(count)} error(s) already reported by ${owner}`,
+    ).join('; ');
+  }
+
   return {
     withPage,
+    claimPageError,
+    takeAlreadyReportedNote,
     close,
   };
 }
@@ -554,3 +593,33 @@ export async function waitForNetworkIdleBounded(page: Page, timeoutMs = 3_000): 
 }
 
 export { resolveSafeProbeUrl } from '../http-probe.js';
+
+/**
+ * True when an earlier browser check in this run already reported the same uncaught error on the
+ * same route, so the calling check should skip it instead of blaming the same bug again.
+ * Without a shared session (standalone use) nothing is ever skipped.
+ */
+export function isPageErrorAlreadyReported(
+  ctx: CheckContext,
+  checkId: string,
+  route: string,
+  message: string,
+): boolean {
+  if (ctx.browserSession === undefined) {
+    return false;
+  }
+  return ctx.browserSession.claimPageError(`${route}\u0000${message}`, checkId) !== undefined;
+}
+
+/** Appends the "N error(s) already reported by <check>" line to a result's evidence. */
+export function withAlreadyReportedNote(
+  ctx: CheckContext,
+  checkId: string,
+  evidence: string,
+): string {
+  const note = ctx.browserSession?.takeAlreadyReportedNote(checkId);
+  if (note === undefined) {
+    return evidence;
+  }
+  return evidence === '' ? note : `${evidence}\n(${note})`;
+}
