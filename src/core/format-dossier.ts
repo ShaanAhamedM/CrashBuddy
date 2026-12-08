@@ -2,7 +2,7 @@ import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
 import { checkRequiresServer } from '../checks/catalog.js';
-import { compareOrdinal, getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
+import { compareOrdinal, getFsErrorCode } from '../discovery/fs-utils.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CheckPlugin, CheckResult, CheckSeverity } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
@@ -13,9 +13,11 @@ import { sanitizeForTerminal, sanitizeLinesForTerminal } from './terminal-text.j
 
 const SEVERITY_ORDER: readonly CheckSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
 const UNQUOTED_SHELL_ARG_RE = /^[A-Za-z0-9._/@:,-]+$/;
+const AUTHORITY_USERINFO_RE = /\b(https?:\/\/)([^/\s"'?#]+)@/gi;
 
 export interface FixDossierRerunContext {
   readonly targetInput: string;
+  readonly url?: string;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
   readonly noCage?: boolean;
@@ -46,6 +48,11 @@ function hasControlChar(value: string): boolean {
 
 function scrubReportText(value: string, auth?: AuthConfig): string {
   return redactAuthSecretsFromText(redactSecretsInText(value), auth);
+}
+
+function scrubUrlForDisplay(rawUrl: string, auth?: AuthConfig): string {
+  const withoutAuthorityUserinfo = rawUrl.replace(AUTHORITY_USERINFO_RE, '$1[REDACTED]@');
+  return redactRouteForDisplay(scrubReportText(withoutAuthorityUserinfo, auth));
 }
 
 function collapseSingleLineMarkdown(value: string): string {
@@ -168,6 +175,7 @@ function formatInlineCode(text: string): string {
 export function formatTargetedRerunCommand(options: {
   readonly targetInput: string;
   readonly checkId: string;
+  readonly url?: string;
   readonly forceBuild?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
@@ -180,8 +188,11 @@ export function formatTargetedRerunCommand(options: {
 }): string {
   const cleanTarget = scrubReportText(options.targetInput, options.auth);
   const cleanCheckId = sanitizeForTerminal(options.checkId);
+  const trimmedUrl = options.url?.trim();
+  const hasExternalUrl = trimmedUrl !== undefined && trimmedUrl !== '';
   const shouldForceBuild =
     options.noServer !== true &&
+    !hasExternalUrl &&
     (options.forceBuild ?? checkRequiresServer(options.checkId, options.plugins));
   const parts: string[] = [
     'crashtest',
@@ -191,6 +202,9 @@ export function formatTargetedRerunCommand(options: {
     quoteShellArgIfNeeded(cleanCheckId),
   ];
 
+  if (hasExternalUrl) {
+    parts.push('--url', quoteShellArgIfNeeded(scrubUrlForDisplay(trimmedUrl, options.auth)));
+  }
   if (shouldForceBuild) {
     parts.push('--force-build');
   }
@@ -317,6 +331,7 @@ export function formatFixDossier(
       const rerunCommand = formatTargetedRerunCommand({
         targetInput: rerunContext.targetInput,
         checkId: item.id,
+        ...(rerunContext.url !== undefined ? { url: rerunContext.url } : {}),
         ...(rerunContext.noServer !== undefined ? { noServer: rerunContext.noServer } : {}),
         ...(rerunContext.noBrowser !== undefined ? { noBrowser: rerunContext.noBrowser } : {}),
         ...(rerunContext.noCage === true ? { noCage: true } : {}),
@@ -356,11 +371,78 @@ export function formatFixDossier(
   return `${sections.join('\n')}\n`;
 }
 
+export interface ValidateDossierPathOptions {
+  readonly statPath?: (path: string) => Promise<{ isDirectory(): boolean }>;
+}
+
+interface DossierAncestorEnotdir {
+  readonly path: string;
+  readonly error: unknown;
+}
+
+async function validateDossierAncestors(
+  resolvedPath: string,
+  statPath: (path: string) => Promise<{ isDirectory(): boolean }>,
+  initialEnotdir?: DossierAncestorEnotdir,
+): Promise<void> {
+  let enotdirFailure: DossierAncestorEnotdir | undefined = initialEnotdir;
+  let currentDir = dirname(resolvedPath);
+
+  for (;;) {
+    let ancestorStat: { isDirectory(): boolean } | undefined;
+    try {
+      ancestorStat = await statPath(currentDir);
+    } catch (ancestorError: unknown) {
+      const code = getFsErrorCode(ancestorError);
+      if (code === 'ENOTDIR') {
+        enotdirFailure = { path: currentDir, error: ancestorError };
+      } else if (code !== 'ENOENT') {
+        const errorCode = code ?? 'STAT_ERROR';
+        throw new Error(
+          `Unable to inspect --dossier parent directory "${sanitizeForTerminal(currentDir)}" (${sanitizeForTerminal(errorCode)}).`,
+          { cause: ancestorError },
+        );
+      }
+    }
+
+    if (ancestorStat !== undefined) {
+      if (!ancestorStat.isDirectory()) {
+        throw new Error(
+          `--dossier parent path "${sanitizeForTerminal(currentDir)}" is not a directory.`,
+          enotdirFailure !== undefined ? { cause: enotdirFailure.error } : undefined,
+        );
+      }
+      if (enotdirFailure !== undefined) {
+        throw new Error(
+          `--dossier parent path "${sanitizeForTerminal(enotdirFailure.path)}" is not a directory (ENOTDIR).`,
+          { cause: enotdirFailure.error },
+        );
+      }
+      return;
+    }
+
+    const nextParent = dirname(currentDir);
+    if (nextParent === currentDir) {
+      if (enotdirFailure !== undefined) {
+        throw new Error(
+          `--dossier parent path "${sanitizeForTerminal(enotdirFailure.path)}" is not a directory (ENOTDIR).`,
+          { cause: enotdirFailure.error },
+        );
+      }
+      return;
+    }
+    currentDir = nextParent;
+  }
+}
+
 /**
  * Validates that a `--dossier` output path contains no control/NUL chars and does not point to an
- * existing directory (or beneath an existing regular file).
+ * existing directory (or beneath an existing non-directory ancestor).
  */
-export async function validateDossierFilePath(filePath: string): Promise<string> {
+export async function validateDossierFilePath(
+  filePath: string,
+  options?: ValidateDossierPathOptions,
+): Promise<string> {
   if (hasControlChar(filePath)) {
     throw new Error('--dossier file path cannot contain control or NUL characters.');
   }
@@ -370,48 +452,33 @@ export async function validateDossierFilePath(filePath: string): Promise<string>
     throw new Error('--dossier file path cannot be empty.');
   }
 
+  const statPath = options?.statPath ?? stat;
   const resolvedPath = resolve(trimmed);
+  let existing: { isDirectory(): boolean } | undefined;
+  let initialEnotdir: DossierAncestorEnotdir | undefined;
+
   try {
-    const existing = await stat(resolvedPath);
-    if (existing.isDirectory()) {
-      throw new Error(
-        `--dossier path "${sanitizeForTerminal(resolvedPath)}" is a directory; provide a file path.`,
-      );
-    }
+    existing = await statPath(resolvedPath);
   } catch (statError: unknown) {
-    if (!isFsMissingError(statError)) {
-      if (statError instanceof Error && statError.message.startsWith('--dossier path ')) {
-        throw statError;
-      }
-      const code = getFsErrorCode(statError) ?? 'STAT_ERROR';
+    const code = getFsErrorCode(statError);
+    if (code === 'ENOTDIR') {
+      initialEnotdir = { path: dirname(resolvedPath), error: statError };
+    } else if (code !== 'ENOENT') {
+      const errorCode = code ?? 'STAT_ERROR';
       throw new Error(
-        `Unable to inspect --dossier path "${sanitizeForTerminal(resolvedPath)}" (${sanitizeForTerminal(code)}).`,
+        `Unable to inspect --dossier path "${sanitizeForTerminal(resolvedPath)}" (${sanitizeForTerminal(errorCode)}).`,
         { cause: statError },
       );
     }
   }
 
-  const parentDir = dirname(resolvedPath);
-  try {
-    const parentStat = await stat(parentDir);
-    if (!parentStat.isDirectory()) {
-      throw new Error(
-        `--dossier parent path "${sanitizeForTerminal(parentDir)}" is not a directory.`,
-      );
-    }
-  } catch (parentError: unknown) {
-    if (!isFsMissingError(parentError)) {
-      if (parentError instanceof Error && parentError.message.startsWith('--dossier parent path ')) {
-        throw parentError;
-      }
-      const code = getFsErrorCode(parentError) ?? 'STAT_ERROR';
-      throw new Error(
-        `Unable to inspect --dossier parent directory "${sanitizeForTerminal(parentDir)}" (${sanitizeForTerminal(code)}).`,
-        { cause: parentError },
-      );
-    }
+  if (existing !== undefined && existing.isDirectory()) {
+    throw new Error(
+      `--dossier path "${sanitizeForTerminal(resolvedPath)}" is a directory; provide a file path.`,
+    );
   }
 
+  await validateDossierAncestors(resolvedPath, statPath, initialEnotdir);
   return resolvedPath;
 }
 

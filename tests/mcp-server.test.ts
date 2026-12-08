@@ -615,6 +615,89 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       await server.close();
     }
   });
+
+  it('plumbs external url into crashtest_audit Fix Dossier re-check commands without --force-build and scrubs query/fragment', async () => {
+    const mockRunAudit = async (options: AuditRunOptions): Promise<AuditRunResult> => {
+      const checkId = options.onlyChecks?.[0] ?? 'auth/open-admin-routes';
+      return {
+        targetPath: options.targetDir,
+        ...(options.url !== undefined ? { effectiveUrl: options.url } : {}),
+        discovery: createEmptyDiscovery(options.targetDir),
+        results: [
+          {
+            id: checkId,
+            passed: false,
+            severity: 'critical',
+            summary: 'Mock failure for external URL dossier test',
+            evidence: 'GET /admin returned 200',
+            affectedTarget: '/admin',
+            fixHint: 'Require admin session.',
+            durationMs: 1,
+          },
+        ],
+        launchGatePassed: false,
+        cleanupFailed: false,
+        durationMs: 1,
+      };
+    };
+
+    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const client = new Client({ name: 'url-dossier-client', version: '0.1.0' });
+    activeClients.push(client);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const cleanUrlRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          onlyChecks: ['auth/open-admin-routes'],
+          url: 'http://127.0.0.1:3000',
+          noBrowser: true,
+        },
+      });
+      expect(cleanUrlRes.isError).not.toBe(true);
+      const cleanDossier = extractTextBlocks(cleanUrlRes)[1] ?? '';
+      expect(cleanDossier).toContain(
+        '--only auth/open-admin-routes --url http://127.0.0.1:3000 --no-browser',
+      );
+      expect(cleanDossier).not.toContain('--force-build');
+
+      const queryUrlRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          onlyChecks: ['auth/open-admin-routes'],
+          url: 'http://127.0.0.1:3000/?token=mcp_url_secret_777#frag_888',
+          noBrowser: true,
+        },
+      });
+      expect(queryUrlRes.isError).not.toBe(true);
+      const queryDossier = extractTextBlocks(queryUrlRes)[1] ?? '';
+      expect(queryDossier).toContain(
+        "--only auth/open-admin-routes --url 'http://127.0.0.1:3000/?token=[REDACTED]#[REDACTED]' --no-browser",
+      );
+      expect(queryDossier).not.toContain('mcp_url_secret_777');
+      expect(queryDossier).not.toContain('frag_888');
+      expect(queryDossier).not.toContain('--force-build');
+
+      const noUrlRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          onlyChecks: ['auth/open-admin-routes'],
+          noBrowser: true,
+        },
+      });
+      expect(noUrlRes.isError).not.toBe(true);
+      const noUrlDossier = extractTextBlocks(noUrlRes)[1] ?? '';
+      expect(noUrlDossier).toContain('--only auth/open-admin-routes --force-build --no-browser');
+      expect(noUrlDossier).not.toContain('--url');
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {

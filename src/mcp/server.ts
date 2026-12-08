@@ -580,6 +580,7 @@ async function handleToolCall(
     const jsonReport = formatJsonAuditReport(audit);
     const dossier = formatFixDossier(audit, {
       targetInput: args.targetDir,
+      ...(args.url !== undefined ? { url: args.url } : {}),
       noServer: args.noServer === true,
       noBrowser: args.noBrowser === true,
       ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),

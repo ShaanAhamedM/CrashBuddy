@@ -428,6 +428,111 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     expect(dossier).not.toContain('config/leaked-client-secrets --force-build');
     expect(dossier).not.toContain('auth/unprotected-server-actions --force-build');
   });
+
+  it('includes scrubbed --url and omits --force-build in re-check commands when an external URL is used', () => {
+    // External URL present -> includes --url and omits --force-build (even for server-needing checks or explicit forceBuild: true).
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+        url: 'http://localhost:3000',
+      }),
+    ).toBe('crashtest run . --only auth/open-admin-routes --url http://localhost:3000');
+
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+        url: '  http://127.0.0.1:4123  ',
+        forceBuild: true,
+        noBrowser: true,
+      }),
+    ).toBe('crashtest run . --only auth/open-admin-routes --url http://127.0.0.1:4123 --no-browser');
+
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'config/leaked-client-secrets',
+        url: 'https://preview.example.com/app',
+      }),
+    ).toBe('crashtest run . --only config/leaked-client-secrets --url https://preview.example.com/app');
+
+    // URL with userinfo credentials, query string (key=value and bare), fragment, and auth secret must be scrubbed and shell-quoted.
+    const auth: AuthConfig = {
+      userA: {
+        headers: { Authorization: 'Bearer rerun_auth_secret_999' },
+      },
+    };
+    const scrubbedCmd = formatTargetedRerunCommand({
+      targetInput: '.',
+      checkId: 'auth/idor-cross-account',
+      url: 'https://alice:url_pass_secret_333@preview.example.com/rerun_auth_secret_999?token=qp_tok_444&bare_secret#frag=555',
+      auth,
+    });
+    expect(scrubbedCmd).toBe(
+      "crashtest run . --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/[REDACTED]?token=[REDACTED]&[REDACTED]#[REDACTED]'",
+    );
+    expect(scrubbedCmd).not.toContain('alice');
+    expect(scrubbedCmd).not.toContain('url_pass_secret_333');
+    expect(scrubbedCmd).not.toContain('rerun_auth_secret_999');
+    expect(scrubbedCmd).not.toContain('qp_tok_444');
+    expect(scrubbedCmd).not.toContain('bare_secret');
+    expect(scrubbedCmd).not.toContain('frag=555');
+    expect(scrubbedCmd).not.toContain('--force-build');
+
+    // URL containing spaces or shell characters must be shell-quoted safely.
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+        url: "https://preview.example.com/my app/it's",
+      }),
+    ).toBe(
+      "crashtest run . --only auth/open-admin-routes --url 'https://preview.example.com/my app/it'\\''s'",
+    );
+
+    // No URL (or blank URL) preserves existing behavior including --force-build for server-needing checks.
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+      }),
+    ).toBe('crashtest run . --only auth/open-admin-routes --force-build');
+    expect(
+      formatTargetedRerunCommand({
+        targetInput: '.',
+        checkId: 'auth/open-admin-routes',
+        url: '   ',
+      }),
+    ).toBe('crashtest run . --only auth/open-admin-routes --force-build');
+
+    // formatFixDossier plumbs rerunContext.url into every re-check command and omits --force-build,
+    // while omitting --url when audit.effectiveUrl came from a local server (rerunContext.url unset).
+    const { audit, auth: sampleAuth } = buildSampleAudit();
+    const externalUrlDossier = formatFixDossier(audit, {
+      targetInput: 'test-fixtures/victim-app',
+      url: 'https://alice:url_pass_secret_333@preview.example.com/?token=qp_tok_444#frag=555',
+      noBrowser: true,
+      auth: sampleAuth,
+    });
+    expect(externalUrlDossier).toContain(
+      "crashtest run test-fixtures/victim-app --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/?token=[REDACTED]#[REDACTED]' --no-browser",
+    );
+    expect(externalUrlDossier).not.toContain('--force-build');
+    expect(externalUrlDossier).not.toContain('url_pass_secret_333');
+    expect(externalUrlDossier).not.toContain('qp_tok_444');
+    expect(externalUrlDossier).not.toContain('frag=555');
+
+    const localServerDossier = formatFixDossier(audit, {
+      targetInput: 'test-fixtures/victim-app',
+      noBrowser: true,
+      auth: sampleAuth,
+    });
+    expect(localServerDossier).toContain(
+      'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --no-browser',
+    );
+    expect(localServerDossier).not.toContain('--url');
+  });
 });
 
 describe('Step 6 hostile-review regression tests (validation, redaction, Markdown safety, abort cleanup)', () => {
@@ -679,5 +784,104 @@ describe('Step 6 hostile-review regression tests (validation, redaction, Markdow
     expect(dossier).toContain('  - /preferences: QuotaExceededError\\u{d}fake-overwrite');
     expect(dossier).toContain('  - Line with NUL\\u{0}and bidi\\u{202e}override');
     expect(dossier).toContain('  - Trailing CRLF line');
+  });
+
+  it('rejects dossier paths beneath an existing file ancestor or ENOTDIR upfront and names the offending component', async () => {
+    const tmpDir = await createTempDir();
+    await writeFixtureFiles(tmpDir, {
+      'existing-file.txt': 'regular file contents',
+    });
+    const regularFile = join(tmpDir, 'existing-file.txt');
+    const resolvedRegularFile = resolve(regularFile);
+
+    // Real temp-file ancestor cases: direct child, nested child, and deeply nested child.
+    for (const badPath of [
+      join(regularFile, 'out.md'),
+      join(regularFile, 'nested', 'out.md'),
+      join(regularFile, 'nested', 'deeper', 'out.md'),
+    ]) {
+      let caught: unknown;
+      try {
+        await validateDossierFilePath(badPath);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      if (caught instanceof Error) {
+        expect(caught.message).toContain('not a directory');
+        expect(caught.message).toContain(resolvedRegularFile);
+      }
+    }
+
+    // Valid nested missing directories under a real directory and overwriting an existing file remain allowed.
+    const validNestedPath = join(tmpDir, 'does', 'not', 'exist', 'out.md');
+    await expect(validateDossierFilePath(validNestedPath)).resolves.toBe(resolve(validNestedPath));
+    await expect(validateDossierFilePath(regularFile)).resolves.toBe(resolvedRegularFile);
+
+    // Simulated POSIX ENOTDIR when walking through a non-directory ancestor reports the offending file component.
+    const makeFsError = (code: string, target: string): NodeJS.ErrnoException => {
+      const err: NodeJS.ErrnoException = new Error(`${code}: ${target}`);
+      err.code = code;
+      return err;
+    };
+
+    const nestedUnderFile = join(regularFile, 'nested', 'out.md');
+    const nestedParent = join(regularFile, 'nested');
+    const resolvedNestedUnderFile = resolve(nestedUnderFile);
+    const resolvedNestedParent = resolve(nestedParent);
+
+    let posixWalkErr: unknown;
+    try {
+      await validateDossierFilePath(nestedUnderFile, {
+        statPath: async (candidate: string) => {
+          if (candidate === resolvedNestedUnderFile || candidate === resolvedNestedParent) {
+            throw makeFsError('ENOTDIR', candidate);
+          }
+          if (candidate === resolvedRegularFile) {
+            return { isDirectory: () => false };
+          }
+          return { isDirectory: () => true };
+        },
+      });
+    } catch (err: unknown) {
+      posixWalkErr = err;
+    }
+    expect(posixWalkErr).toBeInstanceOf(Error);
+    if (posixWalkErr instanceof Error) {
+      expect(posixWalkErr.message).toContain('not a directory');
+      expect(posixWalkErr.message).toContain(resolvedRegularFile);
+    }
+
+    // Simulated ENOTDIR fallback when an ancestor returns ENOTDIR but its parent appears as a directory must still reject.
+    let enotdirFallbackErr: unknown;
+    try {
+      await validateDossierFilePath(nestedUnderFile, {
+        statPath: async (candidate: string) => {
+          if (candidate === resolvedNestedUnderFile || candidate === resolvedNestedParent) {
+            throw makeFsError('ENOTDIR', candidate);
+          }
+          return { isDirectory: () => true };
+        },
+      });
+    } catch (err: unknown) {
+      enotdirFallbackErr = err;
+    }
+    expect(enotdirFallbackErr).toBeInstanceOf(Error);
+    if (enotdirFallbackErr instanceof Error) {
+      expect(enotdirFallbackErr.message).toContain('ENOTDIR');
+      expect(enotdirFallbackErr.message).toContain(resolvedNestedParent);
+    }
+
+    // Non-missing stat errors (e.g., EACCES) on an ancestor must surface with the error code and path.
+    await expect(
+      validateDossierFilePath(validNestedPath, {
+        statPath: async (candidate: string) => {
+          if (candidate === resolve(join(tmpDir, 'does'))) {
+            throw makeFsError('EACCES', candidate);
+          }
+          throw makeFsError('ENOENT', candidate);
+        },
+      }),
+    ).rejects.toThrow(/Unable to inspect --dossier parent directory.*EACCES/);
   });
 });

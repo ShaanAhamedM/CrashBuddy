@@ -288,6 +288,7 @@ export function createCli(): Command {
         if (options.dossier !== undefined) {
           const markdown = formatFixDossier(audit, {
             targetInput: target,
+            ...(options.url !== undefined ? { url: options.url } : {}),
             noServer: !options.server,
             noBrowser: !options.browser,
             noCage: !options.cage,
