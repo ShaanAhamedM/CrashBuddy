@@ -268,6 +268,35 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
     const findings: string[] = [];
     const affectedTargets = new Set<string>();
     const probeErrors: string[] = [];
+    const brokenBaselines: string[] = [];
+    let serverFrozen = false;
+
+    // Sends one clean, valid request. Used before the bombs (a route that already fails on clean input must
+    // not be blamed on the bombs) and after the ReDoS bombs (to notice a frozen server).
+    const readCleanProbe = async (params: {
+      readonly method: string;
+      readonly path: string;
+      readonly body?: string;
+    }): Promise<{ readonly ok: true; readonly status: number } | { readonly ok: false; readonly detail: string }> => {
+      throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
+      try {
+        const res = await probeHttp({
+          baseUrl: req.localUrl,
+          path: params.path,
+          method: params.method,
+          ...(params.body !== undefined
+            ? { headers: { 'content-type': 'application/json' }, body: params.body }
+            : {}),
+          timeoutMs: TORTURE_TIMEOUT_MS,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        });
+        return { ok: true, status: res.status };
+      } catch (error: unknown) {
+        throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
+        const detail = error instanceof Error ? error.message : String(error);
+        return { ok: false, detail: sanitizeForTerminal(detail) };
+      }
+    };
 
     const nullBody = buildNullUnicodeJsonBody();
     const deepProtoBody = buildDeepProtoJsonBomb(JSON_NESTING_DEPTH);
@@ -401,6 +430,17 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
     for (const target of mutableTargets) {
       const targetLabel = `${target.method} ${sanitizeForTerminal(target.urlPath)}`;
 
+      // 0. Clean baseline: a route that already answers 5xx to valid input cannot be judged by bombs.
+      const cleanBefore = await readCleanProbe({
+        method: target.method,
+        path: target.urlPath,
+        body: cleanFollowUpBody,
+      });
+      if (cleanBefore.ok && cleanBefore.status >= 500) {
+        brokenBaselines.push(`${targetLabel} (HTTP ${cleanBefore.status} on a clean request)`);
+        continue;
+      }
+
       // 1. Null-Byte & Unicode Bomb
       await runBombRequest({
         label: 'null-byte/Unicode bomb',
@@ -461,14 +501,38 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
           baselineTimedOut,
         });
       }
+
+      // ReDoS bombs run last for each route; make sure the server is still alive before moving on.
+      const cleanAfter = await readCleanProbe({
+        method: target.method,
+        path: target.urlPath,
+        body: cleanFollowUpBody,
+      });
+      if (!cleanAfter.ok) {
+        affectedTargets.add(targetLabel);
+        findings.push(
+          `${targetLabel} left the server unresponsive after the ReDoS bombs (${cleanAfter.detail}); the remaining routes were not probed`,
+        );
+        serverFrozen = true;
+        break;
+      }
     }
 
     const encodedNullQuery = encodeURIComponent(NULL_UNICODE_STRING);
     const encodedRedosEmail = encodeURIComponent(REDOS_EMAIL_STRING);
 
-    for (const getPath of getSearchTargets) {
+    for (const getPath of serverFrozen ? [] : getSearchTargets) {
       const safePath = sanitizeForTerminal(getPath);
       const targetLabel = `GET ${safePath}`;
+
+      const cleanGetBefore = await readCleanProbe({
+        method: 'GET',
+        path: `${getPath}?q=crashtest&email=user%40example.com&search=crashtest`,
+      });
+      if (cleanGetBefore.ok && cleanGetBefore.status >= 500) {
+        brokenBaselines.push(`${targetLabel} (HTTP ${cleanGetBefore.status} on a clean request)`);
+        continue;
+      }
 
       await runBombRequest({
         label: 'GET null-byte/Unicode query bomb',
@@ -515,6 +579,9 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         evidence: [
           ...findings.slice(0, 20),
           ...(probeErrors.length > 0 ? [`Probe errors: ${probeErrors.slice(0, 5).join('; ')}`] : []),
+          ...(brokenBaselines.length > 0
+            ? [`Not judged (already failing on a clean request): ${brokenBaselines.join(', ')}`]
+            : []),
         ].join('; '),
         affectedTarget: Array.from(affectedTargets).join(', '),
         fixHint:
@@ -535,12 +602,32 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
       };
     }
 
+    const totalTargets = mutableTargets.length + getSearchTargets.length;
+    const brokenNote =
+      brokenBaselines.length > 0
+        ? ` Not judged (already failing on a clean request, so the bombs could not be blamed): ${brokenBaselines.join(', ')}.`
+        : '';
+
+    if (brokenBaselines.length === totalTargets) {
+      return {
+        id: CHECK_ID,
+        passed: true,
+        skipped: true,
+        severity: 'info',
+        summary: 'No API route could be judged: every route already answers HTTP 5xx to a clean request.',
+        evidence: brokenNote.trim(),
+        durationMs: elapsedMs(startedAt),
+      };
+    }
+
+    const judgedMutable = mutableTargets.length - brokenBaselines.filter((label) => !label.startsWith('GET ')).length;
+    const judgedSearch = getSearchTargets.length - brokenBaselines.filter((label) => label.startsWith('GET ')).length;
     return {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
-      summary: `All ${mutableTargets.length} mutable and ${getSearchTargets.length} search API route(s) survived null-byte, deep-JSON/proto, and ReDoS bombs safely.`,
-      evidence: `Checked mutable=[${mutableTargets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}] searchGet=[${getSearchTargets.map(sanitizeForTerminal).join(', ')}].`,
+      summary: `All ${judgedMutable} mutable and ${judgedSearch} search API route(s) survived null-byte, deep-JSON/proto, and ReDoS bombs safely.`,
+      evidence: `Checked mutable=[${mutableTargets.map((t) => `${t.method} ${sanitizeForTerminal(t.urlPath)}`).join(', ')}] searchGet=[${getSearchTargets.map(sanitizeForTerminal).join(', ')}].${brokenNote}`,
       durationMs: elapsedMs(startedAt),
     };
   },
