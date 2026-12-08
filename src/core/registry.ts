@@ -42,7 +42,7 @@ export class CheckRegistry {
       if (effectiveSignal?.aborted === true) {
         throw createAbortError(effectiveSignal);
       }
-      const result = await this.executeIsolated(plugin, ctx);
+      const result = await this.executeIsolated(plugin, ctx, effectiveSignal);
       results.push(result);
     }
     return results;
@@ -51,11 +51,16 @@ export class CheckRegistry {
   private async executeIsolated(
     plugin: CheckPlugin,
     ctx: CheckContext,
+    signal?: AbortSignal,
   ): Promise<CheckResult> {
     const startedAt = performance.now();
     try {
       return await plugin.run(ctx);
     } catch (error: unknown) {
+      // A cancelled audit is not a crashed check: surface it as cancellation, never as a finding.
+      if (signal?.aborted === true) {
+        throw createAbortError(signal);
+      }
       const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
       const rawEvidence = formatThrownError(error);
       return {

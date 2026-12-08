@@ -100,6 +100,45 @@ describe('CheckRegistry', () => {
     expect(secondResult?.passed).toBe(true);
   });
 
+  it('treats a cancelled audit as cancellation, not as a crashed check', async () => {
+    const registry = new CheckRegistry();
+    const controller = new AbortController();
+    let secondRan = false;
+
+    registry.register({
+      id: 'config/cancelled',
+      name: 'Cancelled Check',
+      category: 'config',
+      requiresServer: false,
+      async run() {
+        controller.abort(new Error('audit cancelled by test'));
+        throw new Error('probe failed because the socket was destroyed');
+      },
+    });
+    registry.register({
+      id: 'config/never-runs',
+      name: 'Never Runs',
+      category: 'config',
+      requiresServer: false,
+      async run() {
+        secondRan = true;
+        return {
+          id: 'config/never-runs',
+          passed: true,
+          severity: 'info',
+          summary: 'ok',
+          evidence: 'ok',
+          durationMs: 0,
+        };
+      },
+    });
+
+    await expect(
+      registry.runAll({ ...sampleContext, signal: controller.signal }),
+    ).rejects.toThrow('audit cancelled by test');
+    expect(secondRan).toBe(false);
+  });
+
   it('rejects duplicate check plugin IDs', () => {
     const registry = new CheckRegistry();
 
