@@ -1,4 +1,5 @@
 import type { CDPSession, ConsoleMessage, Page, Request, Response } from 'playwright';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   sanitizeForTerminal,
   sanitizeSingleLineForTerminal,
@@ -97,10 +98,6 @@ interface TortureDomGlobal {
       querySelectorAll(selector: string): Iterable<TortureElementLike>;
     } | null;
   };
-}
-
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -379,9 +376,7 @@ async function runElevatorModeTorture(
 
     try {
       cdp = await page.context().newCDPSession(page);
-      if (isSignalAborted(ctx.signal)) {
-        throw new Error('Browser client-state torture aborted by caller signal.');
-      }
+      throwIfAborted(ctx.signal, 'Browser client-state torture aborted by caller signal.');
 
       await cdp.send('Network.enable');
       await cdp.send('Network.emulateNetworkConditions', {
@@ -504,9 +499,7 @@ export function createClientStateTortureCheck(
       const affectedRoutes = new Set<string>();
 
       for (const route of routes) {
-        if (isSignalAborted(ctx.signal)) {
-          throw new Error('Browser client-state torture aborted by caller signal.');
-        }
+        throwIfAborted(ctx.signal, 'Browser client-state torture aborted by caller signal.');
         const quotaIssues = await runStorageQuotaBomb(ctx, requirement.localUrl, route);
         if (quotaIssues.length > 0) {
           affectedRoutes.add(sanitizeForTerminal(route));
@@ -514,9 +507,7 @@ export function createClientStateTortureCheck(
         }
 
         for (const timezoneId of EXTREME_TIMEZONES) {
-          if (isSignalAborted(ctx.signal)) {
-            throw new Error('Browser client-state torture aborted by caller signal.');
-          }
+          throwIfAborted(ctx.signal, 'Browser client-state torture aborted by caller signal.');
           const tzIssues = await runTimezoneHydrationTrap(
             ctx,
             requirement.localUrl,
@@ -531,9 +522,7 @@ export function createClientStateTortureCheck(
       }
 
       for (const route of elevatorRoutes) {
-        if (isSignalAborted(ctx.signal)) {
-          throw new Error('Browser client-state torture aborted by caller signal.');
-        }
+        throwIfAborted(ctx.signal, 'Browser client-state torture aborted by caller signal.');
         const slowIssues = await runElevatorModeTorture(
           ctx,
           requirement.localUrl,

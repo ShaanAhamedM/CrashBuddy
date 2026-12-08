@@ -1,4 +1,5 @@
 import type { Page, Response } from 'playwright';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { waitWithTimeout } from '../../harness/process-tree.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
@@ -168,11 +169,15 @@ export const clientBundleLeaksCheck: CheckPlugin = {
     };
 
     for (const route of routes) {
+      throwIfAborted(ctx.signal, 'Client bundle leaks check aborted.');
       const safeRoute = sanitizeForTerminal(route);
       await withIsolatedPage(ctx, async (page) => {
         const pendingAssetScans: Promise<void>[] = [];
 
         const onResponse = (res: Response): void => {
+          if (isSignalAborted(ctx.signal)) {
+            return;
+          }
           if (!isScannableSameOriginAsset(res, targetOrigin, ctx.ignoredRoutes)) {
             return;
           }
@@ -239,11 +244,16 @@ export const clientBundleLeaksCheck: CheckPlugin = {
             process.stderr.write(`Warning: ${redactSecretsInText(warning)}\n`);
           }
         } catch (navError: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw navError;
+          }
           const detail = navError instanceof Error ? navError.message : String(navError);
           navigationErrors.push(`${safeRoute}: ${redactSecretsInText(detail)}`);
         } finally {
           page.off('response', onResponse);
-          await Promise.allSettled(pendingAssetScans);
+          if (!isSignalAborted(ctx.signal)) {
+            await Promise.allSettled(pendingAssetScans);
+          }
         }
       });
     }

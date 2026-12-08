@@ -5,6 +5,7 @@ import {
   type BrowserContextOptions,
   type Page,
 } from 'playwright';
+import { createAbortError, isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { compareOrdinal } from '../../discovery/fs-utils.js';
 import { registerShutdownHook, waitWithTimeout } from '../../harness/process-tree.js';
@@ -16,6 +17,7 @@ const BROWSER_CLOSE_TIMEOUT_MS = 5_000;
 const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_PAGE_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PUBLIC_ROUTES = 15;
+const BROWSER_ABORT_MESSAGE = 'Browser check operation aborted by caller signal.';
 
 const EXCLUDED_PUBLIC_SEGMENT_RE = /^(?:admin|admins|admin[-_].*|.*[-_]admin|internal|ops|staff)$/i;
 
@@ -71,27 +73,65 @@ function attachDialogAutoDismiss(page: Page): void {
   });
 }
 
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
-function createBrowserAbortError(signal: AbortSignal | undefined): Error {
-  const reason: unknown = signal?.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== ''
-      ? reason
-      : 'Browser check operation aborted by caller signal.',
-  );
-}
-
 async function closeContextSafely(context: BrowserContext): Promise<void> {
   const closedInTime = await waitWithTimeout(context.close(), CONTEXT_CLOSE_TIMEOUT_MS);
   if (!closedInTime) {
     throw new Error(`Timed out after ${String(CONTEXT_CLOSE_TIMEOUT_MS)}ms closing Playwright BrowserContext.`);
   }
+}
+
+/**
+ * Races an async Playwright setup step (`launch`, `newContext`, `newPage`) against an optional
+ * AbortSignal. Necessary because calling `context.close()` while `context.newPage()` is still in
+ * flight can leave Playwright's `newPage()` promise permanently unsettled.
+ */
+async function raceWithSignal<T>(
+  operation: Promise<T>,
+  signal: AbortSignal | undefined,
+  fallbackMessage: string,
+): Promise<T> {
+  if (signal === undefined) {
+    return operation;
+  }
+  throwIfAborted(signal, fallbackMessage);
+
+  return new Promise<T>((resolveOp, rejectOp) => {
+    let settled = false;
+
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      rejectOp(createAbortError(signal, fallbackMessage));
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    operation.then(
+      (value) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolveOp(value);
+      },
+      (error: unknown) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        rejectOp(error);
+      },
+    );
+  });
 }
 
 async function runWithCleanup<T>(
@@ -251,26 +291,47 @@ export function createBrowserSession(): BrowserSession {
     contextOptions?: BrowserContextOptions,
     signal?: AbortSignal,
   ): Promise<T> {
-    if (isSignalAborted(signal)) {
-      throw createBrowserAbortError(signal);
-    }
+    throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
 
-    const browser = await getBrowser();
+    const browser = await raceWithSignal(getBrowser(), signal, BROWSER_ABORT_MESSAGE);
     if (closed) {
       throw new Error('Browser session was closed before creating a BrowserContext.');
     }
-    if (isSignalAborted(signal)) {
-      throw createBrowserAbortError(signal);
-    }
+    throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
 
-    const context =
-      contextOptions !== undefined ? await browser.newContext(contextOptions) : await browser.newContext();
+    const contextPromise =
+      contextOptions !== undefined ? browser.newContext(contextOptions) : browser.newContext();
+    let context: BrowserContext;
+    try {
+      context = await raceWithSignal(contextPromise, signal, BROWSER_ABORT_MESSAGE);
+    } catch (contextErr: unknown) {
+      if (isSignalAborted(signal)) {
+        void contextPromise.then(
+          (lateContext) =>
+            closeContextSafely(lateContext).catch((closeErr: unknown) => {
+              const detail = closeErr instanceof Error ? closeErr.message : String(closeErr);
+              if (!/target page, context or browser has been closed/i.test(detail)) {
+                process.stderr.write(
+                  `Warning: failed to close late BrowserContext after abort: ${sanitizeForTerminal(detail)}\n`,
+                );
+              }
+            }),
+          (lateErr: unknown) => {
+            const detail = lateErr instanceof Error ? lateErr.message : String(lateErr);
+            if (!/target page, context or browser has been closed/i.test(detail)) {
+              process.stderr.write(
+                `Warning: BrowserContext creation failed after abort: ${sanitizeForTerminal(detail)}\n`,
+              );
+            }
+          },
+        );
+      }
+      throw contextErr;
+    }
 
     if (closed || isSignalAborted(signal)) {
       await closeContextSafely(context);
-      if (isSignalAborted(signal)) {
-        throw createBrowserAbortError(signal);
-      }
+      throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
       throw new Error('Browser session was closed while creating a BrowserContext.');
     }
 
@@ -299,33 +360,38 @@ export function createBrowserSession(): BrowserSession {
 
     return runWithCleanup(
       async () => {
-        const page = await context.newPage();
-        page.setDefaultNavigationTimeout(DEFAULT_PAGE_TIMEOUT_MS);
-        page.setDefaultTimeout(DEFAULT_PAGE_TIMEOUT_MS);
-        attachDialogAutoDismiss(page);
+        try {
+          const page = await raceWithSignal(context.newPage(), signal, BROWSER_ABORT_MESSAGE);
+          page.setDefaultNavigationTimeout(DEFAULT_PAGE_TIMEOUT_MS);
+          page.setDefaultTimeout(DEFAULT_PAGE_TIMEOUT_MS);
+          attachDialogAutoDismiss(page);
 
-        // Guard against unexpected popups (`window.open` / `target="_blank"`) that could open
-        // unhandled alert dialogs and freeze context teardown.
-        context.on('page', (popupPage: Page) => {
-          if (popupPage === page) {
-            return;
-          }
-          attachDialogAutoDismiss(popupPage);
-          void popupPage.close().catch((popupError: unknown) => {
-            const detail = popupError instanceof Error ? popupError.message : String(popupError);
-            if (!/target page, context or browser has been closed/i.test(detail)) {
-              process.stderr.write(
-                `Warning: failed to close popup page: ${sanitizeForTerminal(detail)}\n`,
-              );
+          // Guard against unexpected popups (`window.open` / `target="_blank"`) that could open
+          // unhandled alert dialogs and freeze context teardown.
+          context.on('page', (popupPage: Page) => {
+            if (popupPage === page) {
+              return;
             }
+            attachDialogAutoDismiss(popupPage);
+            void popupPage.close().catch((popupError: unknown) => {
+              const detail = popupError instanceof Error ? popupError.message : String(popupError);
+              if (!/target page, context or browser has been closed/i.test(detail)) {
+                process.stderr.write(
+                  `Warning: failed to close popup page: ${sanitizeForTerminal(detail)}\n`,
+                );
+              }
+            });
           });
-        });
 
-        const result = await fn(page);
-        if (isSignalAborted(signal)) {
-          throw createBrowserAbortError(signal);
+          const result = await fn(page);
+          throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
+          return result;
+        } catch (pageErr: unknown) {
+          if (isSignalAborted(signal)) {
+            throw createAbortError(signal, BROWSER_ABORT_MESSAGE);
+          }
+          throw pageErr;
         }
-        return result;
       },
       async () => {
         signal?.removeEventListener('abort', onSignalAbort);
@@ -350,9 +416,7 @@ export async function withIsolatedPage<T>(
   fn: (page: Page) => Promise<T>,
   contextOptions?: BrowserContextOptions,
 ): Promise<T> {
-  if (ctx.signal?.aborted === true) {
-    throw createBrowserAbortError(ctx.signal);
-  }
+  throwIfAborted(ctx.signal, BROWSER_ABORT_MESSAGE);
 
   if (ctx.browserSession !== undefined) {
     return ctx.browserSession.withPage(fn, contextOptions, ctx.signal);

@@ -1,4 +1,5 @@
 import type { Page, Response, Route } from 'playwright';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   sanitizeForTerminal,
   sanitizeSingleLineForTerminal,
@@ -113,6 +114,9 @@ async function measureMobileHorizontalOverflow(
         try {
           await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
         } catch (navError: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw navError;
+          }
           const detail = navError instanceof Error ? navError.message : String(navError);
           highIssues.push(
             `${safeRoute} [mobile 390x844]: navigation failed (${sanitizeSingleLineForTerminal(detail)})`,
@@ -266,6 +270,9 @@ async function testApi503Resilience(
         );
       }
     } catch (navError: unknown) {
+      if (isSignalAborted(ctx.signal)) {
+        throw navError;
+      }
       const detail = navError instanceof Error ? navError.message : String(navError);
       if (!CLOSED_TARGET_RE.test(detail)) {
         highIssues.push(
@@ -306,6 +313,7 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
     const affectedRoutes = new Set<string>();
 
     for (const route of routes) {
+      throwIfAborted(ctx.signal, 'Mobile and network chaos check aborted.');
       const outcome = await measureMobileHorizontalOverflow(
         ctx,
         requirement.localUrl,
@@ -320,6 +328,7 @@ export const mobileAndNetworkChaosCheck: CheckPlugin = {
     }
 
     for (const route of chaosRoutes) {
+      throwIfAborted(ctx.signal, 'Mobile and network chaos check aborted.');
       const chaosCrashes = await testApi503Resilience(
         ctx,
         requirement.localUrl,

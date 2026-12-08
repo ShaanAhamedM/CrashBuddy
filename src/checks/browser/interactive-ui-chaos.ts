@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Locator, Page, Request, Response } from 'playwright';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   sanitizeForTerminal,
   sanitizeSingleLineForTerminal,
@@ -167,6 +168,9 @@ async function testRouteButtons(
       try {
         await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
       } catch (navError: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw navError;
+        }
         const detail = navError instanceof Error ? navError.message : String(navError);
         return {
           clicksAttempted: 0,
@@ -181,6 +185,7 @@ async function testRouteButtons(
       const testedSignatureSet = new Set<string>();
 
       for (let index = 0; clicksAttempted < MAX_BUTTONS_PER_PAGE; index += 1) {
+        throwIfAborted(ctx.signal, 'Interactive UI chaos check aborted.');
         const currentButtonCount = await page.locator('button').count();
         if (index >= currentButtonCount) {
           break;
@@ -207,6 +212,9 @@ async function testRouteButtons(
         try {
           await performRageClickOnButton(page, candidate, label);
         } catch (clickError: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw clickError;
+          }
           const detail = clickError instanceof Error ? clickError.message : String(clickError);
           if (!TRANSIENT_LOCATOR_ERROR_RE.test(detail)) {
             highIssues.push(
@@ -246,6 +254,9 @@ async function testRouteButtons(
             await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
             await waitForNetworkIdleBounded(page, 2_000);
           } catch (returnNavError: unknown) {
+            if (isSignalAborted(ctx.signal)) {
+              throw returnNavError;
+            }
             const detail =
               returnNavError instanceof Error ? returnNavError.message : String(returnNavError);
             highIssues.push(
@@ -291,6 +302,7 @@ export const interactiveUiChaosCheck: CheckPlugin = {
     let totalButtonsClicked = 0;
 
     for (const route of routes) {
+      throwIfAborted(ctx.signal, 'Interactive UI chaos check aborted.');
       const outcome = await testRouteButtons(ctx, requirement.localUrl, targetOrigin, route);
       totalButtonsClicked += outcome.clicksAttempted;
 

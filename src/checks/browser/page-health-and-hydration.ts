@@ -1,4 +1,5 @@
 import type { ConsoleMessage, Page, Request, Response } from 'playwright';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   sanitizeForTerminal,
   sanitizeSingleLineForTerminal,
@@ -224,6 +225,9 @@ async function auditSingleRouteHealth(
         });
         documentStatus = response?.status() ?? 0;
       } catch (navError: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw navError;
+        }
         const detail = navError instanceof Error ? navError.message : String(navError);
         return {
           route: safeRoute,
@@ -325,6 +329,7 @@ export const pageHealthAndHydrationCheck: CheckPlugin = {
     const reports: RouteHealthReport[] = [];
 
     for (const route of routes) {
+      throwIfAborted(ctx.signal, 'Page health and hydration check aborted.');
       const report = await auditSingleRouteHealth(ctx, requirement.localUrl, targetOrigin, route);
       reports.push(report);
     }
