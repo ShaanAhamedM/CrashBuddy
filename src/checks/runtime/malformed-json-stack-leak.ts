@@ -4,11 +4,9 @@ import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.j
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
+import { STACK_TRACE_MARKER_RE } from '../stack-trace.js';
 
 const CHECK_ID = 'chaos/malformed-json-stack-leak';
-
-const STACK_TRACE_MARKER_RE =
-  /\b(?:SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError|AggregateError)\b|node_modules[\\/]|[\\/]\.next[\\/]server[\\/]|webpack-internal:\/\/|(?:\r?\n|\\n)\s+at\s+(?:[^\r\n]+:\d+:\d+\)?|\S+\s+\((?:<anonymous>|native)\))/;
 
 const MUTATION_METHODS = ['POST', 'PUT', 'PATCH'] as const;
 

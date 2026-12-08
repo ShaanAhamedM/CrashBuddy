@@ -4,9 +4,6 @@ import type { CheckContext } from '../../types/check.js';
 import { materializeRoutePath } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 
-export const CAGE_STACK_TRACE_RE =
-  /\b(?:SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError|AggregateError)\b|node_modules[\\/]|[\\/]\.next[\\/]server[\\/]|webpack-internal:\/\/|(?:\r?\n|\\n)\s+at\s+(?:[^\r\n]+:\d+:\d+\)?|\S+\s+\((?:<anonymous>|native)\))/;
-
 /** Excludes admin/webhook routes from automated high-volume or chaos probing. */
 export function isExcludedCageSegment(urlPath: string): boolean {
   return urlPath.split('/').some((segment) => {

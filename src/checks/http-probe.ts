@@ -1,5 +1,6 @@
 import { createAbortError, throwIfAborted } from '../core/abort.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
+import { hasControlChar } from '../core/text-guards.js';
 import type { CheckContext, CheckResult } from '../types/check.js';
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
@@ -20,16 +21,6 @@ const BLOCKED_METADATA_HOSTS = new Set([
 ]);
 const URL_USERINFO_RE = /\b(https?:\/\/)([^/\s"'@]+)@/gi;
 const URL_QUERY_RE = /([?&])([^=&\s"'#]+)=([^&\s"'#]+)/g;
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function scrubUrlForError(rawUrl: string): string {
   const scrubbed = rawUrl

@@ -11,6 +11,7 @@ import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
 import { computeLaunchSurvivalVerdict, type LaunchVerdictTier } from './survival-score.js';
 import { sanitizeForTerminal, sanitizeLinesForTerminal } from './terminal-text.js';
+import { hasControlChar } from './text-guards.js';
 
 const SEVERITY_ORDER: readonly CheckSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
 const UNQUOTED_SHELL_ARG_RE = /^[A-Za-z0-9._/@:,-]+$/;
@@ -77,16 +78,6 @@ export interface JsonAuditReportPayload {
   readonly cageTelemetry?: CageTelemetrySummary;
   readonly discovery: SanitizedDiscoveryReport;
   readonly results: readonly CheckResult[];
-}
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function scrubReportText(value: string, auth?: AuthConfig): string {

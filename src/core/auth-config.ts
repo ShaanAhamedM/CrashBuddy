@@ -4,6 +4,7 @@ import { resolveSafeProbeUrl } from '../checks/http-probe.js';
 import { getFsErrorCode } from '../discovery/fs-utils.js';
 import type { AuthConfig, AuthIdentity } from '../types/auth.js';
 import { sanitizeForTerminal } from './terminal-text.js';
+import { hasControlChar } from './text-guards.js';
 
 const HTTP_HEADER_TOKEN_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -29,16 +30,6 @@ function hasDisallowedHeaderControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if ((code <= 0x1f && code !== 0x09) || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
       return true;
     }
   }

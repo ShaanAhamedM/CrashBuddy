@@ -28,9 +28,13 @@ function getErrnoCode(error: unknown): string | undefined {
   return undefined;
 }
 
-function resolveWithExistingAncestorRealpath(
+/**
+ * Canonicalizes `candidatePath` by resolving symlinks on its nearest existing ancestor
+ * and re-attaching any trailing non-existent segments.
+ */
+export function resolveWithExistingAncestorRealpath(
   candidatePath: string,
-  realpathSyncFn: typeof import('node:fs').realpathSync,
+  realpathSyncFn: (path: string) => string,
 ): string {
   const absPath = resolve(candidatePath);
   const pendingSegments: string[] = [];

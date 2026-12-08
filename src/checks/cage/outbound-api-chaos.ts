@@ -3,8 +3,8 @@ import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CageOutboundEvent } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, probeHttp, requireLocalUrl } from '../http-probe.js';
+import { STACK_TRACE_MARKER_RE } from '../stack-trace.js';
 import {
-  CAGE_STACK_TRACE_RE,
   selectCageApiGetTargets,
   selectCagePageTargets,
 } from './route-targets.js';
@@ -154,7 +154,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
               timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
               ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
             });
-            const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
+            const hasStackLeak = STACK_TRACE_MARKER_RE.test(res.bodyText);
             const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(preLogCursor) ?? [];
 
             const unhandledStatus = isUnhandledChaosStatus(res.status);
@@ -209,7 +209,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
           const delayEvents = cage
             .getOutboundEventsSince(beforeDelayCursor)
             .filter((ev) => ev.chaosMode === 'delay');
-          const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
+          const hasStackLeak = STACK_TRACE_MARKER_RE.test(res.bodyText);
           const unhandledStatus = isUnhandledChaosStatus(res.status);
           const unAbortedSlowCall = delayEvents.some(
             (ev) => !ev.aborted && ev.durationMs >= DELAY_HANG_THRESHOLD_MS,

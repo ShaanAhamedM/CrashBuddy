@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { isIPv4, isIPv6 } from 'node:net';
 import { Readable, Writable } from 'node:stream';
+import { hasControlChar } from '../core/text-guards.js';
 import type { CageChaosMode, CageControlState, CageTelemetryRecord } from '../types/cage.js';
 
 export type TelemetryEmitter = (record: CageTelemetryRecord) => void;
@@ -52,16 +53,6 @@ function getErrnoCode(error: unknown): string | undefined {
     return error.code;
   }
   return undefined;
-}
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function stripControlChars(value: string): string {

@@ -3,10 +3,10 @@ import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CageMetricsSample } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
-import { CAGE_STACK_TRACE_RE } from '../cage/route-targets.js';
 import { elapsedMs, materializeRoutePath, probeHttp } from '../http-probe.js';
 import { requireLoadTargetUrl } from '../load/local-guard.js';
 import { isRouteIgnored } from '../route-filter.js';
+import { STACK_TRACE_MARKER_RE } from '../stack-trace.js';
 
 const CHECK_ID = 'chaos/parser-and-redos-bombs';
 const MAX_MUTABLE_TARGETS = 8;
@@ -346,7 +346,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
           ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
 
-        const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
+        const hasStackLeak = STACK_TRACE_MARKER_RE.test(res.bodyText);
         if (res.status >= 500 || hasStackLeak) {
           const markers: string[] = [];
           if (res.status >= 500) {

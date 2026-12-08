@@ -29,6 +29,7 @@ import {
   type FixDossierRerunContext,
 } from '../core/format-dossier.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
+import { hasControlChar } from '../core/text-guards.js';
 import { discoverNextJsProject } from '../discovery/nextjs.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
 import type { AuthConfig } from '../types/auth.js';
@@ -159,16 +160,6 @@ export interface CrashTestMcpServerHooks {
   readonly onRequestStart?: () => void;
   readonly onRequestEnd?: () => void;
   readonly runAuditImpl?: (options: AuditRunOptions) => Promise<AuditRunResult>;
-}
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function scrubMcpText(text: string, auth?: AuthConfig): string {

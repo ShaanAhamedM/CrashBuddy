@@ -21,6 +21,7 @@ import { shouldFailCiGate } from './format-report.js';
 import { CheckRegistry } from './registry.js';
 import { runDiscoverySafely } from './run-discovery.js';
 import { sanitizeForTerminal } from './terminal-text.js';
+import { hasControlChar } from './text-guards.js';
 
 export interface AuditRunOptions {
   readonly targetDir: string;
@@ -51,16 +52,6 @@ export interface AuditRunResult {
   readonly launchGatePassed: boolean;
   readonly cleanupFailed: boolean;
   readonly durationMs: number;
-}
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function createAuditAbortError(signal: AbortSignal): Error {
@@ -347,7 +338,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     throwIfAuditAborted(signal);
 
     if (needsBrowserSession && effectiveUrl !== undefined) {
-      browserSession = createBrowserSession();
+      browserSession = createBrowserSession(options.auth);
     }
 
     const ctx: CheckContext = {

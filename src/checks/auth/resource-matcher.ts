@@ -1,4 +1,5 @@
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { hasControlChar } from '../../core/text-guards.js';
 import { compareOrdinal } from '../../discovery/fs-utils.js';
 
 const PREFERRED_COLLECTION_KEYS = ['data', 'items', 'results', 'records'] as const;
@@ -110,16 +111,6 @@ const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
 const HTML_DOC_TAG_RE = /<(?:!doctype\s+html|html)\b/i;
 const HTML_AUTH_GATE_RE =
   /<input[^>]+type=["']?password\b|\b(?:sign\s*in|log\s*in|unauthorized|forbidden|access\s+denied)\b/i;
-
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function isHtmlAuthGateDocument(trimmed: string): boolean {
   return (

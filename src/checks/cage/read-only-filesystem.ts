@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { resolve, sep } from 'node:path';
 import { isSignalAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
-import { getFsErrorCode } from '../../discovery/fs-utils.js';
+import { resolveWithExistingAncestorRealpath } from '../../harness/cage-fs-trap.js';
 import type { CageFsWriteViolation } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, parseHttpBaseUrl, probeHttp } from '../http-probe.js';
@@ -14,31 +14,6 @@ import {
 } from './route-targets.js';
 
 const CHECK_ID = 'cage/read-only-filesystem';
-const EXPECTED_REALPATH_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM']);
-
-function resolveCanonicalPath(candidatePath: string): string {
-  const absPath = resolve(candidatePath);
-  const pending: string[] = [];
-  let cursor = absPath;
-
-  for (;;) {
-    try {
-      const canonicalBase = realpathSync(cursor);
-      return pending.length > 0 ? resolve(canonicalBase, ...pending.reverse()) : canonicalBase;
-    } catch (error: unknown) {
-      const code = getFsErrorCode(error);
-      if (code !== undefined && !EXPECTED_REALPATH_CODES.has(code)) {
-        return absPath;
-      }
-      const parent = dirname(cursor);
-      if (parent === cursor) {
-        return absPath;
-      }
-      pending.push(relative(parent, cursor));
-      cursor = parent;
-    }
-  }
-}
 
 function isWithinPrefix(candidate: string, prefix: string): boolean {
   if (prefix === sep) {
@@ -59,13 +34,13 @@ export function isAllowedServerlessFsPath(targetPath: string, rootDir: string): 
   }
 
   const resolvedRoot = resolve(rootDir);
-  const canonicalRoot = resolveCanonicalPath(resolvedRoot);
+  const canonicalRoot = resolveWithExistingAncestorRealpath(resolvedRoot, realpathSync);
   const resolvedDotNext = resolve(resolvedRoot, '.next');
   const canonicalDotNext = resolve(canonicalRoot, '.next');
 
   const isRootedPath = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized);
   const absTarget = isRootedPath ? resolve(normalized) : resolve(resolvedRoot, normalized);
-  const canonicalTarget = resolveCanonicalPath(absTarget);
+  const canonicalTarget = resolveWithExistingAncestorRealpath(absTarget, realpathSync);
 
   if (
     isWithinPrefix(absTarget, resolvedDotNext) ||
@@ -76,11 +51,11 @@ export function isAllowedServerlessFsPath(targetPath: string, rootDir: string): 
 
   const allowedTempRoots = new Set<string>([
     resolve(tmpdir()),
-    resolveCanonicalPath(tmpdir()),
+    resolveWithExistingAncestorRealpath(tmpdir(), realpathSync),
   ]);
   if (process.platform !== 'win32') {
     allowedTempRoots.add(resolve('/tmp'));
-    allowedTempRoots.add(resolveCanonicalPath('/tmp'));
+    allowedTempRoots.add(resolveWithExistingAncestorRealpath('/tmp', realpathSync));
   }
 
   const rootEqualsTmp = Array.from(allowedTempRoots).some(
