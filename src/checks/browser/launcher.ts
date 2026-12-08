@@ -299,10 +299,10 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
     throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
 
     const browser = await raceWithSignal(getBrowser(), signal, BROWSER_ABORT_MESSAGE);
+    throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
     if (closed) {
       throw new Error('Browser session was closed before creating a BrowserContext.');
     }
-    throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
 
     const contextPromise =
       contextOptions !== undefined ? browser.newContext(contextOptions) : browser.newContext();

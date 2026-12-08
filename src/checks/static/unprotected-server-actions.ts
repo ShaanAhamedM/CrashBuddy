@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { isIdent, isPunct, tokenize, type Token } from '../../discovery/js-tokenizer.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
@@ -805,6 +806,7 @@ export const unprotectedServerActionsCheck: CheckPlugin = {
     const readErrors: string[] = [];
 
     for (const relPath of files) {
+      throwIfAborted(ctx.signal);
       let source: string;
       try {
         source = await readFile(join(ctx.discovery.rootDir, relPath), 'utf8');

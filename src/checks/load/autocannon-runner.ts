@@ -82,7 +82,8 @@ function stopAutocannonSafely(instance: autocannon.Instance | undefined): void {
 
 /**
  * Runs an autocannon HTTP burst against a validated same-origin target path with a strict
- * overall wall-clock watchdog that aborts and cleans up sockets if the run stalls.
+ * overall wall-clock watchdog. On stall or cancel the promise rejects immediately; autocannon itself
+ * tears down its sockets on its next sampling tick (about one second).
  */
 export async function runAutocannonBurst(
   options: AutocannonBurstOptions,
