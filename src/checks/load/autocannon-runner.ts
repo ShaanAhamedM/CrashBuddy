@@ -1,4 +1,5 @@
 import autocannon from 'autocannon';
+import { isSignalAborted } from '../../core/abort.js';
 import { resolveSafeProbeUrl } from '../http-probe.js';
 
 export type AutocannonHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -116,7 +117,7 @@ export async function runAutocannonBurst(
   const overallTimeoutMs = options.overallTimeoutMs ?? defaultOverallMs;
   validatePositiveFinite(overallTimeoutMs, 'overallTimeoutMs');
 
-  if (options.signal?.aborted === true) {
+  if (isSignalAborted(options.signal)) {
     throw new Error('Autocannon burst aborted before start.');
   }
 

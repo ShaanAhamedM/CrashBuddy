@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { isIdent, isPunct, tokenize, type Token } from '../../discovery/js-tokenizer.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
@@ -304,10 +305,13 @@ async function fireSynchronizedBurst(
   path: string,
   body: string,
   concurrency: number,
+  signal?: AbortSignal,
 ): Promise<{
   readonly responses: readonly HttpProbeResponse[];
   readonly errors: readonly string[];
 }> {
+  throwIfAborted(signal, 'Double-spend race check aborted.');
+
   let releaseGate: () => void = () => {
     // Assigned synchronously inside Promise executor.
   };
@@ -317,12 +321,14 @@ async function fireSynchronizedBurst(
 
   const tasks = Array.from({ length: concurrency }, async () => {
     await gate;
+    throwIfAborted(signal, 'Double-spend race check aborted.');
     return probeHttp({
       baseUrl,
       path,
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body,
+      ...(signal !== undefined ? { signal } : {}),
     });
   });
 
@@ -330,6 +336,8 @@ async function fireSynchronizedBurst(
   releaseGate();
 
   const settled = await Promise.allSettled(tasks);
+  throwIfAborted(signal, 'Double-spend race check aborted.');
+
   const responses: HttpProbeResponse[] = [];
   const errors: string[] = [];
 
@@ -403,6 +411,7 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
       const warnings: string[] = [];
 
       for (const target of targets) {
+        throwIfAborted(ctx.signal, 'Double-spend race check aborted.');
         const safePath = sanitizeForTerminal(target.urlPath);
         try {
           const { body, readWarning } = await buildTransactionalPayload(
@@ -422,6 +431,7 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
             target.urlPath,
             body,
             concurrency,
+            ctx.signal,
           );
 
           if (burst.errors.length > 0 && burst.responses.length === 0) {
@@ -439,13 +449,16 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
             continue;
           }
 
+          throwIfAborted(ctx.signal, 'Double-spend race check aborted.');
           const followUp = await probeHttp({
             baseUrl: req.localUrl,
             path: target.urlPath,
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
+          throwIfAborted(ctx.signal, 'Double-spend race check aborted.');
 
           const assessment = assessRaceResponses({
             burstResponses: burst.responses,
@@ -463,6 +476,9 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
             );
           }
         } catch (error: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw error;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           probeErrors.push(`POST ${safePath}: ${sanitizeForTerminal(detail)}`);
         }

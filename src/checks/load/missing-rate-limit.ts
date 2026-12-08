@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, materializeRoutePath, probeHttp } from '../http-probe.js';
@@ -134,6 +135,7 @@ export function createMissingRateLimitCheck(
       const probeErrors: string[] = [];
 
       for (const urlPath of targets) {
+        throwIfAborted(ctx.signal, 'Missing rate-limit check aborted.');
         const safePath = sanitizeForTerminal(urlPath);
         try {
           const metrics = await runAutocannonBurst({
@@ -145,15 +147,19 @@ export function createMissingRateLimitCheck(
             connections,
             amount,
             timeoutSeconds,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
 
+          throwIfAborted(ctx.signal, 'Missing rate-limit check aborted.');
           const followUp = await probeHttp({
             baseUrl: req.localUrl,
             path: urlPath,
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: AUTH_PROBE_BODY,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
+          throwIfAborted(ctx.signal, 'Missing rate-limit check aborted.');
 
           const total5xx = metrics.status5xx + (followUp.status >= 500 ? 1 : 0);
           if (total5xx > 0) {
@@ -190,6 +196,9 @@ export function createMissingRateLimitCheck(
             affectedTargets.push(safePath);
           }
         } catch (error: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw error;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           probeErrors.push(`POST ${safePath}: ${sanitizeForTerminal(detail)}`);
         }

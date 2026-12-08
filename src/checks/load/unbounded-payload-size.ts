@@ -1,5 +1,6 @@
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import { createAbortError, isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
@@ -60,7 +61,14 @@ async function sendOversizedPayload(options: {
   readonly method: string;
   readonly payloadBytes: number;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
 }): Promise<PayloadProbeResult> {
+  if (isSignalAborted(options.signal)) {
+    return Promise.reject(
+      createAbortError(options.signal, 'Oversized payload request aborted.'),
+    );
+  }
+
   const targetUrl = resolveSafeProbeUrl(options.baseUrl, options.path);
   const requestFn = targetUrl.protocol === 'https:' ? httpsRequest : httpRequest;
 
@@ -69,11 +77,12 @@ async function sendOversizedPayload(options: {
     let stopWriting = false;
     let writingStarted = false;
     let responseReceived = false;
+    let activeRes: IncomingMessage | undefined;
     let pendingWriteErrorTimer: NodeJS.Timeout | undefined;
     let continueFallbackTimer: NodeJS.Timeout | undefined;
     let overallTimer: NodeJS.Timeout | undefined;
 
-    const clearAllTimers = (): void => {
+    const cleanup = (): void => {
       if (pendingWriteErrorTimer !== undefined) {
         clearTimeout(pendingWriteErrorTimer);
         pendingWriteErrorTimer = undefined;
@@ -86,6 +95,9 @@ async function sendOversizedPayload(options: {
         clearTimeout(overallTimer);
         overallTimer = undefined;
       }
+      options.signal?.removeEventListener('abort', onSignalAbort);
+      req.removeListener('continue', startWriting);
+      req.removeListener('drain', writeNextChunk);
     };
 
     const finishError = (err: unknown): void => {
@@ -94,8 +106,12 @@ async function sendOversizedPayload(options: {
       }
       settled = true;
       stopWriting = true;
-      clearAllTimers();
+      cleanup();
+      activeRes?.destroy();
       req.destroy();
+      if (req.socket !== null && !req.socket.destroyed) {
+        req.socket.destroy();
+      }
       reject(err instanceof Error ? err : new Error(String(err)));
     };
 
@@ -105,10 +121,14 @@ async function sendOversizedPayload(options: {
       }
       settled = true;
       stopWriting = true;
-      clearAllTimers();
-      res?.destroy();
+      cleanup();
+      (res ?? activeRes)?.destroy();
       req.destroy();
       resolve(result);
+    };
+
+    const onSignalAbort = (): void => {
+      finishError(createAbortError(options.signal, 'Oversized payload request aborted.'));
     };
 
     const req = requestFn(
@@ -124,6 +144,11 @@ async function sendOversizedPayload(options: {
         },
       },
       (res: IncomingMessage) => {
+        activeRes = res;
+        if (settled) {
+          res.destroy();
+          return;
+        }
         responseReceived = true;
         stopWriting = true;
         if (continueFallbackTimer !== undefined) {
@@ -272,6 +297,7 @@ async function sendOversizedPayload(options: {
     };
 
     req.once('continue', startWriting);
+    options.signal?.addEventListener('abort', onSignalAbort, { once: true });
 
     // Per RFC 9110 §10.1.1, clients sending `Expect: 100-continue` must not wait indefinitely
     // if a server/proxy omits `100 Continue`; proceed with streaming after a brief grace window.
@@ -345,6 +371,7 @@ export function createUnboundedPayloadSizeCheck(
       const sizeLabel = formatMegabytes(payloadBytes);
 
       for (const target of targets) {
+        throwIfAborted(ctx.signal, 'Unbounded payload size check aborted.');
         const safeTarget = `${target.method} ${sanitizeForTerminal(target.urlPath)}`;
         try {
           const result = await sendOversizedPayload({
@@ -353,7 +380,9 @@ export function createUnboundedPayloadSizeCheck(
             method: target.method,
             payloadBytes,
             timeoutMs,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
+          throwIfAborted(ctx.signal, 'Unbounded payload size check aborted.');
 
           if (result.status >= 200 && result.status < 300) {
             findings.push(
@@ -372,6 +401,9 @@ export function createUnboundedPayloadSizeCheck(
             affectedTargets.push(safeTarget);
           }
         } catch (error: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw error;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           probeErrors.push(`${safeTarget}: ${sanitizeForTerminal(detail)}`);
         }

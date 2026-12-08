@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { isDynamicUrl } from '../../discovery/route-parser.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
@@ -137,6 +138,7 @@ export function createApiLoadStabilityCheck(
       const failureReasons: string[] = [];
 
       for (const urlPath of targets) {
+        throwIfAborted(ctx.signal, 'API load stability check aborted.');
         const safePath = sanitizeForTerminal(urlPath);
         try {
           const metrics = await runAutocannonBurst({
@@ -146,6 +148,7 @@ export function createApiLoadStabilityCheck(
             connections,
             durationSeconds,
             timeoutSeconds,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
 
           metricLines.push(formatMetricsSummary(urlPath, metrics));
@@ -162,11 +165,16 @@ export function createApiLoadStabilityCheck(
             );
           }
         } catch (error: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw error;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           failedTargets.add(safePath);
           failureReasons.push(`GET ${safePath} failed: ${sanitizeForTerminal(detail)}`);
         }
       }
+
+      throwIfAborted(ctx.signal, 'API load stability check aborted.');
 
       const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(logCursor) ?? [];
       if (newCrashes.length > 0) {
