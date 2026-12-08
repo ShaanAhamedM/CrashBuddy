@@ -62,9 +62,10 @@ function isPidAlive(pid: number): boolean {
 
 async function runCliSubprocess(
   args: readonly string[],
+  entryPath: string = DIST_CLI_PATH,
 ): Promise<{ readonly exitCode: number | null; readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolveRun, rejectRun) => {
-    const child = spawn(process.execPath, [DIST_CLI_PATH, ...args], {
+    const child = spawn(process.execPath, [entryPath, ...args], {
       cwd: ROOT_DIR,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -937,4 +938,20 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
     expect(fatalCredUrl.stderr).not.toContain('cli_fatal_secret_pw_999');
     expect(fatalCredUrl.stderr).not.toContain('cli_fatal_qp_888');
   }, 25_000);
+
+  it('prints the CLI version and exits 0 for both dist/cli.js --version and extensionless dist/cli --version', async () => {
+    const pkg = parseJsonRecord(await readFile(resolve(ROOT_DIR, 'package.json'), 'utf8'));
+    expect(typeof pkg['version']).toBe('string');
+    const expectedVersion = String(pkg['version']);
+
+    const withExtension = await runCliSubprocess(['--version'], join('dist', 'cli.js'));
+    expect(withExtension.exitCode).toBe(0);
+    expect(withExtension.stdout.trim()).toBe(expectedVersion);
+    expect(withExtension.stderr).toBe('');
+
+    const extensionless = await runCliSubprocess(['--version'], join('dist', 'cli'));
+    expect(extensionless.exitCode).toBe(0);
+    expect(extensionless.stdout.trim()).toBe(expectedVersion);
+    expect(extensionless.stderr).toBe('');
+  });
 });
