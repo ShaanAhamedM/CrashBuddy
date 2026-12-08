@@ -159,4 +159,67 @@ describe('ServerLogSpy', () => {
     expect(spy.getLines()).toEqual([]);
     expect(spy.getStderr()).toEqual([]);
   });
+
+  it('tracks monotonic cursors and returns new lines/crashes accurately across ring-buffer wraparound and clear', () => {
+    const spy = new ServerLogSpy(4);
+    expect(spy.getCursor()).toBe(0);
+    expect(spy.getLinesSince(0)).toEqual([]);
+    expect(spy.getCrashIndicatorsSince(0)).toEqual([]);
+
+    // Fill the ring buffer past capacity with saturated crash lines so length stays stuck at 4.
+    for (let i = 0; i < 6; i += 1) {
+      spy.push('stderr', `TypeError: early crash ${i}\n`);
+    }
+    expect(spy.getLines()).toHaveLength(4);
+    expect(spy.getCrashIndicators()).toHaveLength(4);
+
+    const saturatedCursor = spy.getCursor();
+    expect(saturatedCursor).toBe(6);
+    expect(spy.getLinesSince(saturatedCursor)).toEqual([]);
+    expect(spy.getCrashIndicatorsSince(saturatedCursor)).toEqual([]);
+
+    // Push a benign line and a new crash line while wrapped: buffer length stays 4,
+    // yet cursor queries must return ONLY the newly added entries.
+    spy.push('stdout', 'GET /api/health 200\n');
+    spy.push('stderr', 'ReferenceError: post-wrap crash\n');
+    expect(spy.getLines()).toHaveLength(4);
+    expect(spy.getCursor()).toBe(8);
+    expect(spy.getLinesSince(saturatedCursor).map((entry) => entry.line)).toEqual([
+      'GET /api/health 200',
+      'ReferenceError: post-wrap crash',
+    ]);
+    expect(spy.getCrashIndicatorsSince(saturatedCursor).map((entry) => entry.line)).toEqual([
+      'ReferenceError: post-wrap crash',
+    ]);
+
+    // When more than maxLines arrive after a cursor, return all currently retained entries.
+    const olderCursor = spy.getCursor();
+    for (let i = 0; i < 7; i += 1) {
+      spy.push('stderr', i === 5 ? 'SyntaxError: retained after full wrap\n' : `info-${i}\n`);
+    }
+    expect(spy.getLinesSince(olderCursor).map((entry) => entry.line)).toEqual([
+      'info-3',
+      'info-4',
+      'SyntaxError: retained after full wrap',
+      'info-6',
+    ]);
+    expect(spy.getCrashIndicatorsSince(olderCursor).map((entry) => entry.line)).toEqual([
+      'SyntaxError: retained after full wrap',
+    ]);
+
+    // Edge cursors: negative returns all retained; NaN or future cursor returns empty.
+    expect(spy.getLinesSince(-5)).toHaveLength(4);
+    expect(spy.getLinesSince(Number.NaN)).toEqual([]);
+    expect(spy.getLinesSince(spy.getCursor() + 10)).toEqual([]);
+
+    // Monotonicity across clear(): cursor captured before clear still sees post-clear lines.
+    const preClearCursor = spy.getCursor();
+    spy.clear();
+    expect(spy.getCursor()).toBe(preClearCursor);
+    expect(spy.getLinesSince(preClearCursor)).toEqual([]);
+    spy.push('stderr', 'TypeError: after clear\n');
+    expect(spy.getCrashIndicatorsSince(preClearCursor).map((entry) => entry.line)).toEqual([
+      'TypeError: after clear',
+    ]);
+  });
 });

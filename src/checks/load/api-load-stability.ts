@@ -131,7 +131,7 @@ export function createApiLoadStabilityCheck(
         };
       }
 
-      const baselineCrashes = new Set(ctx.serverLogs?.getCrashIndicators() ?? []);
+      const logCursor = ctx.serverLogs?.getCursor() ?? 0;
       const metricLines: string[] = [];
       const failedTargets = new Set<string>();
       const failureReasons: string[] = [];
@@ -168,9 +168,7 @@ export function createApiLoadStabilityCheck(
         }
       }
 
-      const newCrashes = (ctx.serverLogs?.getCrashIndicators() ?? []).filter(
-        (entry) => !baselineCrashes.has(entry),
-      );
+      const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(logCursor) ?? [];
       if (newCrashes.length > 0) {
         const preview = newCrashes
           .slice(0, 3)

@@ -130,7 +130,6 @@ export const outboundApiChaosCheck: CheckPlugin = {
 
     const failures: string[] = [];
     const affectedRoutes = new Set<string>();
-    const baselineCrashes = new Set(ctx.serverLogs?.getCrashIndicators() ?? []);
 
     try {
       for (const outageMode of ['status-503', 'status-429'] as const) {
@@ -144,7 +143,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
             throw new Error('Outbound API chaos check aborted.');
           }
           const safeRoute = sanitizeForTerminal(route.routePath);
-          const preCrashCount = ctx.serverLogs?.getCrashIndicators().length ?? 0;
+          const preLogCursor = ctx.serverLogs?.getCursor() ?? 0;
 
           try {
             const res = await probeHttp({
@@ -154,9 +153,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
               timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
             });
             const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
-            const newCrashes = (ctx.serverLogs?.getCrashIndicators() ?? [])
-              .slice(preCrashCount)
-              .filter((entry) => !baselineCrashes.has(entry));
+            const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(preLogCursor) ?? [];
 
             const unhandledStatus = isUnhandledChaosStatus(res.status);
             if (unhandledStatus || hasStackLeak || newCrashes.length > 0) {

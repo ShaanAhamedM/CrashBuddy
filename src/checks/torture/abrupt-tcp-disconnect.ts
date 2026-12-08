@@ -155,10 +155,9 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
       };
     }
 
-    // Snapshot entry identities rather than array length so ServerLogSpy ring-buffer wraparound
+    // Capture a monotonic log cursor so ServerLogSpy ring-buffer wraparound
     // at capacity (2,000 lines) never drops newly emitted post-disconnect crash logs.
-    const baselineEntries = new Set(ctx.serverLogs?.getLines() ?? []);
-    const baselineCrashes = new Set(ctx.serverLogs?.getCrashIndicators() ?? []);
+    const logCursor = ctx.serverLogs?.getCursor() ?? 0;
     const socketErrors: string[] = [];
     const openedSockets: RawSocket[] = [];
     let disconnectedCount = 0;
@@ -260,15 +259,11 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
       livenessFailure = `GET ${sanitizeForTerminal(livenessPath)} failed after abrupt disconnects (${sanitizeForTerminal(detail)})`;
     }
 
-    const newLines = (ctx.serverLogs?.getLines() ?? []).filter(
-      (entry) => !baselineEntries.has(entry),
-    );
+    const newLines = ctx.serverLogs?.getLinesSince(logCursor) ?? [];
     const matchingNewLines = newLines.filter((entry) =>
       DISCONNECT_CRASH_RE.test(sanitizeForTerminal(entry.line)),
     );
-    const newCrashIndicators = (ctx.serverLogs?.getCrashIndicators() ?? []).filter(
-      (entry) => !baselineCrashes.has(entry),
-    );
+    const newCrashIndicators = ctx.serverLogs?.getCrashIndicatorsSince(logCursor) ?? [];
     const combinedCrashLines = Array.from(
       new Set([...matchingNewLines, ...newCrashIndicators].map((e) => sanitizeForTerminal(e.line))),
     );

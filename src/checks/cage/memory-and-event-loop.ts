@@ -227,7 +227,7 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
     const cage = ctx.cage;
     await cage.setChaosMode({ mode: 'passthrough' });
 
-    const baselineCrashes = new Set(ctx.serverLogs?.getCrashIndicators() ?? []);
+    const logCursor = ctx.serverLogs?.getCursor() ?? 0;
     let waveCrashed = false;
     let waveCrashDetail: string | undefined;
 
@@ -302,9 +302,7 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
         probeError instanceof Error ? probeError.message : String(probeError);
     }
 
-    const newCrashes = (ctx.serverLogs?.getCrashIndicators() ?? []).filter(
-      (entry) => !baselineCrashes.has(entry),
-    );
+    const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(logCursor) ?? [];
     const oomLogHit = newCrashes.find((entry) => OOM_LOG_RE.test(entry.line));
 
     const analysis = analyzeCageMemoryWave({

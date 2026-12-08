@@ -38,6 +38,7 @@ export class ServerLogSpy {
   private readonly entries: Array<ServerLogEntry | undefined>;
   private head = 0;
   private count = 0;
+  private totalLinesSeen = 0;
 
   private readonly pending: Record<LogStream, string> = {
     stdout: '',
@@ -108,11 +109,24 @@ export class ServerLogSpy {
     }
   }
 
-  /** Returns all captured log entries in chronological order. */
-  public getLines(): readonly ServerLogEntry[] {
-    const result: ServerLogEntry[] = [];
+  /**
+   * Returns a monotonically increasing total-lines-seen cursor that stays accurate
+   * across ring-buffer wraparound and buffer clears.
+   */
+  public getCursor(): number {
+    return this.totalLinesSeen;
+  }
+
+  /** Returns all retained log entries appended strictly after `cursor`, in chronological order. */
+  public getLinesSince(cursor: number): readonly ServerLogEntry[] {
+    if (this.count === 0 || Number.isNaN(cursor) || cursor >= this.totalLinesSeen) {
+      return [];
+    }
+    const oldestSeq = this.totalLinesSeen - this.count + 1;
+    const skip = cursor < oldestSeq ? 0 : Math.floor(cursor) - oldestSeq + 1;
     const start = this.count < this.maxLines ? 0 : this.head;
-    for (let i = 0; i < this.count; i += 1) {
+    const result: ServerLogEntry[] = [];
+    for (let i = skip; i < this.count; i += 1) {
       const idx = (start + i) % this.maxLines;
       const entry = this.entries[idx];
       if (entry !== undefined) {
@@ -122,6 +136,18 @@ export class ServerLogSpy {
     return result;
   }
 
+  /** Returns retained crash-indicator log entries appended strictly after `cursor`. */
+  public getCrashIndicatorsSince(cursor: number): readonly ServerLogEntry[] {
+    return this.getLinesSince(cursor).filter((entry) =>
+      CRASH_INDICATOR_RE.test(stripAnsi(entry.line)),
+    );
+  }
+
+  /** Returns all captured log entries in chronological order. */
+  public getLines(): readonly ServerLogEntry[] {
+    return this.getLinesSince(0);
+  }
+
   /** Returns all captured stderr entries in chronological order. */
   public getStderr(): readonly ServerLogEntry[] {
     return this.getLines().filter((entry) => entry.stream === 'stderr');
@@ -129,10 +155,10 @@ export class ServerLogSpy {
 
   /** Returns log entries matching runtime error or stack-trace crash indicators. */
   public getCrashIndicators(): readonly ServerLogEntry[] {
-    return this.getLines().filter((entry) => CRASH_INDICATOR_RE.test(stripAnsi(entry.line)));
+    return this.getCrashIndicatorsSince(0);
   }
 
-  /** Clears all captured log entries and partial stream buffers. */
+  /** Clears all captured log entries and partial stream buffers while preserving monotonic cursors. */
   public clear(): void {
     this.entries.fill(undefined);
     this.head = 0;
@@ -212,6 +238,7 @@ export class ServerLogSpy {
     };
     this.entries[this.head] = entry;
     this.head = (this.head + 1) % this.maxLines;
+    this.totalLinesSeen += 1;
     if (this.count < this.maxLines) {
       this.count += 1;
     }
