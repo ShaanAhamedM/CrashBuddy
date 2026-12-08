@@ -4,7 +4,7 @@ import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.j
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
-import { STACK_TRACE_MARKER_RE } from '../stack-trace.js';
+import { STACK_TRACE_MARKER_RE, STRONG_STACK_TRACE_MARKER_RE } from '../stack-trace.js';
 
 const CHECK_ID = 'chaos/malformed-json-stack-leak';
 
@@ -68,7 +68,8 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
       };
     }
 
-    const failures: string[] = [];
+    const highFailures: string[] = [];
+    const nameOnlyFailures: string[] = [];
     const affectedTargets: string[] = [];
     const probeErrors: string[] = [];
 
@@ -86,16 +87,22 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
         });
         throwIfAborted(ctx.signal, 'Malformed JSON stack-leak check aborted.');
 
-        const hasStackLeak = STACK_TRACE_MARKER_RE.test(res.bodyText);
-        if (res.status >= 500 || hasStackLeak) {
+        const hasStrongStackLeak = STRONG_STACK_TRACE_MARKER_RE.test(res.bodyText);
+        const hasNameOnlyLeak = !hasStrongStackLeak && STACK_TRACE_MARKER_RE.test(res.bodyText);
+        if (res.status >= 500 || hasStrongStackLeak) {
           const reasons: string[] = [];
           if (res.status >= 500) {
             reasons.push(`HTTP ${res.status}`);
           }
-          if (hasStackLeak) {
+          if (hasStrongStackLeak) {
             reasons.push('stack trace markers in body');
+          } else if (hasNameOnlyLeak) {
+            reasons.push('error class name in body');
           }
-          failures.push(`${safeTarget} (${reasons.join(' + ')})`);
+          highFailures.push(`${safeTarget} (${reasons.join(' + ')})`);
+          affectedTargets.push(safeTarget);
+        } else if (hasNameOnlyLeak) {
+          nameOnlyFailures.push(`${safeTarget} (error class name in body)`);
           affectedTargets.push(safeTarget);
         }
       } catch (error: unknown) {
@@ -107,13 +114,14 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
       }
     }
 
-    if (failures.length > 0) {
+    if (highFailures.length > 0) {
+      const allFailures = [...highFailures, ...nameOnlyFailures];
       return {
         id: CHECK_ID,
         passed: false,
         severity: 'high',
-        summary: `${failures.length} API route(s) crashed with 5xx or leaked stack trace details on malformed JSON.`,
-        evidence: failures.join('; '),
+        summary: `${allFailures.length} API route(s) crashed with 5xx or leaked stack trace details on malformed JSON.`,
+        evidence: allFailures.join('; '),
         affectedTarget: affectedTargets.join(', '),
         fixHint:
           'Wrap request.json() and input validation in structured try/catch handlers returning HTTP 400 with safe error messages—never expose error.stack in responses.',
@@ -127,8 +135,23 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
         passed: false,
         severity: 'high',
         summary: `Failed to probe ${probeErrors.length} of ${targets.length} API route(s) with malformed JSON.`,
-        evidence: probeErrors.join('; '),
+        evidence: [...probeErrors, ...nameOnlyFailures].join('; '),
+        ...(affectedTargets.length > 0 ? { affectedTarget: affectedTargets.join(', ') } : {}),
         fixHint: 'Verify the target server is reachable and accepting API requests.',
+        durationMs: elapsedMs(startedAt),
+      };
+    }
+
+    if (nameOnlyFailures.length > 0) {
+      return {
+        id: CHECK_ID,
+        passed: false,
+        severity: 'medium',
+        summary: `${nameOnlyFailures.length} API route(s) leaked error class names on malformed JSON.`,
+        evidence: nameOnlyFailures.join('; '),
+        affectedTarget: affectedTargets.join(', '),
+        fixHint:
+          'Return a generic HTTP 400 validation message on malformed JSON instead of raw error names (such as SyntaxError or TypeError), because the error class name leaks implementation details.',
         durationMs: elapsedMs(startedAt),
       };
     }

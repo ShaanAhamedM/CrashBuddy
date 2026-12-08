@@ -6,6 +6,7 @@ import { failOpenProxyBypassCheck } from '../src/checks/runtime/fail-open-proxy-
 import { malformedJsonStackLeakCheck } from '../src/checks/runtime/malformed-json-stack-leak.js';
 import { openAdminRoutesCheck } from '../src/checks/runtime/open-admin-routes.js';
 import { unverifiedWebhooksCheck } from '../src/checks/runtime/unverified-webhooks.js';
+import { STACK_TRACE_MARKER_RE, STRONG_STACK_TRACE_MARKER_RE } from '../src/checks/stack-trace.js';
 import { CheckRegistry } from '../src/core/registry.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import { startNextJsServer, type NextJsServerHandle } from '../src/harness/nextjs-server.js';
@@ -65,13 +66,18 @@ describe('runtime checks without a running server (--no-server)', () => {
 });
 
 describe('runtime check regression tests against isolated mock servers', () => {
-  it('open-admin-routes materializes /admin/[id], catches 201/204, ignores /admin/login, and honors ignoredRoutes', async () => {
+  it('open-admin-routes materializes /admin/[id], catches 204, skips unsafe POST without probing, ignores /admin/login, and honors ignoredRoutes', async () => {
     const probedPaths: string[] = [];
     const { url } = await startMockServer((req, res) => {
       probedPaths.push(`${req.method ?? 'GET'} ${req.url ?? ''}`);
       if (req.url === '/admin/1') {
         res.writeHead(200);
         res.end('admin item');
+        return;
+      }
+      if (req.url === '/api/admin/empty' && req.method === 'GET') {
+        res.writeHead(204);
+        res.end();
         return;
       }
       if (req.url === '/api/admin/audit' && req.method === 'POST') {
@@ -91,7 +97,7 @@ describe('runtime check regression tests against isolated mock servers', () => {
     const ctx: CheckContext = {
       targetPath: '/tmp/app',
       localUrl: url,
-      discoveredRoutes: ['/admin/[id]', '/admin/login', '/api/admin/audit', '/api/admin/ignored'],
+      discoveredRoutes: ['/admin/[id]', '/admin/login', '/api/admin/empty', '/api/admin/audit', '/api/admin/ignored'],
       ignoredRoutes: ['/api/admin/ignored'],
       discovery: makeDiscovery('/tmp/app', {
         pageRoutes: [
@@ -99,6 +105,7 @@ describe('runtime check regression tests against isolated mock servers', () => {
           { urlPath: '/admin/login', filePath: 'app/admin/login/page.tsx', router: 'app', isDynamic: false },
         ],
         apiRoutes: [
+          { urlPath: '/api/admin/empty', filePath: 'app/api/admin/empty/route.ts', router: 'app', methods: ['GET'] },
           { urlPath: '/api/admin/audit', filePath: 'app/api/admin/audit/route.ts', router: 'app', methods: ['POST'] },
           { urlPath: '/api/admin/ignored', filePath: 'app/api/admin/ignored/route.ts', router: 'app', methods: ['GET'] },
         ],
@@ -108,10 +115,120 @@ describe('runtime check regression tests against isolated mock servers', () => {
     const result = await openAdminRoutesCheck.run(ctx);
     expect(result.passed).toBe(false);
     expect(result.severity).toBe('critical');
-    expect(probedPaths).toEqual(['GET /admin/1', 'POST /api/admin/audit']);
+    expect(probedPaths).toEqual(['GET /admin/1', 'GET /api/admin/empty']);
     expect(result.evidence).toContain('GET /admin/1 -> HTTP 200');
-    expect(result.evidence).toContain('POST /api/admin/audit -> HTTP 201');
+    expect(result.evidence).toContain('GET /api/admin/empty -> HTTP 204');
+    expect(result.evidence).toContain('not probed (no safe method): POST /api/admin/audit');
+    expect(result.affectedTarget).not.toContain('/api/admin/audit');
     expect(result.evidence).not.toContain('/admin/login');
+  });
+
+  it('open-admin-routes never sends DELETE/POST/PUT/PATCH, probes HEAD where present, and passes soft-200 HTML sign-in pages without admin data', async () => {
+    const receivedRequests: string[] = [];
+    const { url } = await startMockServer((req, res) => {
+      receivedRequests.push(`${req.method ?? ''} ${req.url ?? ''}`);
+      if (req.url === '/admin') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(
+          '<!DOCTYPE html><html><body><h1>Admin Portal</h1><form><input type="email" /><input type="password" name="pw" /><button>Continue</button></form></body></html>',
+        );
+        return;
+      }
+      if (req.url === '/admin/magic') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<html><body><h2>Please sign in</h2><form><input type="email" /><button>Log in</button></form></body></html>');
+        return;
+      }
+      if (req.url === '/api/admin/ping' && req.method === 'HEAD') {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      // If any unsafe method were ever sent, return 200 so a bug would loudly surface.
+      res.writeHead(200);
+      res.end('mutated!');
+    });
+
+    const passCtx: CheckContext = {
+      targetPath: '/tmp/app',
+      localUrl: url,
+      discoveredRoutes: ['/admin', '/admin/magic', '/api/admin/users/[id]', '/api/admin/sync', '/api/admin/ping'],
+      discovery: makeDiscovery('/tmp/app', {
+        pageRoutes: [
+          { urlPath: '/admin', filePath: 'app/admin/page.tsx', router: 'app', isDynamic: false },
+          { urlPath: '/admin/magic', filePath: 'app/admin/magic/page.tsx', router: 'app', isDynamic: false },
+        ],
+        apiRoutes: [
+          {
+            urlPath: '/api/admin/users/[id]',
+            filePath: 'app/api/admin/users/[id]/route.ts',
+            router: 'app',
+            methods: ['DELETE', 'PUT', 'PATCH'],
+          },
+          {
+            urlPath: '/api/admin/sync',
+            filePath: 'app/api/admin/sync/route.ts',
+            router: 'app',
+            methods: ['POST'],
+          },
+          {
+            urlPath: '/api/admin/ping',
+            filePath: 'app/api/admin/ping/route.ts',
+            router: 'app',
+            methods: ['HEAD'],
+          },
+        ],
+      }),
+    };
+
+    const passResult = await openAdminRoutesCheck.run(passCtx);
+    expect(passResult.passed).toBe(true);
+    expect(passResult.severity).toBe('info');
+    expect(receivedRequests).toEqual(['GET /admin', 'GET /admin/magic', 'HEAD /api/admin/ping']);
+    expect(passResult.evidence).toContain('sign-in page served with 200');
+    expect(passResult.evidence).toContain('not probed (no safe method): DELETE /api/admin/users/[id]');
+    expect(passResult.evidence).toContain('not probed (no safe method): PUT /api/admin/users/[id]');
+    expect(passResult.evidence).toContain('not probed (no safe method): PATCH /api/admin/users/[id]');
+    expect(passResult.evidence).toContain('not probed (no safe method): POST /api/admin/sync');
+
+    // Also verify when ONLY non-safe admin API routes exist, none are probed and the check passes.
+    receivedRequests.length = 0;
+    const unsafeOnlyResult = await openAdminRoutesCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: url,
+      discoveredRoutes: ['/api/admin/users/[id]'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          {
+            urlPath: '/api/admin/users/[id]',
+            filePath: 'app/api/admin/users/[id]/route.ts',
+            router: 'app',
+            methods: ['DELETE'],
+          },
+        ],
+      }),
+    });
+    expect(unsafeOnlyResult.passed).toBe(true);
+    expect(receivedRequests).toEqual([]);
+    expect(unsafeOnlyResult.evidence).toContain('not probed (no safe method): DELETE /api/admin/users/[id]');
+
+    // Verify an HTML 200 page that has a password input AND admin data table is STILL flagged as exposed.
+    const leakyAdminServer = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(
+        '<html><body><h1>Admin Users Directory</h1><table><tr><th>Email</th><th>Role</th></tr><tr><td>a@b.com</td><td>admin</td></tr></table><form><input type="password" /></form></body></html>',
+      );
+    });
+    const leakyResult = await openAdminRoutesCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: leakyAdminServer.url,
+      discoveredRoutes: ['/admin'],
+      discovery: makeDiscovery('/tmp/app', {
+        pageRoutes: [{ urlPath: '/admin', filePath: 'app/admin/page.tsx', router: 'app', isDynamic: false }],
+      }),
+    });
+    expect(leakyResult.passed).toBe(false);
+    expect(leakyResult.severity).toBe('critical');
   });
 
   it('unverified-webhooks handles non-JSON/204/415 form webhooks and sanitizes terminal control sequences', async () => {
@@ -272,6 +389,57 @@ describe('runtime check regression tests against isolated mock servers', () => {
     expect(result.evidence).not.toContain('POST /api/items');
     expect(result.evidence).toContain('PATCH /api/items');
     expect(result.evidence).toContain('POST /api/reset');
+  });
+
+  it('malformed-json-stack-leak rates error-name-only 400 bodies as medium and strong stack markers as high', async () => {
+    expect(STACK_TRACE_MARKER_RE.test('{"error":"SyntaxError: Unexpected token"}')).toBe(true);
+    expect(STRONG_STACK_TRACE_MARKER_RE.test('{"error":"SyntaxError: Unexpected token"}')).toBe(false);
+    expect(STRONG_STACK_TRACE_MARKER_RE.test('{"error":"TypeError: invalid input"}')).toBe(false);
+    expect(STRONG_STACK_TRACE_MARKER_RE.test('at parseBody (/app/src/route.ts:14:9)')).toBe(true);
+    expect(STRONG_STACK_TRACE_MARKER_RE.test('/var/task/node_modules/next/dist/server.js')).toBe(true);
+    expect(STRONG_STACK_TRACE_MARKER_RE.test('/app/.next/server/app/api/route.js')).toBe(true);
+    expect(STRONG_STACK_TRACE_MARKER_RE.test('webpack-internal:///(rsc)/./src/route.ts')).toBe(true);
+
+    const nameOnlyServer = await startMockServer((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'SyntaxError: Unexpected token b in JSON at position 1' }));
+    });
+
+    const singleApiDiscovery = makeDiscovery('/tmp/app', {
+      apiRoutes: [
+        { urlPath: '/api/parse', filePath: 'app/api/parse/route.ts', router: 'app', methods: ['POST'] },
+      ],
+    });
+
+    const mediumRes = await malformedJsonStackLeakCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: nameOnlyServer.url,
+      discoveredRoutes: ['/api/parse'],
+      discovery: singleApiDiscovery,
+    });
+    expect(mediumRes.passed).toBe(false);
+    expect(mediumRes.severity).toBe('medium');
+    expect(mediumRes.evidence).toContain('POST /api/parse');
+    expect(mediumRes.fixHint).toMatch(/error class name leaks implementation details/i);
+
+    const strongFrameServer = await startMockServer((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: 'SyntaxError: Unexpected token b\n    at POST (webpack-internal:///(rsc)/./src/app/api/parse/route.ts:10:15)',
+        }),
+      );
+    });
+
+    const highRes = await malformedJsonStackLeakCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: strongFrameServer.url,
+      discoveredRoutes: ['/api/parse'],
+      discovery: singleApiDiscovery,
+    });
+    expect(highRes.passed).toBe(false);
+    expect(highRes.severity).toBe('high');
+    expect(highRes.evidence).toContain('stack trace markers in body');
   });
 
   it('cors-and-headers tests OPTIONS-only routes, validates nosniff value, and sanitizes header values', async () => {
