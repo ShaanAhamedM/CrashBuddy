@@ -223,6 +223,26 @@ describe('Step 8 raw-socket checks', () => {
     expect(raceRes.evidence).toContain('single-tick raw-socket 2xx mutations');
   });
 
+  it('reports single-packet-race as not exercised (skipped) when every request is rejected before the handler', async () => {
+    const lockedServer = await startMockServer(async (req, res) => {
+      await readRequestBody(req);
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'login required' }));
+    });
+
+    const result = await singlePacketRaceCheck.run({
+      targetPath: '/tmp/locked-sp',
+      localUrl: lockedServer.url,
+      discoveredRoutes: ['/api/redeem'],
+      discovery: makeApiDiscovery([{ path: '/api/redeem', methods: ['POST'] }], '/tmp/locked-sp'),
+    });
+
+    expect(result.passed).toBe(true);
+    expect(result.skipped).toBe(true);
+    expect(result.summary).toContain('could be exercised');
+    expect(result.evidence).toContain('POST /api/redeem (HTTP 401)');
+  });
+
   it('uses distinct coupon codes in single-packet-race and double-spend-race so back-to-back single-use coupon checks never contaminate each other', async () => {
     expect(SINGLE_PACKET_PROBE_CODE).not.toBe(DOUBLE_SPEND_PROBE_CODE);
 
@@ -453,6 +473,88 @@ describe('Step 8 parser, ReDoS, and RSC over-fetch checks', () => {
     expect(failRes.affectedTarget).toContain('/api/redos-search');
     expect(failRes.evidence).toContain('crashtestPolluted');
   }, 15_000);
+
+  it('does not blame the bombs for a route that already fails on a clean request, and says so', async () => {
+    const { url } = await startMockServer(async (req, res) => {
+      await readRequestBody(req);
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/api/always-broken') {
+        // Fails on every input, clean or not.
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end('{"error":"database is down"}');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+
+    const onlyBroken = await parserAndRedosBombsCheck.run({
+      targetPath: '/tmp/parser-broken-baseline',
+      localUrl: url,
+      discoveredRoutes: ['/api/always-broken'],
+      discovery: makeApiDiscovery([{ path: '/api/always-broken', methods: ['POST'] }], '/tmp/parser-broken-baseline'),
+    });
+    expect(onlyBroken.passed).toBe(true);
+    expect(onlyBroken.skipped).toBe(true);
+    expect(onlyBroken.summary).toContain('already answers HTTP 5xx to a clean request');
+    expect(onlyBroken.evidence).toContain('POST /api/always-broken (HTTP 500 on a clean request)');
+
+    const mixed = await parserAndRedosBombsCheck.run({
+      targetPath: '/tmp/parser-mixed-baseline',
+      localUrl: url,
+      discoveredRoutes: ['/api/always-broken', '/api/fine'],
+      discovery: makeApiDiscovery(
+        [
+          { path: '/api/always-broken', methods: ['POST'] },
+          { path: '/api/fine', methods: ['POST'] },
+        ],
+        '/tmp/parser-mixed-baseline',
+      ),
+    });
+    expect(mixed.passed).toBe(true);
+    expect(mixed.skipped).not.toBe(true);
+    expect(mixed.summary).toContain('All 1 mutable');
+    expect(mixed.evidence).toContain('Not judged');
+    expect(mixed.evidence).toContain('POST /api/always-broken');
+  });
+
+  it(
+    'reports a server that stops answering after the ReDoS bombs and stops probing further routes',
+    async () => {
+      let frozen = false;
+      const probedPaths: string[] = [];
+      const { url } = await startMockServer(async (req, res) => {
+        const raw = await readRequestBody(req);
+        probedPaths.push(new URL(req.url ?? '/', 'http://127.0.0.1').pathname);
+        if (frozen || raw.includes('a.a.a.a.a.a.a.a.')) {
+          // A catastrophic regex has blocked the event loop: never answer again.
+          frozen = true;
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+
+      const result = await parserAndRedosBombsCheck.run({
+        targetPath: '/tmp/parser-frozen',
+        localUrl: url,
+        discoveredRoutes: ['/api/first', '/api/second'],
+        discovery: makeApiDiscovery(
+          [
+            { path: '/api/first', methods: ['POST'] },
+            { path: '/api/second', methods: ['POST'] },
+          ],
+          '/tmp/parser-frozen',
+        ),
+      });
+
+      expect(result.passed).toBe(false);
+      expect(result.evidence).toContain('left the server unresponsive after the ReDoS bombs');
+      expect(result.evidence).toContain('the remaining routes were not probed');
+      expect(probedPaths).not.toContain('/api/second');
+    },
+    90_000,
+  );
 
   it('extracts sensitive keys from HTML and RSC Flight streams without ever exposing raw values', async () => {
     const htmlWithLeak = [

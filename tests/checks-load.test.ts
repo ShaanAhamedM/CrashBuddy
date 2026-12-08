@@ -499,6 +499,93 @@ describe('concurrency, rate-limit, payload, and load checks against mock servers
     expect(failPutResult.evidence).not.toContain('POST /api/upload');
   });
 
+  it('race and rate-limit checks report "not exercised" (skipped) instead of passing when no request reached the handler', async () => {
+    // Login-protected route: every request is a 401, so no race can possibly be tested.
+    const lockedServer = await startMockServer((_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"login required"}');
+    });
+    const raceResult = await createDoubleSpendRaceCheck({ concurrency: 4 }).run({
+      targetPath: '/tmp/app',
+      localUrl: lockedServer.url,
+      discoveredRoutes: ['/api/redeem'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          { urlPath: '/api/redeem', filePath: 'app/api/redeem/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+    expect(raceResult.passed).toBe(true);
+    expect(raceResult.skipped).toBe(true);
+    expect(raceResult.summary).toContain('could be exercised');
+    expect(raceResult.evidence).toContain('POST /api/redeem (HTTP 401)');
+
+    // Auth route that does not exist at the discovered path: every answer is a 404.
+    const missingServer = await startMockServer((_req, res) => {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+    });
+    const rateResult = await createMissingRateLimitCheck({ connections: 2, amount: 6, timeoutSeconds: 5 }).run({
+      targetPath: '/tmp/app',
+      localUrl: missingServer.url,
+      discoveredRoutes: ['/api/login'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          { urlPath: '/api/login', filePath: 'app/api/login/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+    expect(rateResult.passed).toBe(true);
+    expect(rateResult.skipped).toBe(true);
+    expect(rateResult.summary).toContain('could be exercised');
+    expect(rateResult.evidence).toContain('POST /api/login');
+
+    // A route that really got a 401 on every wrong password without any 429 is still a rate-limit failure.
+    const bruteForceServer = await startMockServer((_req, res) => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"wrong password"}');
+    });
+    const bruteForceResult = await createMissingRateLimitCheck({ connections: 2, amount: 6, timeoutSeconds: 5 }).run({
+      targetPath: '/tmp/app',
+      localUrl: bruteForceServer.url,
+      discoveredRoutes: ['/api/login'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          { urlPath: '/api/login', filePath: 'app/api/login/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+    expect(bruteForceResult.passed).toBe(false);
+    expect(bruteForceResult.severity).toBe('high');
+  });
+
+  it('unbounded-payload-size does not call a 2xx "accepted" when the server answered before the whole body was sent', async () => {
+    const earlyServer = await startMockServer((_req, res) => {
+      // Answers immediately and never reads the body.
+      res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      res.end('{"ok":true}');
+    });
+
+    const bigPayloadCheck = createUnboundedPayloadSizeCheck({
+      payloadBytes: 16 * 1024 * 1024,
+      timeoutMs: 5_000,
+    });
+    const result = await bigPayloadCheck.run({
+      targetPath: '/tmp/app',
+      localUrl: earlyServer.url,
+      discoveredRoutes: ['/api/upload'],
+      discovery: makeDiscovery('/tmp/app', {
+        apiRoutes: [
+          { urlPath: '/api/upload', filePath: 'app/api/upload/route.ts', router: 'app', methods: ['POST'] },
+        ],
+      }),
+    });
+
+    expect(result.passed).toBe(true);
+    expect(result.summary).toContain('answered before the whole body was sent');
+    expect(result.evidence).toContain('before the whole 16.0 MB body was sent');
+  });
+
   it('api-load-stability reports req/s and p99 metrics and fails if new crash logs appear', async () => {
     const logs = new ServerLogSpy();
     let requestCounter = 0;
