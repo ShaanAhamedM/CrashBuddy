@@ -170,6 +170,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(verifyBlocks[0]).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
       expect(verifyBlocks[1]).toContain('# CrashTest Fix Dossier');
       expect(verifyBlocks[1]).toContain('--only config/leaked-client-secrets');
+      expect(verifyBlocks[1]).not.toContain('--force-build');
 
       // Ensure remote load checks remain strictly blocked even when remote URL supplied via MCP
       const auditRemoteRes = await client.callTool({
@@ -470,6 +471,149 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       await server.close();
     }
   }, 20_000);
+
+  it('documents forceBuild for post-edit rebuilds in MCP tool schemas and defaults crashtest_verify_check rebuilds by check server need', async () => {
+    const capturedOptions: AuditRunOptions[] = [];
+    const mockRunAudit = async (options: AuditRunOptions): Promise<AuditRunResult> => {
+      capturedOptions.push(options);
+      const checkId = options.onlyChecks?.[0] ?? 'auth/open-admin-routes';
+      return {
+        targetPath: options.targetDir,
+        discovery: createEmptyDiscovery(options.targetDir),
+        results: [
+          {
+            id: checkId,
+            passed: false,
+            severity: 'high',
+            summary: 'Mock failure for dossier verification',
+            evidence: 'Mock evidence',
+            affectedTarget: '/admin',
+            fixHint: 'Fix the issue.',
+            durationMs: 1,
+          },
+        ],
+        launchGatePassed: false,
+        cleanupFailed: false,
+        durationMs: 1,
+      };
+    };
+
+    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const client = new Client({ name: 'force-build-client', version: '0.1.0' });
+    activeClients.push(client);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const listed = await client.listTools();
+      const auditTool = listed.tools.find((t) => t.name === 'crashtest_audit');
+      const verifyTool = listed.tools.find((t) => t.name === 'crashtest_verify_check');
+      expect(auditTool).toBeDefined();
+      expect(verifyTool).toBeDefined();
+
+      // Tool descriptions and forceBuild parameter descriptions must instruct AI agents to pass forceBuild: true after editing code.
+      expect(auditTool?.description).toMatch(/forceBuild:\s*true/i);
+      expect(auditTool?.description).toMatch(/editing code/i);
+      expect(verifyTool?.description).toMatch(/forceBuild:\s*true/i);
+      expect(verifyTool?.description).toMatch(/editing code/i);
+
+      const auditProps = isPlainRecord(auditTool?.inputSchema?.properties)
+        ? auditTool.inputSchema.properties
+        : undefined;
+      const auditForceBuildProp = isPlainRecord(auditProps?.['forceBuild'])
+        ? auditProps['forceBuild']
+        : undefined;
+      expect(typeof auditForceBuildProp?.['description']).toBe('string');
+      expect(String(auditForceBuildProp?.['description'])).toMatch(/forceBuild:\s*true/i);
+      expect(String(auditForceBuildProp?.['description'])).toMatch(/editing code/i);
+
+      const verifyProps = isPlainRecord(verifyTool?.inputSchema?.properties)
+        ? verifyTool.inputSchema.properties
+        : undefined;
+      const verifyForceBuildProp = isPlainRecord(verifyProps?.['forceBuild'])
+        ? verifyProps['forceBuild']
+        : undefined;
+      expect(typeof verifyForceBuildProp?.['description']).toBe('string');
+      expect(String(verifyForceBuildProp?.['description'])).toMatch(/forceBuild:\s*true/i);
+      expect(String(verifyForceBuildProp?.['description'])).toMatch(/editing code/i);
+
+      // 1. Server-needing check via crashtest_verify_check defaults forceBuild to true and includes --force-build in dossier.
+      const verifyServerRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          checkId: 'auth/open-admin-routes',
+        },
+      });
+      expect(verifyServerRes.isError).not.toBe(true);
+      expect(capturedOptions[0]?.forceBuild).toBe(true);
+      expect(extractTextBlocks(verifyServerRes)[1]).toContain(
+        '--only auth/open-admin-routes --force-build',
+      );
+
+      // 2. Explicit forceBuild: false overrides the rebuild default.
+      const verifyOptOutRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          checkId: 'auth/open-admin-routes',
+          forceBuild: false,
+        },
+      });
+      expect(verifyOptOutRes.isError).not.toBe(true);
+      expect(capturedOptions[1]?.forceBuild).toBe(false);
+
+      // 3. Static check via crashtest_verify_check defaults forceBuild to false and omits --force-build in dossier.
+      const verifyStaticRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          checkId: 'config/leaked-client-secrets',
+        },
+      });
+      expect(verifyStaticRes.isError).not.toBe(true);
+      expect(capturedOptions[2]?.forceBuild).toBe(false);
+      expect(extractTextBlocks(verifyStaticRes)[1]).toContain('--only config/leaked-client-secrets');
+      expect(extractTextBlocks(verifyStaticRes)[1]).not.toContain('--force-build');
+
+      // 4. Server-needing check with noServer: true defaults forceBuild to false.
+      const verifyNoServerRes = await client.callTool({
+        name: 'crashtest_verify_check',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          checkId: 'auth/open-admin-routes',
+          noServer: true,
+        },
+      });
+      expect(verifyNoServerRes.isError).not.toBe(true);
+      expect(capturedOptions[3]?.forceBuild).toBe(false);
+      expect(extractTextBlocks(verifyNoServerRes)[1]).not.toContain('--force-build');
+
+      // 5. crashtest_audit leaves forceBuild unset unless requested, and forwards forceBuild: true when provided.
+      const auditDefaultRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          onlyChecks: ['auth/open-admin-routes'],
+        },
+      });
+      expect(auditDefaultRes.isError).not.toBe(true);
+      expect(capturedOptions[4]?.forceBuild).toBeUndefined();
+
+      const auditRebuildRes = await client.callTool({
+        name: 'crashtest_audit',
+        arguments: {
+          targetDir: VICTIM_APP_DIR,
+          onlyChecks: ['auth/open-admin-routes'],
+          forceBuild: true,
+        },
+      });
+      expect(auditRebuildRes.isError).not.toBe(true);
+      expect(capturedOptions[5]?.forceBuild).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {

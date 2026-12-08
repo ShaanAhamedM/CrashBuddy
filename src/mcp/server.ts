@@ -9,7 +9,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
-import { getRegisteredCheckCatalog } from '../checks/catalog.js';
+import { checkRequiresServer, getRegisteredCheckCatalog } from '../checks/catalog.js';
 import { parseHttpBaseUrl } from '../checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
 import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
@@ -59,7 +59,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
   {
     name: 'crashtest_audit',
     description:
-      'Run CrashTest security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier.',
+      'Run CrashTest security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashTest skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,7 +87,8 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
         },
         forceBuild: {
           type: 'boolean',
-          description: 'Force a fresh Next.js production build before launching.',
+          description:
+            'Force a fresh Next.js production build before launching. CrashTest skips "next build" when .next/BUILD_ID already exists, so you must set forceBuild: true after editing code to audit your changes (not needed for static-only checks).',
         },
         url: {
           type: 'string',
@@ -101,7 +102,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
   {
     name: 'crashtest_verify_check',
     description:
-      'Re-run a single CrashTest check ID against a target directory to quickly verify a fix and return structured JSON plus a Markdown Fix Dossier.',
+      'Re-run a single CrashTest check ID against a target directory to verify a fix and return structured JSON plus a Markdown Fix Dossier. Pass forceBuild: true after editing code so Next.js rebuilds instead of auditing a stale .next build; for checks that require a running server, forceBuild defaults to true automatically unless forceBuild: false is explicitly set.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -128,7 +129,8 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
         },
         forceBuild: {
           type: 'boolean',
-          description: 'Force a fresh Next.js production build before launching.',
+          description:
+            'Force a fresh Next.js production build before launching. Always set forceBuild: true after editing code for server-dependent checks so your fix is included; defaults to true for checks that require a running server (pass forceBuild: false only if no code changed since the last build) and false for static source-file checks.',
         },
       },
       required: ['targetDir', 'checkId'],
@@ -594,6 +596,8 @@ async function handleToolCall(
   if (name === 'crashtest_verify_check') {
     const args = parseVerifyCheckArgs(rawArgs);
     const resolvedDir = await validateTargetDirectory(args.targetDir);
+    const effectiveForceBuild =
+      args.forceBuild ?? (args.noServer !== true && checkRequiresServer(args.checkId));
 
     const audit = await execCtx.trackActiveTask(
       execCtx.auditQueue.run(execCtx.signal, () =>
@@ -601,7 +605,7 @@ async function handleToolCall(
           targetDir: resolvedDir,
           server: args.noServer !== true,
           browser: args.noBrowser !== true,
-          ...(args.forceBuild !== undefined ? { forceBuild: args.forceBuild } : {}),
+          forceBuild: effectiveForceBuild,
           ...(args.ignoreRoutes !== undefined ? { ignoreRoutes: args.ignoreRoutes } : {}),
           onlyChecks: [args.checkId],
           allowRemoteLoad: false,
@@ -673,6 +677,8 @@ export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Serve
       capabilities: {
         tools: {},
       },
+      instructions:
+        'When fixing issues and re-testing with CrashTest, pass forceBuild: true to crashtest_audit (and crashtest_verify_check for server-dependent checks) after editing code so Next.js rebuilds instead of reusing a stale .next build. Static source-file checks (requiresServer: false in crashtest_list_checks) do not require a rebuild.',
     },
   );
 
