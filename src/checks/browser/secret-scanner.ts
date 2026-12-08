@@ -3,7 +3,39 @@ import { sanitizeForTerminal } from '../../core/terminal-text.js';
 const MAX_FINDINGS_PER_SCAN = 20;
 
 const KNOWN_SECRET_PREFIX_RE =
-  /^(sk_live_|sk_test_|rk_live_|rk_test_|sk-proj-|sk-ant-|github_pat_|gh[pousr]_|AKIA|supabase_service_role_|sb_secret_)/i;
+  /^(sk_live_|sk_test_|rk_live_|rk_test_|sk-proj-|sk-ant-|github_pat_|gh[pousr]_|AKIA|supabase_service_role_|sb_secret_|whsec_|xox[abprs]-)/i;
+
+// Vendor documentation keys and obvious fillers must never be reported as leaked secrets.
+const PLACEHOLDER_SECRET_RE = /EXAMPLE|PLACEHOLDER|YOUR[_-]|XXXX|CHANGEME|DUMMY/i;
+const TEST_MODE_KEY_RE = /^(?:sk|rk|pk)_test_/i;
+const REPEATED_CHARACTER_RE = /(.)\1{7,}/;
+const PLACEHOLDER_DB_PASSWORD_RE =
+  /^(?:password|passwd|pass|pwd|secret|changeme|\*+|x+|\[.*\]|<.*>|\$\{?.*|%s|\{\{.*)$/i;
+const LOCAL_DB_HOST_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i;
+const DB_URL_CREDENTIALS_RE = /^([a-z][a-z0-9+.-]*):\/\/([^/\s:@]+):([^/\s@]+)@([^/\s:?#]+)/i;
+
+/** True when a matched token is a vendor example, test-mode key or filler rather than a real secret. */
+export function isPlaceholderSecret(raw: string): boolean {
+  return (
+    PLACEHOLDER_SECRET_RE.test(raw) || TEST_MODE_KEY_RE.test(raw) || REPEATED_CHARACTER_RE.test(raw)
+  );
+}
+
+/** Database URLs only count when they carry a real-looking password for a non-local host. */
+function isRealDatabaseCredentialUrl(url: string): boolean {
+  const match = DB_URL_CREDENTIALS_RE.exec(url);
+  if (match === null) {
+    return false;
+  }
+  const password = match[3] ?? '';
+  const host = match[4] ?? '';
+  return (
+    password.length >= 6 &&
+    !PLACEHOLDER_DB_PASSWORD_RE.test(password) &&
+    !LOCAL_DB_HOST_RE.test(host) &&
+    !isPlaceholderSecret(url)
+  );
+}
 
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 
@@ -19,6 +51,8 @@ const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 interface SecretPatternRule {
   readonly kind: string;
   readonly regex: RegExp;
+  /** Optional extra filter applied to each regex match before it is reported. */
+  readonly accept?: (match: string) => boolean;
 }
 
 const DIRECT_SECRET_RULES: readonly SecretPatternRule[] = [
@@ -46,6 +80,19 @@ const DIRECT_SECRET_RULES: readonly SecretPatternRule[] = [
     kind: 'Supabase Service Role Key',
     regex: /\b(?:supabase_service_role_[A-Za-z0-9_-]{8,}|sb_secret_[A-Za-z0-9_-]{16,})\b/gi,
   },
+  {
+    kind: 'Stripe Webhook Signing Secret',
+    regex: /\bwhsec_[A-Za-z0-9]{16,}\b/g,
+  },
+  {
+    kind: 'Slack Token',
+    regex: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
+  },
+  {
+    kind: 'Database URL with Credentials',
+    regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?):\/\/[^\s:@/'"`<>\\]+:[^\s@/'"`<>\\]+@[^\s'"`<>\\]+/gi,
+    accept: isRealDatabaseCredentialUrl,
+  },
 ];
 
 export interface SecretFinding {
@@ -66,6 +113,11 @@ export function redactSecret(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.includes('BEGIN ') && trimmed.includes('PRIVATE KEY')) {
     return '-----BEGIN PRIVATE KEY-----***[REDACTED]';
+  }
+  const urlWithCredentials = /^([a-z][a-z0-9+.-]*):\/\/[^/\s]*@/i.exec(trimmed);
+  if (urlWithCredentials !== null) {
+    // Never expose any part of a URL's user:password section or host.
+    return sanitizeForTerminal(`${urlWithCredentials[1] ?? 'db'}://***[REDACTED]`);
   }
   if (trimmed.length <= 8) {
     return '***';
@@ -177,7 +229,10 @@ export function scanTextForSecrets(text: string, source: string): readonly Secre
     const regex = new RegExp(rule.regex.source, rule.regex.flags);
     let match = regex.exec(text);
     while (match !== null && findings.length < MAX_FINDINGS_PER_SCAN) {
-      recordFinding(findings, seenKeys, rule.kind, safeSource, match[0]);
+      const token = match[0];
+      if (!isPlaceholderSecret(token) && (rule.accept === undefined || rule.accept(token))) {
+        recordFinding(findings, seenKeys, rule.kind, safeSource, token);
+      }
       match = regex.exec(text);
     }
   }

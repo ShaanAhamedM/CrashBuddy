@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { isRenderedPageBlank } from '../src/checks/browser/blank-page.js';
 import { clientBundleLeaksCheck } from '../src/checks/browser/client-bundle-leaks.js';
 import { clientStateTortureCheck } from '../src/checks/browser/client-state-torture.js';
 import { isHydrationMismatchMessage } from '../src/checks/browser/hydration-detector.js';
@@ -128,7 +129,7 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
     );
 
     const stripeRaw = 'sk_live_TEST_SECRET_VALUE_9876';
-    const awsRaw = 'AKIAIOSFODNN7EXAMPLE';
+    const awsRaw = 'AKIAJ4Q7W2XB6N9TRM3D';
     const githubRaw = 'ghp_abcdefghijklmnopqrstuvwxyz9876';
     const aiRaw = 'sk-ant-api03-secretvalue12345';
     const sbSecretRaw = 'sb_secret_AbCdEfGhIjKlMnOpQrStUv';
@@ -156,10 +157,10 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
 
     const serialized = JSON.stringify(findings);
     expect(serialized).toContain('sk_live_***76');
-    expect(serialized).toContain('AKIA***LE');
+    expect(serialized).toContain('AKIA***3D');
     expect(serialized).toContain('ghp_***76');
     expect(serialized).not.toContain('TEST_SECRET_VALUE');
-    expect(serialized).not.toContain('IOSFODNN7EXAMP');
+    expect(serialized).not.toContain('J4Q7W2XB6N9TRM');
     expect(serialized).not.toContain('abcdefghijklmnopqrstuvwxyz');
     expect(serialized).not.toContain('secretvalue12345');
     expect(serialized).not.toContain('AbCdEfGhIjKlMnOpQrSt');
@@ -176,6 +177,43 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
     expect(scanTextForSecrets(benignJs, '/chunk.js')).toHaveLength(0);
   });
 
+  it('ignores vendor example keys and placeholders, and detects webhook, Slack and database credential leaks', () => {
+    // Placeholders and test-mode keys: zero findings.
+    const placeholders = [
+      'const aws = "AKIAIOSFODNN7EXAMPLE";',
+      // Built at runtime so no literal in this file looks like a real key to GitHub push protection.
+      `const stripeDocs = "${['sk', 'test', '4eC39HqLyjWDarjtT1zdp7dc'].join('_')}";`,
+      'const fill = "sk_live_xxxxxxxxxxxxxxxxxxxx";',
+      'const yours = "sk_live_YOUR_KEY_GOES_HERE_123";',
+      'const repeated = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";',
+      'const db1 = "postgres://user:password@db.example.com:5432/app";',
+      'const db2 = "postgres://postgres:postgres1@localhost:5432/app";',
+      'const db3 = "mongodb+srv://user:${DB_PASSWORD}@cluster0.mongodb.net/app";',
+      'const db4 = "postgres://user:short@db.internal:5432/app";',
+    ].join('\n');
+    expect(scanTextForSecrets(placeholders, '/chunk.js')).toEqual([]);
+
+    // Real-looking leaks of the newly supported types.
+    const whsec = 'whsec_9fT3kQ7mZx2LpV8dNc4RyB6A';
+    const slack = ['xox' + 'b', '2401923841', '5530194822', 'Lm9QzTxk7WpYc3VbN8Rj'].join('-');
+    const dbUrl = 'postgresql://app_user:Zq8-LmX2vTpR9wKc@db.prod-cluster.internal:5432/orders';
+    const leaks = scanTextForSecrets(
+      [`const w = "${whsec}";`, `const s = "${slack}";`, `const d = "${dbUrl}";`].join('\n'),
+      '/chunk.js',
+    );
+    expect(leaks.map((finding) => finding.kind).sort()).toEqual([
+      'Database URL with Credentials',
+      'Slack Token',
+      'Stripe Webhook Signing Secret',
+    ]);
+    const serializedLeaks = JSON.stringify(leaks);
+    expect(serializedLeaks).toContain('whsec_***');
+    expect(serializedLeaks).toContain('postgresql://***[REDACTED]');
+    for (const raw of ['9fT3kQ7mZx2LpV8dNc4RyB6A', '2401923841', 'Zq8-LmX2vTpR9wKc', 'app_user', 'db.prod-cluster']) {
+      expect(serializedLeaks).not.toContain(raw);
+    }
+  });
+
   it('detects PGP private key block headers, which end in "BLOCK-----"', () => {
     const findings = scanTextForSecrets('-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc', '/chunk.js');
     expect(findings.map((finding) => finding.kind)).toContain('Private Key PEM Block');
@@ -185,6 +223,74 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
     const ctx = makeBrowserCtx(['/z', '/A', '/dashboard/admin', '/admin-panel', '/']);
     expect(selectPublicPageRoutes(ctx)).toEqual(['/', '/A', '/z']);
   });
+});
+
+describe('shared page-error attribution', () => {
+  it('reports one uncaught error once and notes it in later browser checks', async () => {
+    const { url } = await startMockServer((req, res) => {
+      if (req.url === '/') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(
+          '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body><p>Hello</p><button id="b">Like</button><script>setTimeout(function () { throw new Error("shared-bug-4242"); }, 0);</script></body></html>',
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+
+    const session = createBrowserSession();
+    activeSessions.push(session);
+    const ctx = makeBrowserCtx(['/'], url, { browserSession: session });
+
+    const healthRes = await pageHealthAndHydrationCheck.run(ctx);
+    expect(healthRes.passed).toBe(false);
+    expect(healthRes.evidence).toContain('shared-bug-4242');
+
+    const uiRes = await interactiveUiChaosCheck.run(ctx);
+    expect(uiRes.evidence ?? '').not.toContain('shared-bug-4242 ');
+    expect(uiRes.passed).toBe(true);
+    expect(uiRes.evidence).toContain('already reported by browser/page-health-and-hydration');
+
+    const mobileRes = await mobileAndNetworkChaosCheck.run(ctx);
+    expect(mobileRes.passed).toBe(true);
+    expect(mobileRes.evidence).toContain('already reported by browser/page-health-and-hydration');
+  }, 90_000);
+});
+
+describe('blank screen judgement', () => {
+  it('treats an empty page as blank but not image-only, canvas-only, svg-only or iframe-only pages', async () => {
+    const session = createBrowserSession();
+    activeSessions.push(session);
+
+    const pages: ReadonlyArray<readonly [string, string, boolean]> = [
+      ['empty', '<!doctype html><html><body></body></html>', true],
+      [
+        'image-only',
+        '<!doctype html><html><body><img width="200" height="100" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" /></body></html>',
+        false,
+      ],
+      ['canvas-only', '<!doctype html><html><body><canvas width="200" height="100"></canvas></body></html>', false],
+      [
+        'svg-only',
+        '<!doctype html><html><body><svg width="100" height="100"><rect width="100" height="100" /></svg></body></html>',
+        false,
+      ],
+      [
+        'iframe-only',
+        '<!doctype html><html><body><iframe width="300" height="150" srcdoc="<p>inner</p>"></iframe></body></html>',
+        false,
+      ],
+    ];
+
+    for (const [name, html, expectedBlank] of pages) {
+      const blank = await session.withPage(async (page) => {
+        await page.setContent(html);
+        return isRenderedPageBlank(page);
+      });
+      expect(blank, name).toBe(expectedBlank);
+    }
+  }, 60_000);
 });
 
 describe('Step 4C skipping behavior (--no-browser and --no-server)', () => {
