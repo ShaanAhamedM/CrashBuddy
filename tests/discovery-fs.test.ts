@@ -18,6 +18,23 @@ import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fix
 
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
 
+const UNSUPPORTED_CHMOD_ERROR_CODES = new Set([
+  'EPERM',
+  'ENOTSUP',
+  'EROFS',
+  'EOPNOTSUPP',
+  'ENOSYS',
+]);
+
+const UNSUPPORTED_SYMLINK_ERROR_CODES = new Set([
+  'EPERM',
+  'EACCES',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'ENOSYS',
+  'EROFS',
+]);
+
 function supportsChmodReadLock(): boolean {
   if (isRoot) {
     return false;
@@ -28,50 +45,68 @@ function supportsChmodReadLock(): boolean {
   let subDirLocked = false;
   let fileLocked = false;
   try {
-    mkdirSync(probeSubDir);
-    writeFileSync(probeFile, 'probe', 'utf8');
-    chmodSync(probeSubDir, 0o000);
-    subDirLocked = true;
-    chmodSync(probeFile, 0o000);
-    fileLocked = true;
-
-    let fileDenied = false;
     try {
-      readFileSync(probeFile, 'utf8');
-    } catch (error: unknown) {
-      const code = getFsErrorCode(error);
-      if (code === 'EACCES') {
-        fileDenied = true;
-      } else if (code !== 'EPERM') {
-        throw new Error(`Unexpected error probing file chmod read lock: ${String(code ?? error)}`, {
-          cause: error,
-        });
+      try {
+        mkdirSync(probeSubDir);
+        writeFileSync(probeFile, 'probe', 'utf8');
+        try {
+          chmodSync(probeSubDir, 0o000);
+          subDirLocked = true;
+          chmodSync(probeFile, 0o000);
+          fileLocked = true;
+        } catch (error: unknown) {
+          const code = getFsErrorCode(error);
+          if (code !== undefined && UNSUPPORTED_CHMOD_ERROR_CODES.has(code)) {
+            return false;
+          }
+          throw new Error(
+            `Unexpected error locking probe paths with chmod: ${String(code ?? error)}`,
+            { cause: error },
+          );
+        }
+
+        let fileDenied = false;
+        try {
+          readFileSync(probeFile, 'utf8');
+        } catch (error: unknown) {
+          const code = getFsErrorCode(error);
+          if (code === 'EACCES') {
+            fileDenied = true;
+          } else if (code !== 'EPERM') {
+            throw new Error(
+              `Unexpected error probing file chmod read lock: ${String(code ?? error)}`,
+              { cause: error },
+            );
+          }
+        }
+
+        let dirDenied = false;
+        try {
+          readdirSync(probeSubDir);
+        } catch (error: unknown) {
+          const code = getFsErrorCode(error);
+          if (code === 'EACCES') {
+            dirDenied = true;
+          } else if (code !== 'EPERM') {
+            throw new Error(
+              `Unexpected error probing directory chmod read lock: ${String(code ?? error)}`,
+              { cause: error },
+            );
+          }
+        }
+
+        return fileDenied && dirDenied;
+      } finally {
+        if (fileLocked) {
+          chmodSync(probeFile, 0o755);
+        }
+      }
+    } finally {
+      if (subDirLocked) {
+        chmodSync(probeSubDir, 0o755);
       }
     }
-
-    let dirDenied = false;
-    try {
-      readdirSync(probeSubDir);
-    } catch (error: unknown) {
-      const code = getFsErrorCode(error);
-      if (code === 'EACCES') {
-        dirDenied = true;
-      } else if (code !== 'EPERM') {
-        throw new Error(
-          `Unexpected error probing directory chmod read lock: ${String(code ?? error)}`,
-          { cause: error },
-        );
-      }
-    }
-
-    return fileDenied && dirDenied;
   } finally {
-    if (fileLocked) {
-      chmodSync(probeFile, 0o755);
-    }
-    if (subDirLocked) {
-      chmodSync(probeSubDir, 0o755);
-    }
     rmSync(probeDir, { recursive: true, force: true });
   }
 }
@@ -88,7 +123,7 @@ function supportsSymlinks(): boolean {
     return true;
   } catch (error: unknown) {
     const code = getFsErrorCode(error);
-    if (code === 'EPERM' || code === 'EACCES') {
+    if (code !== undefined && UNSUPPORTED_SYMLINK_ERROR_CODES.has(code)) {
       return false;
     }
     throw new Error(`Unexpected error probing symlink support: ${String(code ?? error)}`, {
@@ -104,13 +139,28 @@ const canCreateSymlinks = supportsSymlinks();
 const lockedPaths: string[] = [];
 
 afterEach(async () => {
-  while (lockedPaths.length > 0) {
-    const path = lockedPaths.pop();
-    if (path !== undefined) {
-      await chmod(path, 0o755);
+  const pathsToUnlock = lockedPaths.splice(0, lockedPaths.length).reverse();
+  const unlockErrors: Error[] = [];
+  try {
+    for (const path of pathsToUnlock) {
+      try {
+        await chmod(path, 0o755);
+      } catch (error: unknown) {
+        unlockErrors.push(new Error(`Failed to unlock "${path}" after test`, { cause: error }));
+      }
     }
+  } finally {
+    await cleanupTempDirs();
   }
-  await cleanupTempDirs();
+  if (unlockErrors.length === 1 && unlockErrors[0] !== undefined) {
+    throw unlockErrors[0];
+  }
+  if (unlockErrors.length > 1) {
+    throw new AggregateError(
+      unlockErrors,
+      `Failed to unlock ${String(unlockErrors.length)} paths after test`,
+    );
+  }
 });
 
 const NEXT_PKG = JSON.stringify({ dependencies: { next: '16.0.0' } });
