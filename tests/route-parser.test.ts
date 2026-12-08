@@ -15,6 +15,8 @@ describe('normalizeAppRouterSegments', () => {
 
   it('removes nested route groups and slots and handles root index routes', () => {
     expect(normalizeAppRouterSegments('page.tsx')).toBe('/');
+    expect(normalizeAppRouterSegments('@modal/page.tsx')).toBe('/');
+    expect(normalizeAppRouterSegments('@sidebar/page.tsx')).toBe('/');
     expect(normalizeAppRouterSegments('(marketing)/(home)/page.tsx')).toBe('/');
     expect(normalizeAppRouterSegments('(shop)/@panel/(inner)/cart/page.tsx')).toBe('/cart');
   });

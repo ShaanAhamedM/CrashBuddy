@@ -5,6 +5,7 @@ import {
   type DiscoveredProject,
   type DiscoveredRoute,
   type DiscoveryIssue,
+  type RouteRouter,
   type RouterType,
 } from '../types/discovery.js';
 import { scanEnvFiles } from './env-parser.js';
@@ -234,12 +235,44 @@ async function scanServerActionFiles(rootDir: string, issues: IssueSink): Promis
   return serverActionFiles;
 }
 
-function sortRoutesByUrl<T extends { readonly urlPath: string; readonly filePath: string }>(
-  routes: T[],
-): T[] {
-  return routes.sort(
-    (a, b) => compareOrdinal(a.urlPath, b.urlPath) || compareOrdinal(a.filePath, b.filePath),
-  );
+function countParallelSlotSegments(filePath: string): number {
+  let count = 0;
+  for (const segment of filePath.split('/')) {
+    if (segment.startsWith('@')) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function deduplicateAndSortRoutes<
+  T extends { readonly urlPath: string; readonly filePath: string; readonly router: RouteRouter },
+>(routes: T[]): T[] {
+  const sorted = [...routes].sort((a, b) => {
+    const byUrl = compareOrdinal(a.urlPath, b.urlPath);
+    if (byUrl !== 0) {
+      return byUrl;
+    }
+    if (a.router !== b.router) {
+      return a.router === 'app' ? -1 : 1;
+    }
+    const bySlots =
+      countParallelSlotSegments(a.filePath) - countParallelSlotSegments(b.filePath);
+    if (bySlots !== 0) {
+      return bySlots;
+    }
+    return compareOrdinal(a.filePath, b.filePath);
+  });
+
+  const deduplicated: T[] = [];
+  const seenUrls = new Set<string>();
+  for (const route of sorted) {
+    if (!seenUrls.has(route.urlPath)) {
+      seenUrls.add(route.urlPath);
+      deduplicated.push(route);
+    }
+  }
+  return deduplicated;
 }
 
 function finalizeIssues(rootDir: string, issues: IssueSink): DiscoveryIssue[] {
@@ -301,8 +334,8 @@ export async function discoverNextJsProject(rootDir: string): Promise<Discovered
     ...(nextVersion !== undefined ? { nextVersion } : {}),
     routerType,
     hasSrcDir,
-    pageRoutes: sortRoutesByUrl(pageRoutes),
-    apiRoutes: sortRoutesByUrl(apiRoutes),
+    pageRoutes: deduplicateAndSortRoutes(pageRoutes),
+    apiRoutes: deduplicateAndSortRoutes(apiRoutes),
     serverActionFiles,
     ...(proxyFile !== undefined ? { proxyFile } : {}),
     ...(nextConfigFile !== undefined ? { nextConfigFile } : {}),

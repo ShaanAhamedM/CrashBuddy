@@ -80,6 +80,45 @@ describe('discoverNextJsProject', () => {
     ]);
   });
 
+  it('strips parallel route slot segments and deduplicates colliding routes like /', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, {
+      'package.json': JSON.stringify({
+        name: 'parallel-slots-fixture',
+        dependencies: { next: '16.0.0' },
+      }),
+      'app/page.tsx': 'export default function Home() { return null; }\n',
+      'app/@modal/page.tsx': 'export default function ModalRoot() { return null; }\n',
+      'app/@sidebar/page.tsx': 'export default function SidebarRoot() { return null; }\n',
+      'app/@sidebar/activity/page.tsx': 'export default function Activity() { return null; }\n',
+      'app/dashboard/page.tsx': 'export default function Dashboard() { return null; }\n',
+      'app/dashboard/@analytics/page.tsx': 'export default function AnalyticsSlot() { return null; }\n',
+    });
+
+    const result = await discoverNextJsProject(root);
+
+    expect(result.pageRoutes).toEqual([
+      {
+        urlPath: '/',
+        filePath: 'app/page.tsx',
+        router: 'app',
+        isDynamic: false,
+      },
+      {
+        urlPath: '/activity',
+        filePath: 'app/@sidebar/activity/page.tsx',
+        router: 'app',
+        isDynamic: false,
+      },
+      {
+        urlPath: '/dashboard',
+        filePath: 'app/dashboard/page.tsx',
+        router: 'app',
+        isDynamic: false,
+      },
+    ]);
+  });
+
   it('discovers Pages Router pages and API routes while ignoring _app, _document, and _error', async () => {
     const root = await createTempDir();
     await writeFixtureFiles(root, {
