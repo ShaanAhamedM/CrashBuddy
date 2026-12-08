@@ -12,6 +12,8 @@ export interface CageFsTrapConfig {
   readonly realpathSyncFn: typeof import('node:fs').realpathSync;
   readonly constants: typeof import('node:fs').constants;
   readonly emitViolation: FsViolationEmitter;
+  /** Platform used to decide path-case rules. Defaults to `process.platform`; injectable for tests. */
+  readonly platform?: NodeJS.Platform;
 }
 
 export interface MutableFsModules {
@@ -61,11 +63,18 @@ export function resolveWithExistingAncestorRealpath(
   }
 }
 
-function isWithinPrefix(candidate: string, prefix: string): boolean {
-  if (prefix === sep) {
-    return candidate.startsWith(sep);
+function isWithinPrefix(candidate: string, prefix: string, foldCase = false): boolean {
+  const target = foldCase ? candidate.toLowerCase() : candidate;
+  const base = foldCase ? prefix.toLowerCase() : prefix;
+  if (base === sep) {
+    return target.startsWith(sep);
   }
-  return candidate === prefix || candidate.startsWith(`${prefix}${sep}`);
+  return target === base || target.startsWith(`${base}${sep}`);
+}
+
+/** Windows and macOS file systems ignore letter case by default, so `C:\App` and `c:\app` are one folder. */
+function isCaseInsensitivePlatform(platform: NodeJS.Platform): boolean {
+  return platform === 'win32' || platform === 'darwin';
 }
 
 function extractPathString(rawPathLike: unknown): string | undefined {
@@ -188,6 +197,11 @@ export function patchReadOnlyFsTraps(
   modules: MutableFsModules,
   config: CageFsTrapConfig,
 ): void {
+  const foldCase = isCaseInsensitivePlatform(config.platform ?? process.platform);
+  const within = (candidate: string, prefix: string): boolean =>
+    isWithinPrefix(candidate, prefix, foldCase);
+  const foldKey = (value: string): string => (foldCase ? value.toLowerCase() : value);
+
   const resolvedRootDir = resolve(config.rootDir);
   const canonicalRootDir = resolveWithExistingAncestorRealpath(
     resolvedRootDir,
@@ -211,12 +225,13 @@ export function patchReadOnlyFsTraps(
       : undefined;
 
   const allowedExactFiles = new Set<string>(
-    [resolvedTelemetry, canonicalTelemetry, resolvedControl, canonicalControl].filter(
-      (item): item is string => item !== undefined,
-    ),
+    [resolvedTelemetry, canonicalTelemetry, resolvedControl, canonicalControl]
+      .filter((item): item is string => item !== undefined)
+      .map(foldKey),
   );
   const rootEqualsTmp = allowedTempRoots.some(
-    (tmpRoot) => canonicalRootDir === tmpRoot || resolvedRootDir === tmpRoot,
+    (tmpRoot) =>
+      foldKey(canonicalRootDir) === foldKey(tmpRoot) || foldKey(resolvedRootDir) === foldKey(tmpRoot),
   );
 
   let inTrap = false;
@@ -238,15 +253,12 @@ export function patchReadOnlyFsTraps(
         config.realpathSyncFn,
       );
 
-      if (allowedExactFiles.has(absTarget) || allowedExactFiles.has(canonicalTarget)) {
+      if (allowedExactFiles.has(foldKey(absTarget)) || allowedExactFiles.has(foldKey(canonicalTarget))) {
         return;
       }
 
       // 1. Always permit Next.js internal build/runtime writes inside `<rootDir>/.next`.
-      if (
-        isWithinPrefix(absTarget, resolvedDotNext) ||
-        isWithinPrefix(canonicalTarget, canonicalDotNext)
-      ) {
+      if (within(absTarget, resolvedDotNext) || within(canonicalTarget, canonicalDotNext)) {
         return;
       }
 
@@ -254,8 +266,7 @@ export function patchReadOnlyFsTraps(
       // `rootDir` itself lives under `os.tmpdir()` or `/tmp` (e.g., Vitest `mkdtemp`).
       const inRootDir =
         !rootEqualsTmp &&
-        (isWithinPrefix(absTarget, resolvedRootDir) ||
-          isWithinPrefix(canonicalTarget, canonicalRootDir));
+        (within(absTarget, resolvedRootDir) || within(canonicalTarget, canonicalRootDir));
       if (inRootDir) {
         config.emitViolation({
           type: 'fs_write',
@@ -275,8 +286,7 @@ export function patchReadOnlyFsTraps(
       // such as macOS `/var` -> `/private/var` and `/tmp` -> `/private/tmp`).
       if (
         allowedTempRoots.some(
-          (tmpRoot) =>
-            isWithinPrefix(absTarget, tmpRoot) || isWithinPrefix(canonicalTarget, tmpRoot),
+          (tmpRoot) => within(absTarget, tmpRoot) || within(canonicalTarget, tmpRoot),
         )
       ) {
         return;
@@ -302,14 +312,16 @@ export function patchReadOnlyFsTraps(
     mod: Record<string, unknown>,
     prop: string,
     opName: string,
-    pathArgIndex: number = 0,
+    pathArgIndexes: readonly number[] = [0],
   ): void => {
     const original = mod[prop];
     if (!isCallable(original)) {
       return;
     }
     const wrapped = function crashtestFsTrap(this: unknown, ...args: unknown[]): unknown {
-      inspectWriteTarget(opName, args[pathArgIndex]);
+      for (const pathArgIndex of pathArgIndexes) {
+        inspectWriteTarget(opName, args[pathArgIndex]);
+      }
       return Reflect.apply(original, this, args);
     };
     copyMethodMetadata(original, wrapped);
@@ -342,20 +354,34 @@ export function patchReadOnlyFsTraps(
     'mkdtemp',
     'mkdtempSync',
     'createWriteStream',
+    // Deleting or shrinking a file fails on a read-only serverless disk just like writing does.
+    'unlink',
+    'unlinkSync',
+    'rm',
+    'rmSync',
+    'rmdir',
+    'rmdirSync',
+    'truncate',
+    'truncateSync',
   ]) {
-    wrapFsWriteOp(modules.fsMod, methodName, `fs.${methodName}`, 0);
+    wrapFsWriteOp(modules.fsMod, methodName, `fs.${methodName}`, [0]);
   }
-  for (const destMethodName of ['copyFile', 'copyFileSync', 'rename', 'renameSync', 'cp', 'cpSync']) {
-    wrapFsWriteOp(modules.fsMod, destMethodName, `fs.${destMethodName}`, 1);
+  for (const destMethodName of ['copyFile', 'copyFileSync', 'cp', 'cpSync']) {
+    wrapFsWriteOp(modules.fsMod, destMethodName, `fs.${destMethodName}`, [1]);
+  }
+  // A rename removes the source name and creates the destination name, so both paths count.
+  for (const renameMethodName of ['rename', 'renameSync']) {
+    wrapFsWriteOp(modules.fsMod, renameMethodName, `fs.${renameMethodName}`, [0, 1]);
   }
   wrapFsOpenOp(modules.fsMod, 'open', 'fs.open');
   wrapFsOpenOp(modules.fsMod, 'openSync', 'fs.openSync');
 
-  for (const methodName of ['writeFile', 'appendFile', 'mkdir', 'mkdtemp']) {
-    wrapFsWriteOp(modules.fsPromisesMod, methodName, `fsPromises.${methodName}`, 0);
+  for (const methodName of ['writeFile', 'appendFile', 'mkdir', 'mkdtemp', 'unlink', 'rm', 'rmdir', 'truncate']) {
+    wrapFsWriteOp(modules.fsPromisesMod, methodName, `fsPromises.${methodName}`, [0]);
   }
-  for (const destMethodName of ['copyFile', 'rename', 'cp']) {
-    wrapFsWriteOp(modules.fsPromisesMod, destMethodName, `fsPromises.${destMethodName}`, 1);
+  for (const destMethodName of ['copyFile', 'cp']) {
+    wrapFsWriteOp(modules.fsPromisesMod, destMethodName, `fsPromises.${destMethodName}`, [1]);
   }
+  wrapFsWriteOp(modules.fsPromisesMod, 'rename', 'fsPromises.rename', [0, 1]);
   wrapFsOpenOp(modules.fsPromisesMod, 'open', 'fsPromises.open');
 }
