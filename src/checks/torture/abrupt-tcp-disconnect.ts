@@ -1,3 +1,4 @@
+import { createAbortError, isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
@@ -35,21 +36,7 @@ interface MutableTarget {
   readonly urlPath: string;
 }
 
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
-function createAbortError(signal: AbortSignal | undefined): Error {
-  const reason: unknown = signal?.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== ''
-      ? reason
-      : 'Abrupt TCP disconnect check aborted.',
-  );
-}
+const ABRUPT_DISCONNECT_ABORT_MESSAGE = 'Abrupt TCP disconnect check aborted.';
 
 function collectMutableMethod(route: DiscoveredApiRoute): string | undefined {
   if (route.router === 'pages') {
@@ -84,13 +71,13 @@ function collectTargets(ctx: CheckContext): readonly MutableTarget[] {
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted === true) {
-    return Promise.reject(createAbortError(signal));
+  if (isSignalAborted(signal)) {
+    return Promise.reject(createAbortError(signal, ABRUPT_DISCONNECT_ABORT_MESSAGE));
   }
   return new Promise<void>((resolveSleep, rejectSleep) => {
     const onAbort = (): void => {
       clearTimeout(timer);
-      rejectSleep(createAbortError(signal));
+      rejectSleep(createAbortError(signal, ABRUPT_DISCONNECT_ABORT_MESSAGE));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -164,9 +151,7 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
 
     try {
       for (const target of targets) {
-        if (isSignalAborted(ctx.signal)) {
-          throw createAbortError(ctx.signal);
-        }
+        throwIfAborted(ctx.signal, ABRUPT_DISCONNECT_ABORT_MESSAGE);
 
         const targetUrl = resolveSafeProbeUrl(req.localUrl, target.urlPath);
         const partialRequest = buildPartialHttpRequest(targetUrl, target.method);
@@ -187,9 +172,7 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
           }),
         );
 
-        if (isSignalAborted(ctx.signal)) {
-          throw createAbortError(ctx.signal);
-        }
+        throwIfAborted(ctx.signal, ABRUPT_DISCONNECT_ABORT_MESSAGE);
 
         for (const outcome of connectOutcomes) {
           if (outcome.status === 'rejected') {
@@ -219,9 +202,7 @@ export const abruptTcpDisconnectCheck: CheckPlugin = {
       }
     }
 
-    if (isSignalAborted(ctx.signal)) {
-      throw createAbortError(ctx.signal);
-    }
+    throwIfAborted(ctx.signal, ABRUPT_DISCONNECT_ABORT_MESSAGE);
 
     if (disconnectedCount === 0 && socketErrors.length > 0) {
       return {

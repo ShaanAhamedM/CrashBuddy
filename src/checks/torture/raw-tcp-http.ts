@@ -1,5 +1,6 @@
 import { Socket, connect as netConnect, isIP } from 'node:net';
 import { TLSSocket, connect as tlsConnect } from 'node:tls';
+import { createAbortError, isSignalAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { HttpProbeResponse } from '../http-probe.js';
 
@@ -73,17 +74,7 @@ function normalizeTimeoutMs(timeoutMs: number | undefined): number {
   return Math.max(1, Math.trunc(timeoutMs));
 }
 
-function createAbortError(signal: AbortSignal | undefined): Error {
-  const reason: unknown = signal?.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== ''
-      ? reason
-      : 'Raw TCP operation aborted.',
-  );
-}
+const RAW_TCP_ABORT_MESSAGE = 'Raw TCP operation aborted.';
 
 /**
  * Structurally decodes an HTTP/1.1 `Transfer-Encoding: chunked` body (RFC 9112 §7.1)
@@ -230,8 +221,8 @@ export function connectRawSocket(targetUrl: URL, options: RawSocketOptions = {})
   const host = normalizeConnectHost(targetUrl.hostname);
   const port = getTargetPort(targetUrl);
 
-  if (options.signal?.aborted === true) {
-    return Promise.reject(createAbortError(options.signal));
+  if (isSignalAborted(options.signal)) {
+    return Promise.reject(createAbortError(options.signal, RAW_TCP_ABORT_MESSAGE));
   }
 
   return new Promise<RawSocket>((resolveConnect, rejectConnect) => {
@@ -263,7 +254,7 @@ export function connectRawSocket(targetUrl: URL, options: RawSocketOptions = {})
     };
 
     const onAbort = (): void => {
-      fail(createAbortError(options.signal));
+      fail(createAbortError(options.signal, RAW_TCP_ABORT_MESSAGE));
     };
 
     const onConnected = (): void => {
@@ -305,8 +296,8 @@ export function writeBufferAndDrain(
 ): Promise<void> {
   const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
 
-  if (options.signal?.aborted === true) {
-    return Promise.reject(createAbortError(options.signal));
+  if (isSignalAborted(options.signal)) {
+    return Promise.reject(createAbortError(options.signal, RAW_TCP_ABORT_MESSAGE));
   }
   if (chunk.length === 0) {
     return Promise.resolve();
@@ -361,7 +352,7 @@ export function writeBufferAndDrain(
       fail(new Error('Socket closed during buffered write.'), false);
     };
     const onAbort = (): void => {
-      fail(createAbortError(options.signal), true);
+      fail(createAbortError(options.signal, RAW_TCP_ABORT_MESSAGE), true);
     };
 
     socket.on('error', onError);
@@ -551,9 +542,9 @@ export function readRawHttpResponse(
   const maxRawBytes = maxBodyBytes + MAX_HEADER_BYTES;
   const startedAt = performance.now();
 
-  if (options.signal?.aborted === true) {
+  if (isSignalAborted(options.signal)) {
     destroySocketAbruptly(socket);
-    return Promise.reject(createAbortError(options.signal));
+    return Promise.reject(createAbortError(options.signal, RAW_TCP_ABORT_MESSAGE));
   }
 
   if (socket.destroyed) {
@@ -643,7 +634,7 @@ export function readRawHttpResponse(
     };
 
     const onAbort = (): void => {
-      fail(createAbortError(options.signal));
+      fail(createAbortError(options.signal, RAW_TCP_ABORT_MESSAGE));
     };
 
     const onError = (err: Error): void => {

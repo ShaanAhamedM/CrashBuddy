@@ -1,3 +1,4 @@
+import { createAbortError, isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import {
@@ -34,21 +35,7 @@ export interface SinglePacketRaceOptions {
   readonly concurrency?: number;
 }
 
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
-function createAbortError(signal: AbortSignal | undefined): Error {
-  const reason: unknown = signal?.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  return new Error(
-    typeof reason === 'string' && reason.trim() !== ''
-      ? reason
-      : 'Single-packet race aborted.',
-  );
-}
+const SINGLE_PACKET_ABORT_MESSAGE = 'Single-packet race aborted.';
 
 function waitPreFlushBarrier(
   readySockets: readonly RawSocket[],
@@ -56,7 +43,7 @@ function waitPreFlushBarrier(
   signal?: AbortSignal,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
   if (isSignalAborted(signal)) {
-    return Promise.reject(createAbortError(signal));
+    return Promise.reject(createAbortError(signal, SINGLE_PACKET_ABORT_MESSAGE));
   }
 
   const alreadyBroken = readySockets.find((socket) => socket.destroyed || !socket.writable);
@@ -85,7 +72,7 @@ function waitPreFlushBarrier(
       }
       settled = true;
       cleanup();
-      rejectBarrier(createAbortError(signal));
+      rejectBarrier(createAbortError(signal, SINGLE_PACKET_ABORT_MESSAGE));
     };
 
     const onSocketClosed = (): void => {
@@ -140,9 +127,7 @@ async function fireSinglePacketRaceBurst(options: {
   readonly responses: readonly HttpProbeResponse[];
   readonly errors: readonly string[];
 }> {
-  if (isSignalAborted(options.signal)) {
-    throw createAbortError(options.signal);
-  }
+  throwIfAborted(options.signal, SINGLE_PACKET_ABORT_MESSAGE);
 
   const targetUrl = resolveSafeProbeUrl(options.baseUrl, options.path);
   const requestBuf = buildHttp1PostRequestBuffer(targetUrl, options.body);
@@ -154,7 +139,7 @@ async function fireSinglePacketRaceBurst(options: {
   const stageAbort = new AbortController();
   let firstStageError: string | undefined;
   const onCallerAbort = (): void => {
-    stageAbort.abort(createAbortError(options.signal));
+    stageAbort.abort(createAbortError(options.signal, SINGLE_PACKET_ABORT_MESSAGE));
   };
   options.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
@@ -173,7 +158,7 @@ async function fireSinglePacketRaceBurst(options: {
           sockets.push(socket);
           if (stageAbort.signal.aborted) {
             destroySocketAbruptly(socket);
-            throw createAbortError(stageAbort.signal);
+            throw createAbortError(stageAbort.signal, SINGLE_PACKET_ABORT_MESSAGE);
           }
           await writeBufferAndDrain(socket, prefix, {
             timeoutMs: SOCKET_TIMEOUT_MS,
@@ -196,9 +181,7 @@ async function fireSinglePacketRaceBurst(options: {
       }),
     );
 
-    if (options.signal?.aborted === true) {
-      throw createAbortError(options.signal);
-    }
+    throwIfAborted(options.signal, SINGLE_PACKET_ABORT_MESSAGE);
 
     const readySockets: RawSocket[] = [];
     for (const outcome of staged) {
@@ -248,9 +231,7 @@ async function fireSinglePacketRaceBurst(options: {
     }
 
     const settledReads = await Promise.allSettled(readPromises);
-    if (isSignalAborted(options.signal)) {
-      throw createAbortError(options.signal);
-    }
+    throwIfAborted(options.signal, SINGLE_PACKET_ABORT_MESSAGE);
 
     const responses: HttpProbeResponse[] = [];
     for (const readOutcome of settledReads) {
@@ -336,9 +317,7 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
       const warnings: string[] = [];
 
       for (const target of targets) {
-        if (isSignalAborted(ctx.signal)) {
-          throw createAbortError(ctx.signal);
-        }
+        throwIfAborted(ctx.signal, SINGLE_PACKET_ABORT_MESSAGE);
 
         const safePath = sanitizeForTerminal(target.urlPath);
         try {

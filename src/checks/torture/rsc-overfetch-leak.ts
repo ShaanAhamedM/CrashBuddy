@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { selectPublicPageRoutes } from '../browser/launcher.js';
@@ -464,10 +465,6 @@ export function extractSensitiveFlightFieldsFromHtml(html: string): readonly str
   return Array.from(foundKeys).sort();
 }
 
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
 /**
  * Audits Next.js HTML `__next_f` Flight chunks and `RSC: 1` `text/x-component` responses across
  * public pages for serialized backend-only fields (without ever storing or displaying values).
@@ -489,9 +486,7 @@ export const rscOverfetchLeakCheck: CheckPlugin = {
     const probeErrors: string[] = [];
 
     for (const route of routes) {
-      if (isSignalAborted(ctx.signal)) {
-        throw new Error('RSC over-fetch check aborted by caller signal.');
-      }
+      throwIfAborted(ctx.signal, 'RSC over-fetch check aborted by caller signal.');
 
       const safeRoute = sanitizeForTerminal(route);
       const routeLeakedKeys = new Set<string>();

@@ -1,3 +1,4 @@
+import { throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CageMetricsSample } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
@@ -149,19 +150,7 @@ function buildRedosJsonBodies(): readonly string[] {
   ];
 }
 
-function checkAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted === true) {
-    const reason: unknown = signal.reason;
-    if (reason instanceof Error) {
-      throw reason;
-    }
-    throw new Error(
-      typeof reason === 'string' && reason.trim() !== ''
-        ? reason
-        : 'Parser and ReDoS bomb check aborted by caller signal.',
-    );
-  }
-}
+const PARSER_BOMB_ABORT_MESSAGE = 'Parser and ReDoS bomb check aborted by caller signal.';
 
 function isTimeoutErrorMessage(message: string): boolean {
   return /timed out|timeout/i.test(message);
@@ -294,7 +283,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
       readonly path: string;
       readonly body?: string;
     }): Promise<{ readonly durationMs: number; readonly timedOut: boolean; readonly bodyText?: string }> => {
-      checkAborted(ctx.signal);
+      throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
       const first = await probeHttp({
         baseUrl: req.localUrl,
         path: params.path,
@@ -309,7 +298,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
       // If the first benign probe looks like a cold start (>400ms), take a second warm reading
       // and use the lower value so cold-start latency neither false-positives nor hides ReDoS.
       if (first.durationMs > COLD_START_RECHECK_THRESHOLD_MS) {
-        checkAborted(ctx.signal);
+        throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
         const second = await probeHttp({
           baseUrl: req.localUrl,
           path: params.path,
@@ -340,7 +329,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
       readonly baselineDurationMs?: number;
       readonly baselineTimedOut?: boolean;
     }): Promise<void> => {
-      checkAborted(ctx.signal);
+      throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
       const probeStartTs = Date.now();
       // Ensure prior telemetry lines are ingested before the probe window starts.
       ctx.cage?.getMetrics();
@@ -390,7 +379,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
           }
         }
       } catch (probeError: unknown) {
-        checkAborted(ctx.signal);
+        throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
         const detail = probeError instanceof Error ? probeError.message : String(probeError);
         if (
           params.measureLagAndDuration &&
@@ -448,7 +437,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
           );
         }
       } catch (followUpErr: unknown) {
-        checkAborted(ctx.signal);
+        throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
         const detail =
           followUpErr instanceof Error ? followUpErr.message : String(followUpErr);
         if (isTimeoutErrorMessage(detail)) {
@@ -498,7 +487,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
         });
         baselineDurationMs = baseline.durationMs;
       } catch (baselineErr: unknown) {
-        checkAborted(ctx.signal);
+        throwIfAborted(ctx.signal, PARSER_BOMB_ABORT_MESSAGE);
         const detail = baselineErr instanceof Error ? baselineErr.message : String(baselineErr);
         if (isTimeoutErrorMessage(detail)) {
           baselineTimedOut = true;

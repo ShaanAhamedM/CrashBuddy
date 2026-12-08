@@ -1,3 +1,4 @@
+import { createAbortError, throwIfAborted } from '../core/abort.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
 import type { CheckContext, CheckResult } from '../types/check.js';
 
@@ -330,22 +331,12 @@ export async function probeHttp(req: HttpProbeRequest): Promise<HttpProbeRespons
     );
   }
 
-  if (req.signal?.aborted === true) {
-    const reason: unknown = req.signal.reason;
-    throw reason instanceof Error
-      ? reason
-      : new Error(typeof reason === 'string' && reason.trim() !== '' ? reason : 'HTTP probe aborted.');
-  }
+  throwIfAborted(req.signal, 'HTTP probe aborted.');
 
   const startedAt = performance.now();
   const controller = new AbortController();
   const onCallerAbort = (): void => {
-    const reason: unknown = req.signal?.reason;
-    controller.abort(
-      reason instanceof Error
-        ? reason
-        : new Error(typeof reason === 'string' && reason.trim() !== '' ? reason : 'HTTP probe aborted.'),
-    );
+    controller.abort(createAbortError(req.signal, 'HTTP probe aborted.'));
   };
   req.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
