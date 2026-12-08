@@ -312,6 +312,7 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
       }
 
       const raceFindings: string[] = [];
+      const unexercised: string[] = [];
       const affectedTargets: string[] = [];
       const probeErrors: string[] = [];
       const warnings: string[] = [];
@@ -352,6 +353,12 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
           if (succeeded.length < 2) {
             if (burst.errors.length > 0) {
               probeErrors.push(`POST ${safePath}: ${burst.errors[0]}`);
+            } else if (succeeded.length === 0) {
+              // Nothing got through to the handler (login required, validation error, 404...), so no race was tested.
+              const statuses = Array.from(new Set(burst.responses.map((res) => res.status))).sort(
+                (a, b) => a - b,
+              );
+              unexercised.push(`POST ${safePath} (HTTP ${statuses.join('/')})`);
             }
             continue;
           }
@@ -418,13 +425,35 @@ export function createSinglePacketRaceCheck(options: SinglePacketRaceOptions = {
         };
       }
 
+      if (unexercised.length === targets.length) {
+        return {
+          id: CHECK_ID,
+          passed: true,
+          skipped: true,
+          severity: 'info',
+          summary:
+            'No transactional route could be exercised: no request got past login or validation, so no race was tested.',
+          evidence: [
+            `Not exercised: ${unexercised.join(', ')}.`,
+            'This probe sends no login credentials, so routes that need a signed-in user are not covered; test them by hand.',
+            ...warnings,
+          ].join(' '),
+          durationMs: elapsedMs(startedAt),
+        };
+      }
+
+      const exercisedCount = targets.length - unexercised.length;
       return {
         id: CHECK_ID,
         passed: true,
         severity: 'info',
-        summary: `Synchronized ${concurrency}-socket last-byte race held firm on ${targets.length} transactional route(s).`,
+        summary:
+          unexercised.length > 0
+            ? `Synchronized ${concurrency}-socket last-byte race held firm on ${exercisedCount} of ${targets.length} transactional route(s); ${unexercised.length} could not be exercised.`
+            : `Synchronized ${concurrency}-socket last-byte race held firm on ${targets.length} transactional route(s).`,
         evidence: [
           `Tested ${targets.map((t) => `POST ${sanitizeForTerminal(t.urlPath)}`).join(', ')}.`,
+          ...(unexercised.length > 0 ? [`Not exercised: ${unexercised.join(', ')}.`] : []),
           ...warnings,
         ].join(' '),
         durationMs: elapsedMs(startedAt),

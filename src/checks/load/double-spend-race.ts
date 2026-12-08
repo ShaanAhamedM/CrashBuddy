@@ -406,6 +406,7 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
       }
 
       const raceFindings: string[] = [];
+      const unexercised: string[] = [];
       const affectedTargets: string[] = [];
       const probeErrors: string[] = [];
       const warnings: string[] = [];
@@ -445,6 +446,12 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
           if (succeeded.length < 2) {
             if (burst.errors.length > 0) {
               probeErrors.push(`POST ${safePath}: ${burst.errors[0]}`);
+            } else if (succeeded.length === 0) {
+              // Nothing got through to the handler (login required, validation error, 404...), so no race was tested.
+              const statuses = Array.from(new Set(burst.responses.map((res) => res.status))).sort(
+                (a, b) => a - b,
+              );
+              unexercised.push(`POST ${safePath} (HTTP ${statuses.join('/')})`);
             }
             continue;
           }
@@ -514,13 +521,35 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
         };
       }
 
+      if (unexercised.length === targets.length) {
+        return {
+          id: CHECK_ID,
+          passed: true,
+          skipped: true,
+          severity: 'info',
+          summary:
+            'No transactional route could be exercised: no request got past login or validation, so no race was tested.',
+          evidence: [
+            `Not exercised: ${unexercised.join(', ')}.`,
+            'This probe sends no login credentials, so routes that need a signed-in user are not covered; test them by hand.',
+            ...warnings,
+          ].join(' '),
+          durationMs: elapsedMs(startedAt),
+        };
+      }
+
+      const exercisedCount = targets.length - unexercised.length;
       return {
         id: CHECK_ID,
         passed: true,
         severity: 'info',
-        summary: `Tested ${targets.length} transactional route(s) with ${concurrency} simultaneous requests without double-spend.`,
+        summary:
+          unexercised.length > 0
+            ? `Tested ${exercisedCount} of ${targets.length} transactional route(s) with ${concurrency} simultaneous requests without double-spend; ${unexercised.length} could not be exercised.`
+            : `Tested ${targets.length} transactional route(s) with ${concurrency} simultaneous requests without double-spend.`,
         evidence: [
           `Race-tested ${targets.map((t) => `POST ${sanitizeForTerminal(t.urlPath)}`).join(', ')}.`,
+          ...(unexercised.length > 0 ? [`Not exercised: ${unexercised.join(', ')}.`] : []),
           ...warnings,
         ].join(' '),
         durationMs: elapsedMs(startedAt),

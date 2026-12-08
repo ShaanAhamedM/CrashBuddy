@@ -131,6 +131,7 @@ export function createMissingRateLimitCheck(
       }
 
       const findings: string[] = [];
+      const unexercised: string[] = [];
       const affectedTargets: string[] = [];
       const probeErrors: string[] = [];
 
@@ -194,6 +195,14 @@ export function createMissingRateLimitCheck(
               `POST ${safePath} processed ${processedCount} rapid requests with 0 HTTP 429 responses (2xx=${metrics.status2xx}, 4xx=${metrics.status4xx}, ${metrics.requestsPerSec} req/s)`,
             );
             affectedTargets.push(safePath);
+          } else if (
+            !enforced &&
+            processedCount === 0 &&
+            metrics.errors === 0 &&
+            metrics.timeouts === 0
+          ) {
+            // Every answer was a 404/405: the burst never reached a real handler.
+            unexercised.push(`POST ${safePath}`);
           }
         } catch (error: unknown) {
           if (isSignalAborted(ctx.signal)) {
@@ -234,12 +243,28 @@ export function createMissingRateLimitCheck(
         };
       }
 
+      if (unexercised.length === targets.length) {
+        return {
+          id: CHECK_ID,
+          passed: true,
+          skipped: true,
+          severity: 'info',
+          summary: 'No auth route could be exercised: every burst was answered with 404/405, so the handlers were never reached.',
+          evidence: `Not exercised: ${unexercised.join(', ')}. Check that these routes accept POST at the discovered path.`,
+          durationMs: elapsedMs(startedAt),
+        };
+      }
+
+      const exercisedCount = targets.length - unexercised.length;
       return {
         id: CHECK_ID,
         passed: true,
         severity: 'info',
-        summary: `All ${targets.length} auth endpoint(s) enforced rate limiting under burst load.`,
-        evidence: `Burst-tested ${targets.map((p) => `POST ${sanitizeForTerminal(p)}`).join(', ')} (${amount} requests, ${connections} connections).`,
+        summary:
+          unexercised.length > 0
+            ? `${exercisedCount} of ${targets.length} auth endpoint(s) enforced rate limiting under burst load; ${unexercised.length} could not be exercised.`
+            : `All ${targets.length} auth endpoint(s) enforced rate limiting under burst load.`,
+        evidence: `Burst-tested ${targets.map((p) => `POST ${sanitizeForTerminal(p)}`).join(', ')} (${amount} requests, ${connections} connections).${unexercised.length > 0 ? ` Not exercised (404/405 only): ${unexercised.join(', ')}.` : ''}`,
         durationMs: elapsedMs(startedAt),
       };
     },
