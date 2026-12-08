@@ -306,7 +306,7 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
         probeError instanceof Error ? probeError.message : String(probeError);
     }
 
-    const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(logCursor) ?? [];
+    const newCrashes = ctx.serverLogs?.getFatalCrashIndicatorsSince(logCursor) ?? [];
     const oomLogHit = newCrashes.find((entry) => OOM_LOG_RE.test(entry.line));
 
     const analysis = analyzeCageMemoryWave({

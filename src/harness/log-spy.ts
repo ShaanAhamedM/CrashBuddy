@@ -23,6 +23,14 @@ const ANSI_ESCAPE_RE = new RegExp(
 const CRASH_INDICATOR_RE =
   /UnhandledPromiseRejection|unhandledRejection|uncaughtException|ERR_UNHANDLED_REJECTION|FATAL ERROR|\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|AggregateError)\b|\bError:|^\s+at\s+(?:.+:\d+:\d+\)?$|\S+\s+\((?:<anonymous>|native)\)$)/;
 
+/**
+ * Strict "the process really died or is dying" markers. Unlike CRASH_INDICATOR_RE this ignores ordinary
+ * `Error:` lines and stack frames, because an app that handles a failure and logs it is behaving correctly.
+ * `Node.js vNN` is the banner Node prints after a fatal uncaught exception.
+ */
+const FATAL_CRASH_INDICATOR_RE =
+  /UnhandledPromiseRejection|unhandledRejection|uncaughtException|ERR_UNHANDLED_REJECTION|ERR_UNHANDLED_ERROR|Unhandled 'error' event|FATAL ERROR|JavaScript heap out of memory|ERR_WORKER_OUT_OF_MEMORY|^Node\.js v\d+\./;
+
 function stripAnsi(text: string): string {
   return text.replace(ANSI_ESCAPE_RE, '');
 }
@@ -140,6 +148,16 @@ export class ServerLogSpy {
   public getCrashIndicatorsSince(cursor: number): readonly ServerLogEntry[] {
     return this.getLinesSince(cursor).filter((entry) =>
       CRASH_INDICATOR_RE.test(stripAnsi(entry.line)),
+    );
+  }
+
+  /**
+   * Returns retained entries appended strictly after `cursor` that show a real process crash
+   * (uncaught exception, unhandled rejection, V8 fatal error). Handled, logged errors do not match.
+   */
+  public getFatalCrashIndicatorsSince(cursor: number): readonly ServerLogEntry[] {
+    return this.getLinesSince(cursor).filter((entry) =>
+      FATAL_CRASH_INDICATOR_RE.test(stripAnsi(entry.line)),
     );
   }
 

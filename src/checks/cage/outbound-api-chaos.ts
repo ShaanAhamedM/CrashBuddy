@@ -155,7 +155,8 @@ export const outboundApiChaosCheck: CheckPlugin = {
               ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
             });
             const hasStackLeak = STACK_TRACE_MARKER_RE.test(res.bodyText);
-            const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(preLogCursor) ?? [];
+            // Only real process crashes count here: a handled upstream failure that the app logs is correct behaviour.
+            const newCrashes = ctx.serverLogs?.getFatalCrashIndicatorsSince(preLogCursor) ?? [];
 
             const unhandledStatus = isUnhandledChaosStatus(res.status);
             if (unhandledStatus || hasStackLeak || newCrashes.length > 0) {

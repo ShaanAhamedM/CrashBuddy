@@ -149,6 +149,32 @@ describe('ServerLogSpy', () => {
     ]);
   });
 
+  it('treats only real process crashes as fatal, not handled errors that an app logs', () => {
+    const spy = new ServerLogSpy();
+    // Handled and logged: correct behaviour, must not count.
+    spy.push('stderr', 'Error: upstream billing API returned 503\n');
+    spy.push('stderr', '    at fetchInvoices (/app/lib/billing.ts:12:9)\n');
+    spy.push('stderr', 'TypeError: fetch failed\n');
+    spy.push('stdout', 'GET /api/invoices 200 in 1200ms\n');
+    expect(spy.getFatalCrashIndicatorsSince(0)).toEqual([]);
+    expect(spy.getCrashIndicatorsSince(0).length).toBe(3);
+
+    const cursor = spy.getCursor();
+    // Real crashes: each of these must count.
+    spy.push('stderr', '⨯ uncaughtException: Error: boom\n');
+    spy.push('stderr', '⨯ unhandledRejection: TypeError: nope\n');
+    spy.push('stderr', 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n');
+    spy.push('stderr', "node:events:497\n      throw er; // Unhandled 'error' event\n");
+    spy.push('stderr', 'Node.js v22.4.0\n');
+    expect(spy.getFatalCrashIndicatorsSince(cursor).map((entry) => entry.line)).toEqual([
+      '⨯ uncaughtException: Error: boom',
+      '⨯ unhandledRejection: TypeError: nope',
+      'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory',
+      "      throw er; // Unhandled 'error' event",
+      'Node.js v22.4.0',
+    ]);
+  });
+
   it('clears all buffered entries and pending chunks', () => {
     const spy = new ServerLogSpy();
     spy.push('stdout', 'partial-line');
