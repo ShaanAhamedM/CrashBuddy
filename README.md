@@ -32,13 +32,15 @@ CrashTest doesn't just say *"failed"* and leave you guessing. For **every bug** 
    Where:      /api/orders/order-1
    Proof:      Account B opened Account A's order and got the full data back.
    How to fix: Make sure the logged-in user owns the order before sending it back.
-   Re-check:   npx crashtest run . --only auth/idor-cross-account
+   Re-check:   npx crashtest run . --only auth/idor-cross-account --force-build
 
 2. [CRITICAL] Secret Stripe key leaked to the browser
    Where:      .env.local (NEXT_PUBLIC_STRIPE_SECRET_KEY)
    How to fix: Remove NEXT_PUBLIC_ so this secret stays on the server only.
    Re-check:   npx crashtest run . --only config/leaked-client-secrets
 ```
+
+CrashTest adds `--force-build` for checks that test your running app — it rebuilds first so your fix is included instead of testing the old build.
 
 ---
 
@@ -106,8 +108,8 @@ npx crashtest run . \
   --owned-route /api/orders/order-1 \
   --dossier ./FIX_DOSSIER.md
 
-# Re-run just one issue after fixing it
-npx crashtest run . --only auth/open-admin-routes
+# Re-run just one issue after fixing it (rebuilds so your fix is included)
+npx crashtest run . --only auth/open-admin-routes --force-build
 
 # See all 27 checks / see all options
 npx crashtest list
