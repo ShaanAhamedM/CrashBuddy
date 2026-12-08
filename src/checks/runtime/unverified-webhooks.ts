@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
@@ -103,6 +104,7 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
     const probeErrors: string[] = [];
 
     for (const target of targets) {
+      throwIfAborted(ctx.signal, 'Unverified webhooks check aborted.');
       const safePath = sanitizeForTerminal(target.urlPath);
       try {
         let res = await probeHttp({
@@ -111,19 +113,23 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
           method: target.method,
           headers: { 'content-type': 'application/json' },
           body: FAKE_WEBHOOK_JSON_PAYLOAD,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
 
         // Some webhook providers (e.g., Twilio, Slack, form-encoded GitHub) reject JSON with 415
         // even when no signature verification exists; retry with form-urlencoded.
         if (res.status === 415) {
+          throwIfAborted(ctx.signal, 'Unverified webhooks check aborted.');
           res = await probeHttp({
             baseUrl: req.localUrl,
             path: target.urlPath,
             method: target.method,
             headers: { 'content-type': 'application/x-www-form-urlencoded' },
             body: FAKE_WEBHOOK_FORM_PAYLOAD,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
         }
+        throwIfAborted(ctx.signal, 'Unverified webhooks check aborted.');
 
         if (res.status >= 200 && res.status < 300) {
           const preview = formatBodyPreview(res.bodyText, res.headers['content-type']);
@@ -131,6 +137,9 @@ export const unverifiedWebhooksCheck: CheckPlugin = {
           affectedPaths.push(safePath);
         }
       } catch (error: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw error;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         probeErrors.push(`${target.method} ${safePath}: ${sanitizeForTerminal(detail)}`);
       }

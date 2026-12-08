@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   normalizeOwnedRoutePath,
   redactAuthSecretsFromText,
@@ -47,16 +48,22 @@ async function probeGetSafely(
   path: string,
   auth: AuthConfig | undefined,
   headers?: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
 ): Promise<SafeProbeOutcome> {
+  throwIfAborted(signal, 'Private cache headers check aborted.');
   try {
     const response = await probeHttp({
       baseUrl,
       path,
       method: 'GET',
       ...(headers !== undefined ? { headers } : {}),
+      ...(signal !== undefined ? { signal } : {}),
     });
     return { response };
   } catch (probeError: unknown) {
+    if (isSignalAborted(signal)) {
+      throw probeError;
+    }
     const rawMsg = probeError instanceof Error ? probeError.message : String(probeError);
     return {
       errorDetail: `${redactRouteForDisplay(path)}: ${redactAuthSecretsFromText(rawMsg, auth)}`,
@@ -326,13 +333,18 @@ export const privateCacheHeadersCheck: CheckPlugin = {
     const probeFailures: string[] = [...invalidOwnedRouteErrors];
 
     for (const route of candidateRoutes) {
+      throwIfAborted(ctx.signal, 'Private cache headers check aborted.');
       const isExplicitOwned = explicitOwnedSet.has(route);
       const [outcomeA, outcomeAnon] = isExplicitOwned
-        ? [await probeGetSafely(requirement.localUrl, route, ctx.auth, userA.headers), undefined]
+        ? [
+            await probeGetSafely(requirement.localUrl, route, ctx.auth, userA.headers, ctx.signal),
+            undefined,
+          ]
         : await Promise.all([
-            probeGetSafely(requirement.localUrl, route, ctx.auth, userA.headers),
-            probeGetSafely(requirement.localUrl, route, ctx.auth),
+            probeGetSafely(requirement.localUrl, route, ctx.auth, userA.headers, ctx.signal),
+            probeGetSafely(requirement.localUrl, route, ctx.auth, undefined, ctx.signal),
           ]);
+      throwIfAborted(ctx.signal, 'Private cache headers check aborted.');
 
       if (outcomeA.errorDetail !== undefined) {
         probeFailures.push(outcomeA.errorDetail);

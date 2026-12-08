@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   normalizeOwnedRoutePath,
   redactAuthSecretsFromText,
@@ -37,16 +38,22 @@ async function probeGetSafely(
   path: string,
   auth: AuthConfig | undefined,
   headers?: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
 ): Promise<SafeProbeOutcome> {
+  throwIfAborted(signal, 'Cross-account IDOR check aborted.');
   try {
     const response = await probeHttp({
       baseUrl,
       path,
       method: 'GET',
       ...(headers !== undefined ? { headers } : {}),
+      ...(signal !== undefined ? { signal } : {}),
     });
     return { response };
   } catch (probeError: unknown) {
+    if (isSignalAborted(signal)) {
+      throw probeError;
+    }
     const rawMsg = probeError instanceof Error ? probeError.message : String(probeError);
     return {
       errorDetail: `${redactRouteForDisplay(path)}: ${redactAuthSecretsFromText(rawMsg, auth)}`,
@@ -89,6 +96,7 @@ async function discoverCandidateOwnedRoutes(
 
   const staticGetApiPaths = new Set<string>();
   for (const apiRoute of ctx.discovery.apiRoutes) {
+    throwIfAborted(ctx.signal, 'Cross-account IDOR check aborted.');
     const supportsGet =
       apiRoute.methods.includes('GET') ||
       (apiRoute.router === 'pages' && apiRoute.methods.length === 0);
@@ -98,6 +106,7 @@ async function discoverCandidateOwnedRoutes(
   }
 
   for (const apiRoute of ctx.discovery.apiRoutes) {
+    throwIfAborted(ctx.signal, 'Cross-account IDOR check aborted.');
     const supportsGet =
       apiRoute.methods.includes('GET') ||
       (apiRoute.router === 'pages' && apiRoute.methods.length === 0);
@@ -121,10 +130,11 @@ async function discoverCandidateOwnedRoutes(
     }
 
     const [listOutcomeA, listOutcomeB, listOutcomeAnon] = await Promise.all([
-      probeGetSafely(localUrl, parentPath, ctx.auth, userA.headers),
-      probeGetSafely(localUrl, parentPath, ctx.auth, userB.headers),
-      probeGetSafely(localUrl, parentPath, ctx.auth),
+      probeGetSafely(localUrl, parentPath, ctx.auth, userA.headers, ctx.signal),
+      probeGetSafely(localUrl, parentPath, ctx.auth, userB.headers, ctx.signal),
+      probeGetSafely(localUrl, parentPath, ctx.auth, undefined, ctx.signal),
     ]);
+    throwIfAborted(ctx.signal, 'Cross-account IDOR check aborted.');
 
     if (listOutcomeA.errorDetail !== undefined) {
       discoveryErrors.push(`userA list discovery ${listOutcomeA.errorDetail}`);
@@ -263,7 +273,14 @@ export const idorCrossAccountCheck: CheckPlugin = {
     const probeFailures: string[] = [...discoveryErrors];
 
     for (const route of candidateRoutes) {
-      const outcomeA = await probeGetSafely(requirement.localUrl, route, ctx.auth, userA.headers);
+      throwIfAborted(ctx.signal, 'Cross-account IDOR check aborted.');
+      const outcomeA = await probeGetSafely(
+        requirement.localUrl,
+        route,
+        ctx.auth,
+        userA.headers,
+        ctx.signal,
+      );
       if (outcomeA.errorDetail !== undefined) {
         probeFailures.push(`userA ${outcomeA.errorDetail}`);
         continue;
@@ -275,9 +292,10 @@ export const idorCrossAccountCheck: CheckPlugin = {
       verifiedRoutes.push(route);
 
       const [outcomeB, outcomeAnon] = await Promise.all([
-        probeGetSafely(requirement.localUrl, route, ctx.auth, userB.headers),
-        probeGetSafely(requirement.localUrl, route, ctx.auth),
+        probeGetSafely(requirement.localUrl, route, ctx.auth, userB.headers, ctx.signal),
+        probeGetSafely(requirement.localUrl, route, ctx.auth, undefined, ctx.signal),
       ]);
+      throwIfAborted(ctx.signal, 'Cross-account IDOR check aborted.');
 
       if (outcomeB.errorDetail !== undefined) {
         probeFailures.push(`userB ${outcomeB.errorDetail}`);

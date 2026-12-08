@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
@@ -129,13 +130,16 @@ export const openAdminRoutesCheck: CheckPlugin = {
     const probeErrors: string[] = [];
 
     for (const target of targets) {
+      throwIfAborted(ctx.signal, 'Open admin routes check aborted.');
       const safePath = sanitizeForTerminal(target.urlPath);
       try {
         const res = await probeHttp({
           baseUrl: req.localUrl,
           path: target.urlPath,
           method: target.method,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
+        throwIfAborted(ctx.signal, 'Open admin routes check aborted.');
         if (res.status >= 200 && res.status < 300) {
           exposed.push({
             method: target.method,
@@ -145,6 +149,9 @@ export const openAdminRoutesCheck: CheckPlugin = {
           });
         }
       } catch (error: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw error;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         probeErrors.push(`${target.method} ${safePath}: ${sanitizeForTerminal(detail)}`);
       }

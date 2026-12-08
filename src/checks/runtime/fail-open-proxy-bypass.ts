@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
@@ -98,12 +99,19 @@ export const failOpenProxyBypassCheck: CheckPlugin = {
       };
     }
 
+    throwIfAborted(ctx.signal, 'Fail-open proxy bypass check aborted.');
     const safeProxyFile = sanitizeForTerminal(proxyFile);
     let proxySource: string | undefined;
     let proxyReadNote: string | undefined;
     try {
-      proxySource = await readFile(join(ctx.discovery.rootDir, proxyFile), 'utf8');
+      proxySource = await readFile(join(ctx.discovery.rootDir, proxyFile), {
+        encoding: 'utf8',
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+      });
     } catch (error: unknown) {
+      if (isSignalAborted(ctx.signal)) {
+        throw error;
+      }
       const detail = error instanceof Error ? error.message : String(error);
       proxyReadNote = `Could not statically inspect ${safeProxyFile}: ${sanitizeForTerminal(detail)}`;
     }
@@ -116,12 +124,21 @@ export const failOpenProxyBypassCheck: CheckPlugin = {
     const probeErrors: string[] = [];
 
     for (const candidate of candidates) {
+      throwIfAborted(ctx.signal, 'Fail-open proxy bypass check aborted.');
       try {
-        const baseline = await probeHttp({ baseUrl: req.localUrl, path: candidate.urlPath });
+        const baseline = await probeHttp({
+          baseUrl: req.localUrl,
+          path: candidate.urlPath,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+        });
+        throwIfAborted(ctx.signal, 'Fail-open proxy bypass check aborted.');
         if (BLOCKED_STATUSES.has(baseline.status)) {
           protectedRoutes.push({ ...candidate, baselineStatus: baseline.status });
         }
       } catch (error: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw error;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         probeErrors.push(`GET ${sanitizeForTerminal(candidate.urlPath)}: ${sanitizeForTerminal(detail)}`);
       }
@@ -160,12 +177,15 @@ export const failOpenProxyBypassCheck: CheckPlugin = {
 
     for (const route of protectedRoutes) {
       for (const header of bypassHeaders) {
+        throwIfAborted(ctx.signal, 'Fail-open proxy bypass check aborted.');
         try {
           const probed = await probeHttp({
             baseUrl: req.localUrl,
             path: route.urlPath,
             headers: { [header.name]: header.value },
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
+          throwIfAborted(ctx.signal, 'Fail-open proxy bypass check aborted.');
           if (isBypassedStatus(route, probed.status)) {
             const safeHeaderName = sanitizeForTerminal(header.name);
             const safeHeaderValue = sanitizeForTerminal(header.value);
@@ -177,6 +197,9 @@ export const failOpenProxyBypassCheck: CheckPlugin = {
             bypassedHeaderNames.add(safeHeaderName);
           }
         } catch (error: unknown) {
+          if (isSignalAborted(ctx.signal)) {
+            throw error;
+          }
           const detail = error instanceof Error ? error.message : String(error);
           probeErrors.push(
             `GET ${sanitizeForTerminal(route.urlPath)} (${sanitizeForTerminal(header.name)}): ${sanitizeForTerminal(detail)}`,

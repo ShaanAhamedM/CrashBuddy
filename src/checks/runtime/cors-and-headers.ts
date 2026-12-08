@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../http-probe.js';
@@ -72,6 +73,7 @@ export const corsAndHeadersCheck: CheckPlugin = {
     let poweredByReported = false;
 
     for (const target of targets) {
+      throwIfAborted(ctx.signal, 'CORS and security headers check aborted.');
       const safePath = sanitizeForTerminal(target.urlPath);
       const headers: Record<string, string> =
         target.method === 'OPTIONS'
@@ -84,7 +86,9 @@ export const corsAndHeadersCheck: CheckPlugin = {
           path: target.urlPath,
           method: target.method,
           headers,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
+        throwIfAborted(ctx.signal, 'CORS and security headers check aborted.');
 
         const acao = res.headers['access-control-allow-origin']?.trim();
         const acac = res.headers['access-control-allow-credentials']?.trim();
@@ -127,6 +131,9 @@ export const corsAndHeadersCheck: CheckPlugin = {
           }
         }
       } catch (error: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw error;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         probeErrors.push(`${target.method} ${safePath}: ${sanitizeForTerminal(detail)}`);
       }

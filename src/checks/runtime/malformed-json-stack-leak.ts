@@ -1,3 +1,4 @@
+import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import type { DiscoveredApiRoute } from '../../types/discovery.js';
@@ -74,6 +75,7 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
     const probeErrors: string[] = [];
 
     for (const target of targets) {
+      throwIfAborted(ctx.signal, 'Malformed JSON stack-leak check aborted.');
       const safeTarget = `${target.method} ${sanitizeForTerminal(target.urlPath)}`;
       try {
         const res = await probeHttp({
@@ -82,7 +84,9 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
           method: target.method,
           headers: { 'content-type': 'application/json' },
           body: '{bad json',
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
+        throwIfAborted(ctx.signal, 'Malformed JSON stack-leak check aborted.');
 
         const hasStackLeak = STACK_TRACE_MARKER_RE.test(res.bodyText);
         if (res.status >= 500 || hasStackLeak) {
@@ -97,6 +101,9 @@ export const malformedJsonStackLeakCheck: CheckPlugin = {
           affectedTargets.push(safeTarget);
         }
       } catch (error: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw error;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         probeErrors.push(`${safeTarget}: ${sanitizeForTerminal(detail)}`);
       }
