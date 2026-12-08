@@ -21,13 +21,44 @@ interface WaterfallFinding {
   readonly topTargets: string;
 }
 
-function formatTopEndpoints(events: readonly CageOutboundEvent[]): string {
+const NUMERIC_SEGMENT_RE = /^\d+$/;
+const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LONG_HEX_SEGMENT_RE = /^[0-9a-f]{8,}$/i;
+
+/** Collapses ids in a URL path so `/items/1` and `/items/2` become one `/items/:id` signature. */
+export function normalizeOutboundPath(path: string): string {
+  return path
+    .split('/')
+    .map((segment) =>
+      NUMERIC_SEGMENT_RE.test(segment) ||
+      UUID_SEGMENT_RE.test(segment) ||
+      LONG_HEX_SEGMENT_RE.test(segment)
+        ? ':id'
+        : segment,
+    )
+    .join('/');
+}
+
+function countBySignature(events: readonly CageOutboundEvent[]): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
   for (const ev of events) {
-    const key = `${ev.method} ${ev.host}${ev.path}`;
+    const key = `${ev.method} ${ev.host}${normalizeOutboundPath(ev.path)}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return Array.from(counts.entries())
+  return counts;
+}
+
+/** Size of the biggest group of repeated calls (same method, host and id-normalized path). */
+export function largestRepeatedCallCount(events: readonly CageOutboundEvent[]): number {
+  let largest = 0;
+  for (const count of countBySignature(events).values()) {
+    largest = Math.max(largest, count);
+  }
+  return largest;
+}
+
+function formatTopEndpoints(events: readonly CageOutboundEvent[]): string {
+  return Array.from(countBySignature(events).entries())
     .sort((a, b) => b[1] - a[1] || compareOrdinal(a[0], b[0]))
     .slice(0, 3)
     .map(([target, count]) => `${sanitizeForTerminal(target)} (x${count})`)
@@ -138,12 +169,15 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
         probeWarnings,
       });
 
-      let confirmedCount = firstEvents.length;
+      // Only the biggest group of the SAME call (method + host + path with ids collapsed) is an N+1.
+      // Many different calls on one page are not.
+      const firstRepeatCount = largestRepeatedCallCount(firstEvents);
+      let confirmedCount = firstRepeatCount;
       let representativeEvents = firstEvents;
 
       // Confirm any suspected waterfall with a second isolated probe so one-time cold-start
       // caches or concurrent background stragglers from earlier checks never cause false positives.
-      if (firstEvents.length >= MEDIUM_WATERFALL_THRESHOLD) {
+      if (firstRepeatCount >= MEDIUM_WATERFALL_THRESHOLD) {
         const confirmEvents = await probeRouteOutboundEvents({
           baseUrl: req.localUrl,
           routePath,
@@ -151,8 +185,9 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
           ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           probeWarnings,
         });
-        confirmedCount = Math.min(firstEvents.length, confirmEvents.length);
-        representativeEvents = confirmEvents.length <= firstEvents.length ? confirmEvents : firstEvents;
+        const confirmRepeatCount = largestRepeatedCallCount(confirmEvents);
+        confirmedCount = Math.min(firstRepeatCount, confirmRepeatCount);
+        representativeEvents = confirmRepeatCount <= firstRepeatCount ? confirmEvents : firstEvents;
       }
 
       if (confirmedCount > maxObservedCalls) {
@@ -174,11 +209,11 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
         id: CHECK_ID,
         passed: false,
         severity: hasHigh ? 'high' : 'medium',
-        summary: `Detected N+1 outbound HTTP waterfall on ${findings.length} route(s) (up to ${maxObservedCalls} external requests per render).`,
+        summary: `Detected N+1 outbound HTTP waterfall on ${findings.length} route(s) (up to ${maxObservedCalls} repeats of the same external request per render).`,
         evidence: findings
           .map(
             (f) =>
-              `${sanitizeForTerminal(f.routePath)} triggered ${f.count} outbound calls (${f.topTargets})`,
+              `${sanitizeForTerminal(f.routePath)} repeated the same outbound call ${f.count} times (${f.topTargets})`,
           )
           .join('; '),
         affectedTarget: findings.map((f) => sanitizeForTerminal(f.routePath)).join(', '),
@@ -194,7 +229,7 @@ export const nPlusOneWaterfallCheck: CheckPlugin = {
       id: CHECK_ID,
       passed: true,
       severity: 'info',
-      summary: `Zero N+1 outbound HTTP waterfalls across ${candidateRoutes.length} route(s) (max ${maxObservedCalls} call(s) per request).`,
+      summary: `Zero N+1 outbound HTTP waterfalls across ${candidateRoutes.length} route(s) (max ${maxObservedCalls} repeat(s) of the same call per request).`,
       evidence: `Audited routes: ${candidateRoutes.map((r) => sanitizeForTerminal(r)).join(', ')}${warningSuffix}`,
       durationMs: elapsedMs(startedAt),
     };

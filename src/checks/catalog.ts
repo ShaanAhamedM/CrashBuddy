@@ -52,7 +52,7 @@ const BUILTIN_CHECK_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'cage/outbound-api-chaos':
     'Injects upstream 503, 429, and latency stalls to expose unhandled 500 crashes and missing AbortSignal timeouts.',
   'cage/n-plus-one-waterfall':
-    'Counts external outbound HTTP/fetch calls per request to detect N+1 request waterfalls.',
+    'Counts how often one request repeats the same external HTTP/fetch call (ids collapsed) to detect N+1 request waterfalls.',
   'cage/memory-and-event-loop':
     'Runs a 3-phase traffic wave inside a V8 heap cap to catch memory leaks, OOMs, and event-loop freezes.',
   'browser/page-health-and-hydration':
