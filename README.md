@@ -23,21 +23,24 @@ Real people don't click nicely — they mash buttons, use slow phone Wi-Fi, and 
 CrashTest doesn't just say *"failed"* and leave you guessing. For **every bug** it catches, it tells you:
 
 1. **What went wrong**
-2. **Exact page or route** where it happened
+2. **Exact page or route** where it happened (`Target`)
 3. **Proof** of what broke
-4. **How to fix it** + a **1-line command** to check if your fix worked
+4. **How to fix it** (`Fix Hint`)
+
+This is what you see in your terminal (a real run):
 
 ```text
-1. [CRITICAL] Another user could read a private order
-   Where:      /api/orders/order-1
-   Proof:      Account B opened Account A's order and got the full data back.
-   How to fix: Make sure the logged-in user owns the order before sending it back.
-   Re-check:   npx crashtest run . --only auth/idor-cross-account --force-build
+FAIL (1):
+  [FAIL] [CRITICAL] config/leaked-client-secrets — Found 2 secret-like NEXT_PUBLIC_* env key(s) exposed to client bundles. (1ms)
+    Target:   .env.local
+    Proof:    .env.local: NEXT_PUBLIC_STRIPE_SECRET_KEY; .env.local: NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY
+    Fix Hint: Remove the NEXT_PUBLIC_ prefix from secret keys so Next.js keeps them strictly on the server, and rotate any exposed credentials.
+```
 
-2. [CRITICAL] Secret Stripe key leaked to the browser
-   Where:      .env.local (NEXT_PUBLIC_STRIPE_SECRET_KEY)
-   How to fix: Remove NEXT_PUBLIC_ so this secret stays on the server only.
-   Re-check:   npx crashtest run . --only config/leaked-client-secrets
+Want a **1-line command to check each fix**? Save the Fix File (see below). It adds a **Verify Fix** command under every issue, for example:
+
+```bash
+crashtest run . --only auth/idor-cross-account --force-build
 ```
 
 CrashTest adds `--force-build` for checks that test your running app — it rebuilds first so your fix is included instead of testing the old build.
@@ -120,6 +123,8 @@ Alongside your full bug list, CrashTest gives a quick **0–100 Launch Score** a
 - 🟢 **`90–100` (`SHIP READY`)** — Good to go!
 - 🟡 **`60–89` (`RISKY`)** — Works, but fix a few bumps first.
 - 🔴 **`0–59` (`DO NOT SHIP`)** — Big bugs found; fix the list above before launching.
+
+**Launch Gate (for CI):** CrashTest exits with an error, so your pipeline stops, when any **critical** or **high** issue is found, or when the verdict is `DO NOT SHIP`.
 
 ---
 
