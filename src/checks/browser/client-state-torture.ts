@@ -4,7 +4,9 @@ import {
   sanitizeForTerminal,
   sanitizeSingleLineForTerminal,
 } from '../../core/terminal-text.js';
+import { writeScrubbedWarning } from '../../core/warnings.js';
 import { waitWithTimeout } from '../../harness/process-tree.js';
+import type { AuthConfig } from '../../types/auth.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
 import { isHydrationMismatchMessage } from './hydration-detector.js';
@@ -145,20 +147,19 @@ function formatErrorWithType(err: Error): string {
   return safeMsg !== '' ? safeMsg : safeName || 'UnknownError';
 }
 
-async function detachCdpSafely(cdp: CDPSession): Promise<void> {
+async function detachCdpSafely(cdp: CDPSession, auth?: AuthConfig): Promise<void> {
   try {
     const detachedInTime = await waitWithTimeout(cdp.detach(), CDP_DETACH_TIMEOUT_MS);
     if (!detachedInTime) {
-      process.stderr.write(
-        `Warning: timed out after ${String(CDP_DETACH_TIMEOUT_MS)}ms detaching CDP session.\n`,
+      writeScrubbedWarning(
+        `Warning: timed out after ${String(CDP_DETACH_TIMEOUT_MS)}ms detaching CDP session.`,
+        auth,
       );
     }
   } catch (detachErr: unknown) {
     const detail = detachErr instanceof Error ? detachErr.message : String(detachErr);
     if (!CLOSED_TARGET_ERR_RE.test(detail)) {
-      process.stderr.write(
-        `Warning: failed to detach CDP session cleanly: ${sanitizeForTerminal(detail)}\n`,
-      );
+      writeScrubbedWarning(`Warning: failed to detach CDP session cleanly: ${detail}`, auth);
     }
   }
 }
@@ -363,7 +364,7 @@ async function runElevatorModeTorture(
         return Promise.resolve();
       }
       if (cdpDetachPromise === undefined) {
-        cdpDetachPromise = detachCdpSafely(cdp);
+        cdpDetachPromise = detachCdpSafely(cdp, ctx.auth);
       }
       return cdpDetachPromise;
     };

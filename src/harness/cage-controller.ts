@@ -2,7 +2,8 @@ import { closeSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isFsMissingError } from '../discovery/fs-utils.js';
+import { writeScrubbedWarning } from '../core/warnings.js';
+import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import type {
   CageChaosMode,
   CageControlState,
@@ -71,13 +72,6 @@ function parseChaosMode(value: unknown): CageChaosMode | undefined {
 
 function roundOneDecimal(value: number): number {
   return Math.round(value * 10) / 10;
-}
-
-function getFsErrorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
-    return error.code;
-  }
-  return undefined;
 }
 
 function isTransientRenameError(error: unknown): boolean {
@@ -302,7 +296,9 @@ export class CageController {
           await this.cleanup();
         } catch (cleanupErr: unknown) {
           const detail = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
-          process.stderr.write(`Warning: failed cleaning up Cage temp dir during shutdown: ${detail}\n`);
+          writeScrubbedWarning(
+            `Warning: failed cleaning up Cage temp dir during shutdown: ${detail}`,
+          );
         }
       },
       forceKillSync: () => {
@@ -386,7 +382,7 @@ export class CageController {
         await rm(tmpControl, { force: true }).catch((rmErr: unknown) => {
           if (!isFsMissingError(rmErr)) {
             const detail = rmErr instanceof Error ? rmErr.message : String(rmErr);
-            process.stderr.write(`Warning: failed removing temporary control file: ${detail}\n`);
+            writeScrubbedWarning(`Warning: failed removing temporary control file: ${detail}`);
           }
         });
         throw writeError;
@@ -505,7 +501,7 @@ export class CageController {
     } catch (rmError: unknown) {
       if (!isFsMissingError(rmError)) {
         const detail = rmError instanceof Error ? rmError.message : String(rmError);
-        process.stderr.write(`Warning: failed synchronous Cage temp dir cleanup: ${detail}\n`);
+        writeScrubbedWarning(`Warning: failed synchronous Cage temp dir cleanup: ${detail}`);
       }
     }
   }

@@ -1,6 +1,7 @@
 import type { Page, Response } from 'playwright';
 import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { writeScrubbedWarning } from '../../core/warnings.js';
 import { waitWithTimeout } from '../../harness/process-tree.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
@@ -218,8 +219,9 @@ export const clientBundleLeaksCheck: CheckPlugin = {
             } catch (readError: unknown) {
               const detail = readError instanceof Error ? readError.message : String(readError);
               if (!/closed|unavailable|evicted|protocol error|no resource with given identifier/i.test(detail)) {
-                process.stderr.write(
-                  `Warning: failed to read browser response body: ${redactSecretsInText(detail)}\n`,
+                writeScrubbedWarning(
+                  `Warning: failed to read browser response body: ${detail}`,
+                  ctx.auth,
                 );
               }
             }
@@ -241,7 +243,7 @@ export const clientBundleLeaksCheck: CheckPlugin = {
             appendFindings(scanTextForSecrets(entry.value, entry.source));
           }
           for (const warning of snapshot.warnings) {
-            process.stderr.write(`Warning: ${redactSecretsInText(warning)}\n`);
+            writeScrubbedWarning(`Warning: ${warning}`, ctx.auth);
           }
         } catch (navError: unknown) {
           if (isSignalAborted(ctx.signal)) {

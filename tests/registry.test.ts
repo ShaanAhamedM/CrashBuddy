@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CheckRegistry } from '../src/core/registry.js';
+import { CageController } from '../src/harness/cage-controller.js';
 import type { CheckContext, CheckPlugin } from '../src/types/check.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
+import { cleanupTempDirs, createTempDir } from './helpers/fixtures.js';
 
 const sampleContext: CheckContext = {
   targetPath: '/tmp/example-nextjs-app',
@@ -121,4 +123,104 @@ describe('CheckRegistry', () => {
     registry.register(plugin);
     expect(() => registry.register(plugin)).toThrowError(/Duplicate check plugin id/);
   });
+
+  it('redacts secret-shaped keys, Authorization headers, URL tokens, and ctx.auth secrets in Cage reset stderr warnings', async () => {
+    const tmpDir = await createTempDir('crashtest-registry-warn-');
+    const cage = await CageController.create({ rootDir: tmpDir });
+    const stderrChunks: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk: string | Uint8Array): boolean => {
+        stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      });
+
+    try {
+      vi.spyOn(cage, 'getCurrentChaosMode').mockReturnValue('delay');
+      const setChaosSpy = vi.spyOn(cage, 'setChaosMode');
+
+      const registry = new CheckRegistry();
+      registry.register({
+        id: 'cage/reset-warning-test',
+        name: 'Reset Warning Test',
+        category: 'cage',
+        requiresServer: false,
+        async run() {
+          return {
+            id: 'cage/reset-warning-test',
+            passed: true,
+            severity: 'info',
+            summary: 'ok',
+            evidence: 'ok',
+            durationMs: 1,
+          };
+        },
+      });
+
+      const fakeStripeKey = 'sk_live_FAKE_REGISTRY_SECRET_1234567890';
+      const bearerToken = 'reg_bearer_secret_token_9911';
+      const customHeaderToken = 'reg_custom_api_token_8822';
+      const urlQuerySecret = 'reg_query_secret_7733';
+
+      // 1. With ctx.auth in scope: redacts sk_live_*, Authorization header, custom ctx.auth header, and URL tokens.
+      setChaosSpy.mockRejectedValueOnce(
+        new Error(
+          `reset failed with ${fakeStripeKey}, Authorization: Bearer ${bearerToken}, header=${customHeaderToken}, url=https://alice:pw_reg_55@127.0.0.1/?token=${urlQuerySecret}`,
+        ),
+      );
+      await registry.runAll({
+        ...sampleContext,
+        cage,
+        auth: {
+          userA: {
+            headers: {
+              Authorization: `Bearer ${bearerToken}`,
+              'X-Custom-Token': customHeaderToken,
+            },
+          },
+        },
+      });
+
+      // 2. Without ctx.auth in scope: still redacts sk_live_*, inline Authorization header, and URL tokens.
+      setChaosSpy.mockRejectedValueOnce(
+        new Error(
+          `no-auth reset failed with ${fakeStripeKey} and Authorization: Bearer ${bearerToken}`,
+        ),
+      );
+      await registry.runAll({
+        ...sampleContext,
+        cage,
+      });
+
+      // 3. Normal non-secret error text remains intact.
+      setChaosSpy.mockRejectedValueOnce(new Error('EPERM: control.json locked'));
+      await registry.runAll({
+        ...sampleContext,
+        cage,
+      });
+
+      const combined = stderrChunks.join('');
+      expect(combined).not.toContain(fakeStripeKey);
+      expect(combined).not.toContain(bearerToken);
+      expect(combined).not.toContain(customHeaderToken);
+      expect(combined).not.toContain(urlQuerySecret);
+      expect(combined).not.toContain('pw_reg_55');
+
+      expect(combined).toContain('Warning: failed resetting Cage chaos mode after "cage/reset-warning-test":');
+      expect(combined).toContain('sk_live_***90');
+      expect(combined).toContain('Authorization: [REDACTED]');
+      expect(combined).toContain('token=[REDACTED]');
+      expect(combined).toContain(
+        'Warning: failed resetting Cage chaos mode after "cage/reset-warning-test": EPERM: control.json locked\n',
+      );
+    } finally {
+      stderrSpy.mockRestore();
+      vi.restoreAllMocks();
+      await cage.cleanup();
+    }
+  });
+});
+
+afterEach(async () => {
+  await cleanupTempDirs();
 });

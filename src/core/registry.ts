@@ -1,5 +1,6 @@
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
 import { redactAuthSecretsFromText } from './auth-config.js';
+import { writeScrubbedWarning } from './warnings.js';
 
 function formatThrownError(error: unknown): string {
   if (error instanceof Error) {
@@ -80,8 +81,9 @@ export class CheckRegistry {
           await ctx.cage.setChaosMode({ mode: 'passthrough' });
         } catch (resetError: unknown) {
           const detail = resetError instanceof Error ? resetError.message : String(resetError);
-          process.stderr.write(
-            `Warning: failed resetting Cage chaos mode after "${plugin.id}": ${detail}\n`,
+          writeScrubbedWarning(
+            `Warning: failed resetting Cage chaos mode after "${plugin.id}": ${detail}`,
+            ctx.auth,
           );
         }
       }

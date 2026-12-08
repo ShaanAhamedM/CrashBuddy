@@ -6,9 +6,10 @@ import {
   type Page,
 } from 'playwright';
 import { createAbortError, isSignalAborted, throwIfAborted } from '../../core/abort.js';
-import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import { writeScrubbedWarning } from '../../core/warnings.js';
 import { compareOrdinal } from '../../discovery/fs-utils.js';
 import { registerShutdownHook, waitWithTimeout } from '../../harness/process-tree.js';
+import type { AuthConfig } from '../../types/auth.js';
 import type { CheckContext, CheckResult } from '../../types/check.js';
 import { elapsedMs, requireLocalUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
@@ -31,6 +32,7 @@ export interface BrowserSession {
     fn: (page: Page) => Promise<T>,
     contextOptions?: BrowserContextOptions,
     signal?: AbortSignal,
+    auth?: AuthConfig,
   ): Promise<T>;
   /** Closes all active contexts, stops the Chromium browser, and unregisters shutdown hooks. */
   close(): Promise<void>;
@@ -59,7 +61,7 @@ function buildMissingChromiumError(error: unknown): Error {
   return new Error(`Failed to launch headless Chromium: ${detail}`, { cause: error });
 }
 
-function attachDialogAutoDismiss(page: Page): void {
+function attachDialogAutoDismiss(page: Page, auth?: AuthConfig): void {
   page.on('dialog', (dialog) => {
     void dialog.dismiss().catch((dialogError: unknown) => {
       const detail = dialogError instanceof Error ? dialogError.message : String(dialogError);
@@ -67,7 +69,7 @@ function attachDialogAutoDismiss(page: Page): void {
         !page.isClosed() &&
         !/already handled|target page, context or browser has been closed/i.test(detail)
       ) {
-        process.stderr.write(`Warning: failed to dismiss dialog: ${sanitizeForTerminal(detail)}\n`);
+        writeScrubbedWarning(`Warning: failed to dismiss dialog: ${detail}`, auth);
       }
     });
   });
@@ -138,6 +140,7 @@ async function runWithCleanup<T>(
   action: () => Promise<T>,
   cleanup: () => Promise<void>,
   cleanupLabel: string,
+  auth?: AuthConfig,
 ): Promise<T> {
   let outcome: { ok: true; value: T } | { ok: false; error: unknown } = {
     ok: false,
@@ -156,7 +159,7 @@ async function runWithCleanup<T>(
         outcome = { ok: false, error: closeError };
       } else {
         const detail = closeError instanceof Error ? closeError.message : String(closeError);
-        process.stderr.write(`Warning: ${cleanupLabel} cleanup failed: ${sanitizeForTerminal(detail)}\n`);
+        writeScrubbedWarning(`Warning: ${cleanupLabel} cleanup failed: ${detail}`, auth);
       }
     }
   }
@@ -172,7 +175,7 @@ async function runWithCleanup<T>(
  * Integrates with the unified process-wide shutdown coordinator so SIGINT/SIGTERM/SIGHUP
  * waits for both the local server and Chromium to shut down cleanly.
  */
-export function createBrowserSession(): BrowserSession {
+export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
   let browserPromise: Promise<Browser> | undefined;
   let closingPromise: Promise<void> | undefined;
   let unregisterShutdown: (() => void) | undefined;
@@ -196,9 +199,7 @@ export function createBrowserSession(): BrowserSession {
           await close();
         } catch (closeError: unknown) {
           const detail = closeError instanceof Error ? closeError.message : String(closeError);
-          process.stderr.write(
-            `Warning: Chromium shutdown hook failed: ${sanitizeForTerminal(detail)}\n`,
-          );
+          writeScrubbedWarning(`Warning: Chromium shutdown hook failed: ${detail}`, sessionAuth);
         }
       },
       forceKillSync: () => {
@@ -210,8 +211,9 @@ export function createBrowserSession(): BrowserSession {
             .then((browser) => (browser.isConnected() ? browser.close() : undefined))
             .catch((err: unknown) => {
               const detail = err instanceof Error ? err.message : String(err);
-              process.stderr.write(
-                `Warning: synchronous Chromium exit cleanup error: ${sanitizeForTerminal(detail)}\n`,
+              writeScrubbedWarning(
+                `Warning: synchronous Chromium exit cleanup error: ${detail}`,
+                sessionAuth,
               );
             });
         }
@@ -269,8 +271,9 @@ export function createBrowserSession(): BrowserSession {
         browser = await activeBrowserPromise;
       } catch (launchError: unknown) {
         const detail = launchError instanceof Error ? launchError.message : String(launchError);
-        process.stderr.write(
-          `Warning: Chromium failed during startup cleanup: ${sanitizeForTerminal(detail)}\n`,
+        writeScrubbedWarning(
+          `Warning: Chromium failed during startup cleanup: ${detail}`,
+          sessionAuth,
         );
         return;
       }
@@ -290,7 +293,9 @@ export function createBrowserSession(): BrowserSession {
     fn: (page: Page) => Promise<T>,
     contextOptions?: BrowserContextOptions,
     signal?: AbortSignal,
+    auth?: AuthConfig,
   ): Promise<T> {
+    const effectiveAuth = auth ?? sessionAuth;
     throwIfAborted(signal, BROWSER_ABORT_MESSAGE);
 
     const browser = await raceWithSignal(getBrowser(), signal, BROWSER_ABORT_MESSAGE);
@@ -311,16 +316,18 @@ export function createBrowserSession(): BrowserSession {
             closeContextSafely(lateContext).catch((closeErr: unknown) => {
               const detail = closeErr instanceof Error ? closeErr.message : String(closeErr);
               if (!/target page, context or browser has been closed/i.test(detail)) {
-                process.stderr.write(
-                  `Warning: failed to close late BrowserContext after abort: ${sanitizeForTerminal(detail)}\n`,
+                writeScrubbedWarning(
+                  `Warning: failed to close late BrowserContext after abort: ${detail}`,
+                  effectiveAuth,
                 );
               }
             }),
           (lateErr: unknown) => {
             const detail = lateErr instanceof Error ? lateErr.message : String(lateErr);
             if (!/target page, context or browser has been closed/i.test(detail)) {
-              process.stderr.write(
-                `Warning: BrowserContext creation failed after abort: ${sanitizeForTerminal(detail)}\n`,
+              writeScrubbedWarning(
+                `Warning: BrowserContext creation failed after abort: ${detail}`,
+                effectiveAuth,
               );
             }
           },
@@ -350,8 +357,9 @@ export function createBrowserSession(): BrowserSession {
         const detail =
           abortCloseErr instanceof Error ? abortCloseErr.message : String(abortCloseErr);
         if (!/target page, context or browser has been closed/i.test(detail)) {
-          process.stderr.write(
-            `Warning: failed to close BrowserContext on abort: ${sanitizeForTerminal(detail)}\n`,
+          writeScrubbedWarning(
+            `Warning: failed to close BrowserContext on abort: ${detail}`,
+            effectiveAuth,
           );
         }
       });
@@ -364,7 +372,7 @@ export function createBrowserSession(): BrowserSession {
           const page = await raceWithSignal(context.newPage(), signal, BROWSER_ABORT_MESSAGE);
           page.setDefaultNavigationTimeout(DEFAULT_PAGE_TIMEOUT_MS);
           page.setDefaultTimeout(DEFAULT_PAGE_TIMEOUT_MS);
-          attachDialogAutoDismiss(page);
+          attachDialogAutoDismiss(page, effectiveAuth);
 
           // Guard against unexpected popups (`window.open` / `target="_blank"`) that could open
           // unhandled alert dialogs and freeze context teardown.
@@ -372,13 +380,11 @@ export function createBrowserSession(): BrowserSession {
             if (popupPage === page) {
               return;
             }
-            attachDialogAutoDismiss(popupPage);
+            attachDialogAutoDismiss(popupPage, effectiveAuth);
             void popupPage.close().catch((popupError: unknown) => {
               const detail = popupError instanceof Error ? popupError.message : String(popupError);
               if (!/target page, context or browser has been closed/i.test(detail)) {
-                process.stderr.write(
-                  `Warning: failed to close popup page: ${sanitizeForTerminal(detail)}\n`,
-                );
+                writeScrubbedWarning(`Warning: failed to close popup page: ${detail}`, effectiveAuth);
               }
             });
           });
@@ -398,6 +404,7 @@ export function createBrowserSession(): BrowserSession {
         await ensureContextClosed();
       },
       'BrowserContext',
+      effectiveAuth,
     );
   }
 
@@ -419,14 +426,15 @@ export async function withIsolatedPage<T>(
   throwIfAborted(ctx.signal, BROWSER_ABORT_MESSAGE);
 
   if (ctx.browserSession !== undefined) {
-    return ctx.browserSession.withPage(fn, contextOptions, ctx.signal);
+    return ctx.browserSession.withPage(fn, contextOptions, ctx.signal, ctx.auth);
   }
 
-  const ephemeralSession = createBrowserSession();
+  const ephemeralSession = createBrowserSession(ctx.auth);
   return runWithCleanup(
-    async () => ephemeralSession.withPage(fn, contextOptions, ctx.signal),
+    async () => ephemeralSession.withPage(fn, contextOptions, ctx.signal, ctx.auth),
     async () => ephemeralSession.close(),
     'ephemeral BrowserSession',
+    ctx.auth,
   );
 }
 
