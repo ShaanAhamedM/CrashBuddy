@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { writeScrubbedWarning } from '../core/warnings.js';
 import {
   CageController,
   DEFAULT_CAGE_MEMORY_MB,
@@ -378,7 +379,13 @@ async function launchServerAttempt(options: {
     stopPromise = managed.stop(stopOptions).finally(async () => {
       logs.flush();
       if (cageController !== undefined) {
-        await cageController.cleanup();
+        try {
+          await cageController.cleanup();
+        } catch (cleanupError: unknown) {
+          // stop() must never reject, and must never hide the real startup error behind a cleanup error.
+          const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+          writeScrubbedWarning(`Warning: failed cleaning up Cage temp dir after stopping the server: ${detail}`);
+        }
       }
     });
     return stopPromise;

@@ -478,7 +478,8 @@ export class CageController {
       this.ingestIncrementalTelemetry();
       this.cleanedUp = true;
       this.currentMode = 'passthrough';
-      await rm(this.tempDir, { recursive: true, force: true });
+      // Windows can briefly hold files open right after the child exits, so retry before giving up.
+      await rm(this.tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     })();
 
     return this.cleanupPromise;
