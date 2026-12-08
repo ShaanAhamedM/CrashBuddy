@@ -153,9 +153,9 @@ Every check implements the `CheckPlugin` interface in `src/types/check.ts` and l
 
 | Check | What it finds | Severity |
 | --- | --- | --- |
-| `cage/read-only-filesystem` | Runtime writes outside `.next/` and the temp folder, which fail on serverless hosts | high |
+| `cage/read-only-filesystem` | Runtime writes or deletes outside `.next/` and the temp folder, which fail on serverless hosts | high |
 | `cage/outbound-api-chaos` | Crashes or hangs when an outside API returns 503/429 or stalls for 4.5 s | high |
-| `cage/n-plus-one-waterfall` | A page or API making 8 or more (medium) or 10 or more (high) outside calls per request | medium / high |
+| `cage/n-plus-one-waterfall` | A page or API repeating the same outside call (ids collapsed, e.g. `/items/:id`) 8 or more (medium) or 10 or more (high) times per request | medium / high |
 | `cage/memory-and-event-loop` | Memory that keeps growing, out-of-memory kills, and event-loop freezes under a traffic wave | critical / high |
 
 ### Browser (needs server and Chromium)
@@ -337,8 +337,8 @@ None of these break correctness of what is reported as a pass or fail in normal 
 - `chaos/parser-and-redos-bombs`: a route that already answers 5xx to a clean request is skipped and listed as "not judged"; a ReDoS bomb that freezes the server is reported and stops the remaining routes. The prototype-pollution proof only works if the app reads inherited keys.
 - Race checks (`double-spend-race`, `single-packet-race`) and `missing-rate-limit` now report "not exercised" (skipped, not scored) when no request got past login or validation. They still send no credentials, so routes that need a signed-in user are not covered. A counter that is always the same number can look like a lost update; that is also what a real lost update looks like, so it is kept.
 - `chaos/unbounded-payload-size`: a 2xx that arrives before the whole body was sent is no longer counted as "accepted"; it is listed as an early answer and the route is reported as not fully exercised.
-- Cage checks treat any log line with `Error:` as a crash, so an app that handles an upstream failure and logs it can be flagged. `cage/memory-and-event-loop` judges leaks from about 6 seconds of heap readings. `cage/n-plus-one-waterfall` counts total outside calls, not repeats of the same call.
-- `cage/read-only-filesystem` only sees writes, not deletes or truncation. The file-write trap compares paths case-sensitively, which can matter on Windows.
+- `cage/memory-and-event-loop` judges leaks from about 6 seconds of heap readings. Cage checks now treat only real process crashes (uncaught exception, unhandled rejection, V8 fatal error) as crashes; an ordinary logged `Error:` is not one, but a 5xx answer or a stack trace in the response still fails.
+- `cage/read-only-filesystem` now also sees deletes, truncation and rename sources, and ignores letter case in paths on Windows and macOS. It still does not see `chmod`, `symlink`, or writes through an already-open file handle.
 - `browser/client-bundle-leaks`: any secret-looking string counts, including vendor example keys (`sk_test_...`, `AKIAIOSFODNN7EXAMPLE`). It does not yet know `whsec_`, `AIza`, `xox...` or database URLs. Assets over 2 MB are noted in the report but not scanned.
 - `browser/client-state-torture`: an error that already happens on the normal page is also blamed on the storage or timezone test.
 - Browser checks that look for blank screens judge text only in some cases, so image-only or canvas-only pages can be called blank.
