@@ -1,4 +1,4 @@
-import type { CDPSession, ConsoleMessage, Page, Request, Response } from 'playwright';
+import type { CDPSession, ConsoleMessage, Request, Response } from 'playwright';
 import { isSignalAborted, throwIfAborted } from '../../core/abort.js';
 import {
   sanitizeForTerminal,
@@ -9,6 +9,7 @@ import { waitWithTimeout } from '../../harness/process-tree.js';
 import type { AuthConfig } from '../../types/auth.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, resolveSafeProbeUrl } from '../http-probe.js';
+import { isRenderedPageBlank } from './blank-page.js';
 import { isHydrationMismatchMessage } from './hydration-detector.js';
 import {
   requireBrowserTarget,
@@ -89,53 +90,11 @@ export interface ClientStateTortureOptions {
   readonly elevatorRenderWaitMs?: number;
 }
 
-interface TortureElementLike {
-  getBoundingClientRect(): { readonly width: number; readonly height: number };
-}
-
-interface TortureDomGlobal {
-  readonly document?: {
-    readonly body: {
-      readonly innerText: string;
-      querySelectorAll(selector: string): Iterable<TortureElementLike>;
-    } | null;
-  };
-}
-
 function isTimeoutError(error: unknown): boolean {
   if (error instanceof Error) {
     return error.name === 'TimeoutError' || /timeout/i.test(error.message);
   }
   return /timeout/i.test(String(error));
-}
-
-async function isRenderedPageBlank(page: Page): Promise<boolean> {
-  return page.evaluate(() => {
-    function isDomGlobal(value: unknown): value is TortureDomGlobal {
-      return typeof value === 'object' && value !== null && 'document' in value;
-    }
-
-    const root: unknown = globalThis;
-    if (!isDomGlobal(root) || root.document === undefined || root.document.body === null) {
-      return true;
-    }
-
-    const body = root.document.body;
-    if (body.innerText.trim().length > 0) {
-      return false;
-    }
-
-    for (const el of Array.from(
-      body.querySelectorAll('img, svg, canvas, video, input, button, textarea, select'),
-    )) {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        return false;
-      }
-    }
-
-    return true;
-  });
 }
 
 function formatErrorWithType(err: Error): string {
@@ -164,17 +123,55 @@ async function detachCdpSafely(cdp: CDPSession, auth?: AuthConfig): Promise<void
   }
 }
 
+/**
+ * Loads the page once under normal conditions and records every uncaught error it throws anyway.
+ * The torture runs then ignore those same errors, so a bug that exists on the plain page is not
+ * blamed on the storage, timezone or throttling scenario.
+ */
+async function collectBaselinePageErrors(
+  ctx: CheckContext,
+  baseUrl: string,
+  route: string,
+): Promise<ReadonlySet<string>> {
+  return withIsolatedPage(ctx, async (page) => {
+    const messages = new Set<string>();
+    const onPageError = (err: Error): void => {
+      messages.add(formatErrorWithType(err));
+    };
+    page.on('pageerror', onPageError);
+
+    try {
+      const targetUrl = resolveSafeProbeUrl(baseUrl, route);
+      try {
+        await page.goto(targetUrl.href, { waitUntil: 'domcontentloaded', timeout: 10_000 });
+      } catch (navErr: unknown) {
+        if (isSignalAborted(ctx.signal)) {
+          throw navErr;
+        }
+        // A page that cannot even load normally is reported by the torture runs themselves.
+        return messages;
+      }
+      await waitForNetworkIdleBounded(page, 2_500);
+      await page.waitForTimeout(200);
+    } finally {
+      page.off('pageerror', onPageError);
+    }
+    return messages;
+  });
+}
+
 async function runStorageQuotaBomb(
   ctx: CheckContext,
   baseUrl: string,
   route: string,
+  baselineErrors: ReadonlySet<string>,
 ): Promise<readonly string[]> {
   const safeRoute = sanitizeForTerminal(route);
   return withIsolatedPage(ctx, async (page) => {
     const issues: string[] = [];
 
     const onPageError = (err: Error): void => {
-      if (!isHydrationMismatchMessage(err.message)) {
+      if (!isHydrationMismatchMessage(err.message) && !baselineErrors.has(formatErrorWithType(err))) {
         issues.push(
           `${safeRoute} [Storage QuotaFull]: uncaught error (${sanitizeSingleLineForTerminal(formatErrorWithType(err))})`,
         );
@@ -225,6 +222,7 @@ async function runTimezoneHydrationTrap(
   baseUrl: string,
   route: string,
   timezoneId: string,
+  baselineErrors: ReadonlySet<string>,
 ): Promise<readonly string[]> {
   const safeRoute = sanitizeForTerminal(route);
   return withIsolatedPage(
@@ -233,6 +231,10 @@ async function runTimezoneHydrationTrap(
       const issues: string[] = [];
 
       const onPageError = (err: Error): void => {
+        // A hydration mismatch is the thing this scenario hunts for, so it is never excused as a baseline error.
+        if (!isHydrationMismatchMessage(err.message) && baselineErrors.has(formatErrorWithType(err))) {
+          return;
+        }
         const tag = isHydrationMismatchMessage(err.message)
           ? 'React hydration mismatch'
           : 'uncaught JS error';
@@ -300,6 +302,7 @@ async function runElevatorModeTorture(
   baseUrl: string,
   route: string,
   config: ResolvedElevatorConfig,
+  baselineErrors: ReadonlySet<string>,
 ): Promise<readonly string[]> {
   const safeRoute = sanitizeForTerminal(route);
   return withIsolatedPage(ctx, async (page) => {
@@ -313,7 +316,7 @@ async function runElevatorModeTorture(
     page.setDefaultNavigationTimeout(config.navTimeoutMs);
 
     const onPageError = (err: Error): void => {
-      if (!isHydrationMismatchMessage(err.message)) {
+      if (!isHydrationMismatchMessage(err.message) && !baselineErrors.has(formatErrorWithType(err))) {
         issues.push(
           `${safeRoute} [Slow3G+4xCPU]: uncaught error (${sanitizeSingleLineForTerminal(formatErrorWithType(err))})`,
         );
@@ -499,9 +502,13 @@ export function createClientStateTortureCheck(
       const issues: string[] = [];
       const affectedRoutes = new Set<string>();
 
+      const baselineByRoute = new Map<string, ReadonlySet<string>>();
+
       for (const route of routes) {
         throwIfAborted(ctx.signal, 'Browser client-state torture aborted by caller signal.');
-        const quotaIssues = await runStorageQuotaBomb(ctx, requirement.localUrl, route);
+        const baselineErrors = await collectBaselinePageErrors(ctx, requirement.localUrl, route);
+        baselineByRoute.set(route, baselineErrors);
+        const quotaIssues = await runStorageQuotaBomb(ctx, requirement.localUrl, route, baselineErrors);
         if (quotaIssues.length > 0) {
           affectedRoutes.add(sanitizeForTerminal(route));
           issues.push(...quotaIssues);
@@ -514,6 +521,7 @@ export function createClientStateTortureCheck(
             requirement.localUrl,
             route,
             timezoneId,
+            baselineErrors,
           );
           if (tzIssues.length > 0) {
             affectedRoutes.add(sanitizeForTerminal(route));
@@ -529,6 +537,7 @@ export function createClientStateTortureCheck(
           requirement.localUrl,
           route,
           elevatorConfig,
+          baselineByRoute.get(route) ?? new Set<string>(),
         );
         if (slowIssues.length > 0) {
           affectedRoutes.add(sanitizeForTerminal(route));

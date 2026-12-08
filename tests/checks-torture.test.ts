@@ -1091,6 +1091,66 @@ describe('Step 8 review regression tests', () => {
     },
     60_000,
   );
+
+  it(
+    'does not blame storage, timezone or slow-3G scenarios for an error that already happens on the normal page',
+    async () => {
+      const { url } = await startMockServer((req, res) => {
+        if (req.url === '/already-broken') {
+          // Throws on every load, with or without any torture scenario.
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(
+            '<!doctype html><html><body><h1>Already broken</h1><script>setTimeout(function () { throw new Error("pre-existing bug"); }, 0);</script></body></html>',
+          );
+          return;
+        }
+        if (req.url === '/storage-only') {
+          // Only breaks when storage throws, so the storage scenario must still get the blame.
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+          res.end(
+            '<!doctype html><html><body><h1>Storage only</h1><script>window.localStorage.setItem("k", "v");</script></body></html>',
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end('Not found');
+      });
+
+      const browserSession = createBrowserSession();
+      try {
+        const fastCheck = createClientStateTortureCheck({
+          slow3gLatencyMs: 50,
+          slow3gThroughputBps: 200 * 1024,
+          cpuThrottleRate: 2,
+          elevatorNavTimeoutMs: 10_000,
+          elevatorRenderWaitMs: 3_000,
+        });
+
+        const preExisting = await fastCheck.run({
+          targetPath: '/tmp/browser-baseline-error',
+          localUrl: url,
+          browserSession,
+          discoveredRoutes: ['/already-broken'],
+          discovery: makePageDiscovery(['/already-broken'], '/tmp/browser-baseline-error'),
+        });
+        expect(preExisting.passed).toBe(true);
+        expect(JSON.stringify(preExisting)).not.toContain('pre-existing bug');
+
+        const storageOnly = await fastCheck.run({
+          targetPath: '/tmp/browser-storage-only',
+          localUrl: url,
+          browserSession,
+          discoveredRoutes: ['/storage-only'],
+          discovery: makePageDiscovery(['/storage-only'], '/tmp/browser-storage-only'),
+        });
+        expect(storageOnly.passed).toBe(false);
+        expect(storageOnly.evidence).toContain('QuotaExceededError');
+      } finally {
+        await browserSession.close();
+      }
+    },
+    90_000,
+  );
 });
 
 describe('Step 8 torture checks integration against test-fixtures/victim-app', () => {
