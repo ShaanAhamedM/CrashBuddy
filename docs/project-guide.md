@@ -231,7 +231,7 @@ Rules the dossier follows:
 
 - Checks that need a running server get `--force-build`, because your fix is not in the old build. Static checks do not.
 - If you audited with `--url`, the same `--url` is repeated (with passwords, query strings and fragments removed) and `--force-build` is left out (CrashTest did not build anything).
-- `--auth-config` is carried over. **Header flags** (`--user-a-header` and so on) are never printed, since they hold secrets, so when you re-check an auth check, add those flags again yourself. The same goes for `--allow-remote-load` and `--port`.
+- `--auth-config` is carried over. **Header flags** (`--user-a-header` and so on) are never printed, since they hold secrets, so when you re-check an auth check, add those flags again yourself. `--port` and `--allow-remote-load` are repeated for you.
 - Paths with spaces or special characters are quoted correctly for your shell (PowerShell/cmd on Windows, POSIX shells elsewhere; see `quoteShellArgIfNeeded`).
 - The dossier path itself is validated (no control characters, parent folders must be real folders).
 
@@ -348,14 +348,11 @@ None of these break correctness of what is reported as a pass or fail in normal 
 **Tool behaviour**
 
 - A check that crashes counts as critical (score minus 45). That is deliberate, but a bug in CrashTest itself would then look like a critical finding.
-- The Verify Fix command does not repeat header flags, `--port` or `--allow-remote-load` (section 8).
+- The Verify Fix command does not repeat header flags, on purpose (section 8).
 - Exit code 1 covers gate failure, fatal error and cleanup failure alike.
 - After a cancel, `autocannon` closes its sockets on its next tick (about 1 second).
 - On Windows, a locked `.next` folder is renamed into `node_modules/.cache/` and never removed, so repeated runs can leave copies behind.
-- Hoisted monorepos: Next is only looked up in `<project>/node_modules/next`.
-- The `.env` reader drops all later keys if a quote is never closed.
-- Parallel route slots (`@modal`) can produce a duplicate `/` route.
-- Source scanning has no file-size limit, and the tokenizer can be slow on huge generated data files.
+- Source files over 1 MB are skipped by discovery and the static checks. The two static checks say so in their evidence, but route discovery skips them silently.
 - In passthrough mode the Cage adds a listener to your app's outgoing requests, which can hide an unhandled network error that production would show.
 
 **Test gaps**
