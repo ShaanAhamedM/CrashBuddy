@@ -4,11 +4,12 @@ import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
 import { checkRequiresServer } from '../checks/catalog.js';
 import { compareOrdinal, getFsErrorCode } from '../discovery/fs-utils.js';
 import type { AuthConfig } from '../types/auth.js';
+import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckPlugin, CheckResult, CheckSeverity } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
-import { computeLaunchSurvivalVerdict } from './survival-score.js';
+import { computeLaunchSurvivalVerdict, type LaunchVerdictTier } from './survival-score.js';
 import { sanitizeForTerminal, sanitizeLinesForTerminal } from './terminal-text.js';
 
 const SEVERITY_ORDER: readonly CheckSeverity[] = ['critical', 'high', 'medium', 'low', 'info'];
@@ -28,12 +29,52 @@ export interface FixDossierRerunContext {
   readonly plugins?: readonly CheckPlugin[];
 }
 
-interface AuditScorecardCounts {
+export interface AuditScorecardCounts {
   readonly total: number;
   readonly passed: number;
   readonly failed: number;
   readonly skipped: number;
   readonly severities: Readonly<Record<CheckSeverity, number>>;
+}
+
+export interface SanitizedDiscoveryReport {
+  readonly isNextJs: boolean;
+  readonly nextVersion?: string;
+  readonly routerType: DiscoveredProject['routerType'];
+  readonly hasSrcDir: boolean;
+  readonly pageRoutes: readonly {
+    readonly urlPath: string;
+    readonly router: DiscoveredProject['pageRoutes'][number]['router'];
+    readonly isDynamic: boolean;
+  }[];
+  readonly apiRoutes: readonly {
+    readonly urlPath: string;
+    readonly router: DiscoveredProject['apiRoutes'][number]['router'];
+    readonly methods: DiscoveredProject['apiRoutes'][number]['methods'];
+  }[];
+  readonly serverActionFiles: readonly string[];
+  readonly proxyFile?: string;
+  readonly nextConfigFile?: string;
+  readonly envFiles: readonly {
+    readonly filePath: string;
+    readonly keys: readonly string[];
+  }[];
+  readonly issuesCount: number;
+}
+
+export interface JsonAuditReportPayload {
+  readonly targetPath: string;
+  readonly effectiveUrl?: string;
+  readonly discoveryFailure?: string;
+  readonly launchGate: 'PASS' | 'FAIL';
+  readonly survivalScore: number;
+  readonly verdict: LaunchVerdictTier;
+  readonly cleanupFailed: boolean;
+  readonly durationMs: number;
+  readonly scorecard: AuditScorecardCounts;
+  readonly cageTelemetry?: CageTelemetrySummary;
+  readonly discovery: SanitizedDiscoveryReport;
+  readonly results: readonly CheckResult[];
 }
 
 function hasControlChar(value: string): boolean {
@@ -95,7 +136,7 @@ function computeScorecard(results: readonly CheckResult[]): AuditScorecardCounts
 function sanitizeDiscoveryForReport(
   discovery: DiscoveredProject,
   auth?: AuthConfig,
-): Record<string, unknown> {
+): SanitizedDiscoveryReport {
   return {
     isNextJs: discovery.isNextJs,
     ...(discovery.nextVersion !== undefined
@@ -237,9 +278,12 @@ export function formatTargetedRerunCommand(options: {
 }
 
 /**
- * Formats an AuditRunResult into a deterministic, secret-redacted JSON report string for `--json` and MCP output.
+ * Builds the deterministic, secret-redacted JSON audit report object shared by CLI `--json` and MCP tools.
  */
-export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig): string {
+export function buildJsonAuditReportPayload(
+  audit: AuditRunResult,
+  auth?: AuthConfig,
+): JsonAuditReportPayload {
   const scrubbedResults = audit.results.map((result) => scrubCheckResult(result, auth));
   const scorecard = computeScorecard(scrubbedResults);
   const survival = computeLaunchSurvivalVerdict(scrubbedResults);
@@ -250,7 +294,7 @@ export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig):
       ? scrubReportText(audit.discoveryFailure, auth)
       : undefined;
 
-  const payload = {
+  return {
     targetPath: scrubReportText(audit.targetPath, auth),
     ...(safeEffectiveUrl !== undefined ? { effectiveUrl: safeEffectiveUrl } : {}),
     ...(safeDiscoveryFailure !== undefined ? { discoveryFailure: safeDiscoveryFailure } : {}),
@@ -264,8 +308,13 @@ export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig):
     discovery: sanitizeDiscoveryForReport(audit.discovery, auth),
     results: scrubbedResults,
   };
+}
 
-  return `${JSON.stringify(payload, null, 2)}\n`;
+/**
+ * Formats an AuditRunResult into a deterministic, secret-redacted JSON report string for `--json` and MCP output.
+ */
+export function formatJsonAuditReport(audit: AuditRunResult, auth?: AuthConfig): string {
+  return `${JSON.stringify(buildJsonAuditReportPayload(audit, auth), null, 2)}\n`;
 }
 
 /**
