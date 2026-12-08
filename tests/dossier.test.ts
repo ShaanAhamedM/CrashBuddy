@@ -1,6 +1,6 @@
 import { chmod, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   checkRequiresServer,
   formatCheckCatalog,
@@ -21,9 +21,11 @@ import {
   formatFixDossier,
   formatJsonAuditReport,
   formatTargetedRerunCommand,
+  quoteShellArgIfNeeded,
   validateDossierFilePath,
   writeFixDossier,
 } from '../src/core/format-dossier.js';
+import { createCli } from '../src/cli.js';
 import { formatAuditReport } from '../src/core/format-report.js';
 import { getActiveManagedProcessCount } from '../src/harness/process-tree.js';
 import type { AuthConfig } from '../src/types/auth.js';
@@ -223,6 +225,8 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     const cmd = formatTargetedRerunCommand({
       targetInput: '/tmp/demo app',
       checkId: 'auth/idor-cross-account',
+      port: 4321,
+      allowRemoteLoad: true,
       noServer: false,
       noBrowser: true,
       ignoreRoutes: ['/api/reset'],
@@ -230,11 +234,32 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       platform: 'linux',
     });
     expect(cmd).toBe(
-      "crashtest run '/tmp/demo app' --only auth/idor-cross-account --force-build --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
+      "crashtest run '/tmp/demo app' --only auth/idor-cross-account --force-build --port 4321 --allow-remote-load --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
     );
+
+    const hostQuotedTarget = quoteShellArgIfNeeded('C:\\Projects\\My App');
+    const hostQuotedAuthCfg = quoteShellArgIfNeeded('C:\\Projects\\My App\\auth config.json');
+    const hostCmd = formatTargetedRerunCommand({
+      targetInput: 'C:\\Projects\\My App',
+      checkId: 'concurrency/double-spend-race',
+      url: 'https://staging.example.com',
+      port: 3005,
+      allowRemoteLoad: true,
+      authConfigPath: 'C:\\Projects\\My App\\auth config.json',
+      auth,
+    });
+    expect(hostCmd).toBe(
+      `crashtest run ${hostQuotedTarget} --only concurrency/double-spend-race --url https://staging.example.com --port 3005 --allow-remote-load --auth-config ${hostQuotedAuthCfg}`,
+    );
+    expect(hostCmd).not.toContain('--user-a-header');
+    expect(hostCmd).not.toContain('--user-b-header');
+    expect(hostCmd).not.toContain('super_secret_token_A_999');
+    expect(hostCmd).not.toContain('super_secret_token_B_888');
 
     const markdown = formatFixDossier(audit, {
       targetInput: 'test-fixtures/victim-app',
+      port: 4100,
+      allowRemoteLoad: true,
       noBrowser: true,
       ignoreRoutes: ['/api/reset'],
       auth,
@@ -251,7 +276,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
 
     expect(markdown).not.toContain('config/workspace-sanity');
     expect(markdown).toContain(
-      'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --no-browser --ignore-routes /api/reset',
+      'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --port 4100 --allow-remote-load --no-browser --ignore-routes /api/reset',
     );
     expect(markdown).toContain('````text');
 
@@ -525,6 +550,57 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --no-browser',
     );
     expect(localServerDossier).not.toContain('--url');
+    expect(localServerDossier).not.toContain('--port');
+    expect(localServerDossier).not.toContain('--allow-remote-load');
+  });
+
+  it('plumbs --port and --allow-remote-load through CLI dossier output while never emitting secret header flags', async () => {
+    const projectDir = await createTempDir('crashtest dossier dir ');
+    await writeFixtureFiles(projectDir, {
+      'package.json': JSON.stringify({ dependencies: { next: '16.0.0' } }),
+      '.env': 'NEXT_PUBLIC_STRIPE_SECRET_KEY=sk_live_FAKE_CLI_TEST_123\n',
+    });
+    const dossierPath = join(projectDir, 'FIX_DOSSIER.md');
+
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const prevExitCode = process.exitCode;
+    try {
+      const cli = createCli();
+      await cli.parseAsync([
+        'node',
+        'crashtest',
+        'run',
+        projectDir,
+        '--only',
+        'config/leaked-client-secrets',
+        '--no-server',
+        '--port',
+        '4567',
+        '--allow-remote-load',
+        '--user-a-header',
+        'Authorization: Bearer cli_secret_header_value_999',
+        '--user-b-header',
+        'Authorization: Bearer cli_secret_header_value_888',
+        '--dossier',
+        dossierPath,
+        '--json',
+      ]);
+    } finally {
+      process.exitCode = prevExitCode;
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+
+    const writtenDossier = await readFile(dossierPath, 'utf8');
+    const expectedTargetArg = quoteShellArgIfNeeded(projectDir);
+    expect(writtenDossier).toContain(
+      `crashtest run ${expectedTargetArg} --only config/leaked-client-secrets --port 4567 --allow-remote-load --no-server`,
+    );
+    expect(writtenDossier).not.toContain('--user-a-header');
+    expect(writtenDossier).not.toContain('--user-b-header');
+    expect(writtenDossier).not.toContain('cli_secret_header_value_999');
+    expect(writtenDossier).not.toContain('cli_secret_header_value_888');
   });
 });
 

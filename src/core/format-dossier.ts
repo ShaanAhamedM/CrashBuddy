@@ -20,6 +20,8 @@ const AUTHORITY_USERINFO_RE = /\b(https?:\/\/)([^/\s"'?#]+)@/gi;
 export interface FixDossierRerunContext {
   readonly targetInput: string;
   readonly url?: string;
+  readonly port?: number;
+  readonly allowRemoteLoad?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
   readonly noCage?: boolean;
@@ -227,6 +229,8 @@ export function formatTargetedRerunCommand(options: {
   readonly targetInput: string;
   readonly checkId: string;
   readonly url?: string;
+  readonly port?: number;
+  readonly allowRemoteLoad?: boolean;
   readonly forceBuild?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
@@ -260,6 +264,12 @@ export function formatTargetedRerunCommand(options: {
   }
   if (shouldForceBuild) {
     parts.push('--force-build');
+  }
+  if (options.port !== undefined) {
+    parts.push('--port', quote(sanitizeForTerminal(String(options.port))));
+  }
+  if (options.allowRemoteLoad === true) {
+    parts.push('--allow-remote-load');
   }
   if (options.noServer === true) {
     parts.push('--no-server');
@@ -393,6 +403,8 @@ export function formatFixDossier(
         targetInput: rerunContext.targetInput,
         checkId: item.id,
         ...(rerunContext.url !== undefined ? { url: rerunContext.url } : {}),
+        ...(rerunContext.port !== undefined ? { port: rerunContext.port } : {}),
+        ...(rerunContext.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
         ...(rerunContext.noServer !== undefined ? { noServer: rerunContext.noServer } : {}),
         ...(rerunContext.noBrowser !== undefined ? { noBrowser: rerunContext.noBrowser } : {}),
         ...(rerunContext.noCage === true ? { noCage: true } : {}),

@@ -290,6 +290,8 @@ export function createCli(): Command {
           const markdown = formatFixDossier(audit, {
             targetInput: target,
             ...(options.url !== undefined ? { url: options.url } : {}),
+            ...(options.port !== undefined ? { port: options.port } : {}),
+            ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
             noServer: !options.server,
             noBrowser: !options.browser,
             noCage: !options.cage,
