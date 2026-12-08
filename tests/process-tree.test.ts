@@ -72,34 +72,40 @@ describe('process-tree lifecycle', () => {
     expect(getActiveManagedProcessCount()).toBe(0);
   });
 
-  it('reaps orphaned grandchildren even after the direct child has already exited and closed stdio', async () => {
-    let stdout = '';
-    const script = [
-      "const { spawn } = require('node:child_process');",
-      'const g = spawn(process.execPath, ["-e", "process.on(\'SIGTERM\', () => {}); setInterval(() => {}, 1000);"], { stdio: "ignore" });',
-      'g.unref();',
-      'console.log(g.pid);',
-      'process.exit(0);',
-    ].join(' ');
+  // POSIX-only: this test needs a grandchild that outlives its direct parent. On Windows the
+  // unref'd grandchild is already gone once the direct child exits (checked by hand on Node 24),
+  // and taskkill /T cannot find descendants of an exited PID, so there is nothing to reap.
+  it.skipIf(process.platform === 'win32')(
+    'reaps orphaned grandchildren even after the direct child has already exited and closed stdio',
+    async () => {
+      let stdout = '';
+      const script = [
+        "const { spawn } = require('node:child_process');",
+        'const g = spawn(process.execPath, ["-e", "process.on(\'SIGTERM\', () => {}); setInterval(() => {}, 1000);"], { stdio: "ignore" });',
+        'g.unref();',
+        'console.log(g.pid);',
+        'process.exit(0);',
+      ].join(' ');
 
-    const managed = spawnManagedProcess(process.execPath, ['-e', script], {
-      cwd: process.cwd(),
-      env: process.env,
-      onStdout: (chunk) => {
-        stdout += chunk.toString('utf8');
-      },
-    });
-    activeHandles.push(managed);
+      const managed = spawnManagedProcess(process.execPath, ['-e', script], {
+        cwd: process.cwd(),
+        env: process.env,
+        onStdout: (chunk) => {
+          stdout += chunk.toString('utf8');
+        },
+      });
+      activeHandles.push(managed);
 
-    await managed.closePromise;
-    const grandchildPid = Number(stdout.trim());
-    expect(Number.isInteger(grandchildPid)).toBe(true);
-    expect(isPidAlive(grandchildPid)).toBe(true);
+      await managed.closePromise;
+      const grandchildPid = Number(stdout.trim());
+      expect(Number.isInteger(grandchildPid)).toBe(true);
+      expect(isPidAlive(grandchildPid)).toBe(true);
 
-    await managed.stop({ gracePeriodMs: 150, forceKillWaitMs: 1_000 });
-    expect(await waitFor(() => !isPidAlive(grandchildPid), 2_000)).toBe(true);
-    expect(getActiveManagedProcessCount()).toBe(0);
-  });
+      await managed.stop({ gracePeriodMs: 150, forceKillWaitMs: 1_000 });
+      expect(await waitFor(() => !isPidAlive(grandchildPid), 2_000)).toBe(true);
+      expect(getActiveManagedProcessCount()).toBe(0);
+    },
+  );
 
   it('registers at most one process-wide signal listener across concurrent children and cleans up when stopped', async () => {
     const baselineSigInt = process.listenerCount('SIGINT');

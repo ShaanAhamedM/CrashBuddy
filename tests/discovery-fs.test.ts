@@ -1,10 +1,106 @@
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { chmod, mkdir, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { getFsErrorCode } from '../src/discovery/fs-utils.js';
 import { discoverNextJsProject } from '../src/discovery/nextjs.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 
 const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+function supportsChmodReadLock(): boolean {
+  if (isRoot) {
+    return false;
+  }
+  const probeDir = mkdtempSync(join(tmpdir(), 'crashtest-chmod-probe-'));
+  const probeSubDir = join(probeDir, 'dir');
+  const probeFile = join(probeDir, 'file');
+  let subDirLocked = false;
+  let fileLocked = false;
+  try {
+    mkdirSync(probeSubDir);
+    writeFileSync(probeFile, 'probe', 'utf8');
+    chmodSync(probeSubDir, 0o000);
+    subDirLocked = true;
+    chmodSync(probeFile, 0o000);
+    fileLocked = true;
+
+    let fileDenied = false;
+    try {
+      readFileSync(probeFile, 'utf8');
+    } catch (error: unknown) {
+      const code = getFsErrorCode(error);
+      if (code === 'EACCES') {
+        fileDenied = true;
+      } else if (code !== 'EPERM') {
+        throw new Error(`Unexpected error probing file chmod read lock: ${String(code ?? error)}`, {
+          cause: error,
+        });
+      }
+    }
+
+    let dirDenied = false;
+    try {
+      readdirSync(probeSubDir);
+    } catch (error: unknown) {
+      const code = getFsErrorCode(error);
+      if (code === 'EACCES') {
+        dirDenied = true;
+      } else if (code !== 'EPERM') {
+        throw new Error(
+          `Unexpected error probing directory chmod read lock: ${String(code ?? error)}`,
+          { cause: error },
+        );
+      }
+    }
+
+    return fileDenied && dirDenied;
+  } finally {
+    if (fileLocked) {
+      chmodSync(probeFile, 0o755);
+    }
+    if (subDirLocked) {
+      chmodSync(probeSubDir, 0o755);
+    }
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+}
+
+function supportsSymlinks(): boolean {
+  const probeDir = mkdtempSync(join(tmpdir(), 'crashtest-symlink-probe-'));
+  const targetDir = join(probeDir, 'target-dir');
+  const targetFile = join(probeDir, 'target-file');
+  try {
+    mkdirSync(targetDir);
+    writeFileSync(targetFile, 'probe', 'utf8');
+    symlinkSync(targetDir, join(probeDir, 'dir-link'), 'dir');
+    symlinkSync(targetFile, join(probeDir, 'file-link'), 'file');
+    return true;
+  } catch (error: unknown) {
+    const code = getFsErrorCode(error);
+    if (code === 'EPERM' || code === 'EACCES') {
+      return false;
+    }
+    throw new Error(`Unexpected error probing symlink support: ${String(code ?? error)}`, {
+      cause: error,
+    });
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+}
+
+const canEnforceChmodReadLock = supportsChmodReadLock();
+const canCreateSymlinks = supportsSymlinks();
 const lockedPaths: string[] = [];
 
 afterEach(async () => {
@@ -20,7 +116,8 @@ afterEach(async () => {
 const NEXT_PKG = JSON.stringify({ dependencies: { next: '16.0.0' } });
 
 describe('discoverNextJsProject filesystem robustness', () => {
-  it.skipIf(isRoot)('records unreadable directories and files as issues instead of crashing', async () => {
+  // Requires POSIX chmod(0o000) to deny reads with EACCES (root and Windows NTFS do not enforce it).
+  it.skipIf(!canEnforceChmodReadLock)('records unreadable directories and files as issues instead of crashing', async () => {
     const root = await createTempDir();
     await writeFixtureFiles(root, {
       'package.json': NEXT_PKG,
@@ -54,7 +151,8 @@ describe('discoverNextJsProject filesystem robustness', () => {
     );
   });
 
-  it('follows symlinked route folders, files, and .env files', async () => {
+  // Requires OS permission to create file/dir symlinks (Windows without Developer Mode/admin throws EPERM).
+  it.skipIf(!canCreateSymlinks)('follows symlinked route folders, files, and .env files', async () => {
     const root = await createTempDir();
     const shared = await createTempDir();
     await writeFixtureFiles(shared, {
@@ -80,7 +178,8 @@ describe('discoverNextJsProject filesystem robustness', () => {
     expect(result.envFiles).toEqual([{ filePath: '.env', keys: ['SHARED_KEY'] }]);
   });
 
-  it('breaks symlink cycles and reports dangling symlinks', async () => {
+  // Requires OS permission to create symlinks (Windows without Developer Mode/admin throws EPERM).
+  it.skipIf(!canCreateSymlinks)('breaks symlink cycles and reports dangling symlinks', async () => {
     const root = await createTempDir();
     await writeFixtureFiles(root, {
       'package.json': NEXT_PKG,
