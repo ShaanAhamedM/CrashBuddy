@@ -1,3 +1,4 @@
+import { isSignalAborted } from '../../core/abort.js';
 import { isDynamicUrl } from '../../discovery/route-parser.js';
 import type { CheckContext } from '../../types/check.js';
 import { materializeRoutePath } from '../http-probe.js';
@@ -124,14 +125,9 @@ export function selectCageUploadExportPostTargets(
   return targets;
 }
 
-/** Returns true when an optional AbortSignal has transitioned to aborted (safe across await boundaries). */
-export function isSignalAborted(signal: AbortSignal | undefined): boolean {
-  return signal?.aborted === true;
-}
-
 /** Abort-aware timer sleep used between load-wave cool-down windows. */
 export function sleepCancelable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted === true) {
+  if (isSignalAborted(signal)) {
     return Promise.reject(new Error('Audit check aborted during cage sleep.'));
   }
   if (ms <= 0) {

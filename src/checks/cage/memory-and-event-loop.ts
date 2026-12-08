@@ -1,3 +1,4 @@
+import { isSignalAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CageMetricsSample } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
@@ -5,7 +6,6 @@ import { elapsedMs, probeHttp } from '../http-probe.js';
 import { runAutocannonBurst } from '../load/autocannon-runner.js';
 import { requireLoadTargetUrl } from '../load/local-guard.js';
 import {
-  isSignalAborted,
   selectCageApiGetTargets,
   selectCagePageTargets,
   sleepCancelable,
@@ -288,7 +288,11 @@ export const memoryAndEventLoopCheck: CheckPlugin = {
         baseUrl: req.localUrl,
         path: primaryTarget,
         timeoutMs: 3_000,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       });
+      if (isSignalAborted(ctx.signal)) {
+        throw new Error('Memory and event-loop check aborted.');
+      }
       if (livenessRes.status >= 500) {
         livenessFailed = true;
         waveCrashDetail = `post-wave health probe returned HTTP ${livenessRes.status}`;

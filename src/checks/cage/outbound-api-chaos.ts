@@ -1,10 +1,10 @@
+import { isSignalAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import type { CageOutboundEvent } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, probeHttp, requireLocalUrl } from '../http-probe.js';
 import {
   CAGE_STACK_TRACE_RE,
-  isSignalAborted,
   selectCageApiGetTargets,
   selectCagePageTargets,
 } from './route-targets.js';
@@ -89,6 +89,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
           path: routePath,
           method: 'GET',
           timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
+          ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
         });
       } catch (probeError: unknown) {
         if (isSignalAborted(ctx.signal)) {
@@ -151,6 +152,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
               path: route.routePath,
               method: 'GET',
               timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
+              ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
             });
             const hasStackLeak = CAGE_STACK_TRACE_RE.test(res.bodyText);
             const newCrashes = ctx.serverLogs?.getCrashIndicatorsSince(preLogCursor) ?? [];
@@ -202,6 +204,7 @@ export const outboundApiChaosCheck: CheckPlugin = {
             path: route.routePath,
             method: 'GET',
             timeoutMs: OUTBOUND_PROBE_TIMEOUT_MS,
+            ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
           });
           const delayEvents = cage
             .getOutboundEventsSince(beforeDelayCursor)

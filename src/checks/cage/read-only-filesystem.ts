@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, relative, resolve, sep } from 'node:path';
+import { isSignalAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { getFsErrorCode } from '../../discovery/fs-utils.js';
 import type { CageFsWriteViolation } from '../../types/cage.js';
@@ -8,7 +9,6 @@ import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.j
 import { elapsedMs, parseHttpBaseUrl, probeHttp } from '../http-probe.js';
 import { isLoopbackHostname } from '../load/local-guard.js';
 import {
-  isSignalAborted,
   selectCageApiGetTargets,
   selectCageUploadExportPostTargets,
 } from './route-targets.js';
@@ -127,6 +127,7 @@ async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<readon
         path: getRoute,
         method: 'GET',
         timeoutMs: 3_000,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       });
     } catch (probeError: unknown) {
       if (isSignalAborted(ctx.signal)) {
@@ -153,6 +154,7 @@ async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<readon
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ crashtestProbe: 'ro-fs-check' }),
         timeoutMs: 3_000,
+        ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       });
     } catch (probeError: unknown) {
       if (isSignalAborted(ctx.signal)) {

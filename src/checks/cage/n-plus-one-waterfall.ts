@@ -1,3 +1,4 @@
+import { isSignalAborted } from '../../core/abort.js';
 import { sanitizeForTerminal } from '../../core/terminal-text.js';
 import { compareOrdinal } from '../../discovery/fs-utils.js';
 import type { CageController } from '../../harness/cage-controller.js';
@@ -5,7 +6,6 @@ import type { CageOutboundEvent } from '../../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs, probeHttp, requireLocalUrl } from '../http-probe.js';
 import {
-  isSignalAborted,
   selectCageApiGetTargets,
   selectCagePageTargets,
 } from './route-targets.js';
@@ -44,12 +44,17 @@ async function probeRouteOutboundEvents(options: {
   const beforeCursor = options.cage.getOutboundCursor();
   const windowStartTs = Date.now() - WINDOW_CLOCK_SKEW_MS;
 
+  if (isSignalAborted(options.signal)) {
+    throw new Error('N+1 waterfall check aborted.');
+  }
+
   try {
     await probeHttp({
       baseUrl: options.baseUrl,
       path: options.routePath,
       method: 'GET',
       timeoutMs: 5_000,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
   } catch (probeError: unknown) {
     if (isSignalAborted(options.signal)) {
