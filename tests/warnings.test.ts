@@ -143,6 +143,7 @@ describe('launcher.ts stderr warning redaction', () => {
     const fakeBrowserStub = {
       newContext: async () => fakeContextStub as unknown as BrowserContext,
       isConnected: () => true,
+      on: () => undefined,
       close: async () => undefined,
     };
 

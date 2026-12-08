@@ -234,6 +234,16 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
           handleSIGTERM: false,
           handleSIGHUP: false,
         })
+        .then((launchedBrowser) => {
+          // If Chromium dies mid-run, forget it so the next page request launches a fresh one
+          // instead of failing every remaining browser check with "browser has been closed".
+          launchedBrowser.on('disconnected', () => {
+            if (!closed) {
+              browserPromise = undefined;
+            }
+          });
+          return launchedBrowser;
+        })
         .catch((error: unknown) => {
           browserPromise = undefined;
           detachShutdownHook();

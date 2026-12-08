@@ -40,7 +40,7 @@ const DIRECT_SECRET_RULES: readonly SecretPatternRule[] = [
   },
   {
     kind: 'Private Key PEM Block',
-    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g,
+    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g,
   },
   {
     kind: 'Supabase Service Role Key',

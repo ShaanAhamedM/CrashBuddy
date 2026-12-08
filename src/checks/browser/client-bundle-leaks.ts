@@ -20,6 +20,8 @@ import {
 } from './secret-scanner.js';
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_RESPONSE_MB = MAX_RESPONSE_BYTES / (1024 * 1024);
+const MAX_EVIDENCE_FINDINGS = 20;
 const ASSET_BODY_READ_TIMEOUT_MS = 3_000;
 const SCANNABLE_RESOURCE_TYPES = new Set(['script', 'document', 'fetch', 'xhr']);
 
@@ -155,6 +157,8 @@ export const clientBundleLeaksCheck: CheckPlugin = {
     const routes = selectPublicPageRoutes(ctx, 15);
     const targetOrigin = resolveSafeProbeUrl(requirement.localUrl, '/').origin;
     const scannedAssetUrls = new Set<string>();
+    const unscannedAssetUrls = new Set<string>();
+    const truncatedAssetUrls = new Set<string>();
     const allFindings: SecretFinding[] = [];
     const seenFindingKeys = new Set<string>();
     const navigationErrors: string[] = [];
@@ -192,6 +196,7 @@ export const clientBundleLeaksCheck: CheckPlugin = {
           if (lengthHeader !== undefined) {
             const declaredBytes = Number.parseInt(lengthHeader, 10);
             if (Number.isFinite(declaredBytes) && declaredBytes > MAX_RESPONSE_BYTES) {
+              unscannedAssetUrls.add(resUrl);
               return;
             }
           }
@@ -206,7 +211,11 @@ export const clientBundleLeaksCheck: CheckPlugin = {
                 ASSET_BODY_READ_TIMEOUT_MS,
               );
               if (!readCompleted || bodyBuffer === undefined) {
+                unscannedAssetUrls.add(resUrl);
                 return;
+              }
+              if (bodyBuffer.byteLength > MAX_RESPONSE_BYTES) {
+                truncatedAssetUrls.add(resUrl);
               }
               const bounded =
                 bodyBuffer.byteLength > MAX_RESPONSE_BYTES
@@ -262,11 +271,14 @@ export const clientBundleLeaksCheck: CheckPlugin = {
 
     if (allFindings.length > 0) {
       const evidenceLines = allFindings
-        .slice(0, 20)
+        .slice(0, MAX_EVIDENCE_FINDINGS)
         .map(
           (finding) =>
             `[${finding.kind}] ${sanitizeForTerminal(finding.redacted)} in ${redactSecretsInText(finding.source)}`,
         );
+      if (allFindings.length > MAX_EVIDENCE_FINDINGS) {
+        evidenceLines.push(`...and ${String(allFindings.length - MAX_EVIDENCE_FINDINGS)} more.`);
+      }
       if (navigationErrors.length > 0) {
         evidenceLines.push(`Navigation errors: ${navigationErrors.join('; ')}`);
       }
@@ -303,8 +315,20 @@ export const clientBundleLeaksCheck: CheckPlugin = {
       id: 'browser/client-bundle-leaks',
       passed: true,
       severity: 'info',
-      summary: `Scanned ${String(scannedAssetUrls.size)} loaded client asset(s) and browser storage across ${String(routes.length)} route(s) with zero leaked secret signatures.`,
-      evidence: `Clean routes checked: ${routes.map(sanitizeForTerminal).join(', ')}`,
+      summary: `Scanned ${String(scannedAssetUrls.size - unscannedAssetUrls.size)} loaded client asset(s) and browser storage across ${String(routes.length)} route(s) with zero leaked secret signatures.`,
+      evidence: [
+        `Clean routes checked: ${routes.map(sanitizeForTerminal).join(', ')}`,
+        ...(unscannedAssetUrls.size > 0
+          ? [
+              `${String(unscannedAssetUrls.size)} asset(s) were over the ${String(MAX_RESPONSE_MB)} MB limit or too slow to read and were NOT scanned.`,
+            ]
+          : []),
+        ...(truncatedAssetUrls.size > 0
+          ? [
+              `${String(truncatedAssetUrls.size)} asset(s) were larger than ${String(MAX_RESPONSE_MB)} MB; only the first ${String(MAX_RESPONSE_MB)} MB was scanned.`,
+            ]
+          : []),
+      ].join('\n'),
       durationMs: elapsedMs(startedAt),
     };
   },

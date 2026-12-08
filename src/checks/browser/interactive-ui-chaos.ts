@@ -18,7 +18,7 @@ import {
 
 const MAX_BUTTONS_PER_PAGE = 5;
 const DESTRUCTIVE_BUTTON_RE =
-  /\b(?:delete|remove|destroy|drop|purge|wipe|terminate|close\s+account|cancel\s+account|sign\s*out|log\s*out|logout|reset|revoke|unsubscribe)\b/i;
+  /\b(?:delete|remove|destroy|drop|purge|wipe|terminate|close\s+account|cancel\s+account|sign\s*out|log\s*out|logout|reset|revoke|unsubscribe|clear|deactivate|disconnect|archive|cancel\s+(?:subscription|plan|membership))\b/i;
 const TRANSIENT_LOCATOR_ERROR_RE =
   /timeout|detached|not visible|not enabled|closed|strict mode violation|element is outside/i;
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -182,7 +182,6 @@ async function testRouteButtons(
       await waitForNetworkIdleBounded(page, 2_500);
 
       let clicksAttempted = 0;
-      const testedSignatureSet = new Set<string>();
 
       for (let index = 0; clicksAttempted < MAX_BUTTONS_PER_PAGE; index += 1) {
         throwIfAborted(ctx.signal, 'Interactive UI chaos check aborted.');
@@ -196,12 +195,6 @@ async function testRouteButtons(
         if (label === undefined) {
           continue;
         }
-
-        const buttonSig = `${String(index)}:${label}`;
-        if (testedSignatureSet.has(buttonSig)) {
-          continue;
-        }
-        testedSignatureSet.add(buttonSig);
 
         clicksAttempted += 1;
         const safeLabel = sanitizeForTerminal(label);

@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clientBundleLeaksCheck } from '../src/checks/browser/client-bundle-leaks.js';
+import { clientStateTortureCheck } from '../src/checks/browser/client-state-torture.js';
 import { isHydrationMismatchMessage } from '../src/checks/browser/hydration-detector.js';
 import { interactiveUiChaosCheck } from '../src/checks/browser/interactive-ui-chaos.js';
 import {
@@ -175,6 +176,11 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
     expect(scanTextForSecrets(benignJs, '/chunk.js')).toHaveLength(0);
   });
 
+  it('detects PGP private key block headers, which end in "BLOCK-----"', () => {
+    const findings = scanTextForSecrets('-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc', '/chunk.js');
+    expect(findings.map((finding) => finding.kind)).toContain('Private Key PEM Block');
+  });
+
   it('excludes nested admin routes and sorts routes deterministically in ordinal order', () => {
     const ctx = makeBrowserCtx(['/z', '/A', '/dashboard/admin', '/admin-panel', '/']);
     expect(selectPublicPageRoutes(ctx)).toEqual(['/', '/A', '/z']);
@@ -182,13 +188,14 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
 });
 
 describe('Step 4C skipping behavior (--no-browser and --no-server)', () => {
-  it('skips all 4 browser checks cleanly when skipBrowser is true', async () => {
+  it('skips all 5 browser checks cleanly when skipBrowser is true', async () => {
     const ctx = makeBrowserCtx(['/'], 'http://127.0.0.1:3000', { skipBrowser: true });
     const results = await Promise.all([
       pageHealthAndHydrationCheck.run(ctx),
       clientBundleLeaksCheck.run(ctx),
       interactiveUiChaosCheck.run(ctx),
       mobileAndNetworkChaosCheck.run(ctx),
+      clientStateTortureCheck.run(ctx),
     ]);
 
     for (const res of results) {
@@ -198,13 +205,14 @@ describe('Step 4C skipping behavior (--no-browser and --no-server)', () => {
     }
   });
 
-  it('skips all 4 browser checks cleanly when localUrl is missing (--no-server)', async () => {
+  it('skips all 5 browser checks cleanly when localUrl is missing (--no-server)', async () => {
     const ctx = makeBrowserCtx(['/'], undefined);
     const results = await Promise.all([
       pageHealthAndHydrationCheck.run(ctx),
       clientBundleLeaksCheck.run(ctx),
       interactiveUiChaosCheck.run(ctx),
       mobileAndNetworkChaosCheck.run(ctx),
+      clientStateTortureCheck.run(ctx),
     ]);
 
     for (const res of results) {
