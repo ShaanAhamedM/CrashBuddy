@@ -339,10 +339,10 @@ None of these break correctness of what is reported as a pass or fail in normal 
 - `chaos/unbounded-payload-size`: a 2xx that arrives before the whole body was sent is no longer counted as "accepted"; it is listed as an early answer and the route is reported as not fully exercised.
 - `cage/memory-and-event-loop` judges leaks from about 6 seconds of heap readings. Cage checks now treat only real process crashes (uncaught exception, unhandled rejection, V8 fatal error) as crashes; an ordinary logged `Error:` is not one, but a 5xx answer or a stack trace in the response still fails.
 - `cage/read-only-filesystem` now also sees deletes, truncation and rename sources, and ignores letter case in paths on Windows and macOS. It still does not see `chmod`, `symlink`, or writes through an already-open file handle.
-- `browser/client-bundle-leaks`: any secret-looking string counts, including vendor example keys (`sk_test_...`, `AKIAIOSFODNN7EXAMPLE`). It does not yet know `whsec_`, `AIza`, `xox...` or database URLs. Assets over 2 MB are noted in the report but not scanned.
-- `browser/client-state-torture`: an error that already happens on the normal page is also blamed on the storage or timezone test.
-- Browser checks that look for blank screens judge text only in some cases, so image-only or canvas-only pages can be called blank.
-- The same underlying page error can fail several browser checks at once, which lowers the score more than one bug deserves.
+- `browser/client-bundle-leaks`: known vendor example keys and placeholders (`AKIAIOSFODNN7EXAMPLE`, `sk_test_...` test-mode keys, `xxxx` or repeated-character fillers, `YOUR_KEY` style text) are ignored. It now also knows `whsec_` webhook secrets, `xox...` Slack tokens and database URLs with a real password (the password is never printed). `AIza` Google keys are deliberately not flagged because they are public by design. Assets over 2 MB are noted in the report but not scanned.
+- `browser/client-state-torture` first loads each page normally and ignores errors that already happen there, so only errors the scenario adds are reported. Hydration mismatches in the timezone scenario are always reported.
+- All browser checks share one definition of a blank screen: no text and no visible image, svg, canvas, video, iframe, object, embed or form control.
+- When one uncaught page error shows up in several browser checks, the first check reports it and later ones add the line "N error(s) already reported by <check id>".
 
 **Tool behaviour**
 
@@ -356,8 +356,8 @@ None of these break correctness of what is reported as a pass or fail in normal 
 
 **Test gaps**
 
-- The browser launcher's cancel race (cancel during Chromium start) is not tested.
-- `tests/cli-output.test.ts` tests terminal helpers, not the whole CLI, and the `list` command is only tested indirectly.
+- The browser launcher's cancel during Chromium start is tested with a fake browser (`tests/launcher.test.ts`), not with a real Chromium.
+- `tests/cli-command.test.ts` runs the built CLI for `list`, `--version`, a missing target and a bad `--port`. A full `run` of the CLI is covered only by the victim-app integration tests, and `mcp` is covered by `tests/mcp-server.test.ts`.
 - Several test files start the victim app on the same `.next` folder; if the build cache is cold, run the first `npm test` with `--maxWorkers=2`.
 
 ---
