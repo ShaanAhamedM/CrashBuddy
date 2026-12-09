@@ -398,7 +398,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     // Fix Dossier combines both kinds cleanly in the same report.
     const mixedAudit: AuditRunResult = {
       targetPath: '/tmp/mixed-app',
-      discovery: createEmptyDiscovery('/tmp/mixed-app'),
+      discovery: { ...createEmptyDiscovery('/tmp/mixed-app'), isNextJs: true },
       results: [
         {
           id: 'auth/open-admin-routes',
@@ -442,6 +442,31 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     expect(dossier).toContain('```bash\ncrashbuddy run . --only auth/unprotected-server-actions\n```');
     expect(dossier).not.toContain('config/leaked-client-secrets --force-build');
     expect(dossier).not.toContain('auth/unprotected-server-actions --force-build');
+  });
+
+  it('leaves --force-build out of the re-check commands for projects that are not Next.js', () => {
+    const audit: AuditRunResult = {
+      targetPath: '/tmp/express-app',
+      discovery: createEmptyDiscovery('/tmp/express-app'),
+      results: [
+        {
+          id: 'auth/open-admin-routes',
+          passed: false,
+          severity: 'critical',
+          summary: 'Admin route accessible without auth',
+          evidence: 'GET /admin returned 200',
+          affectedTarget: '/admin',
+          fixHint: 'Require admin session.',
+          durationMs: 12,
+        },
+      ],
+      launchGatePassed: false,
+      cleanupFailed: false,
+      durationMs: 12,
+    };
+    const dossier = formatFixDossier(audit, { targetInput: '.' });
+    expect(dossier).toContain('```bash\ncrashbuddy run . --only auth/open-admin-routes\n```');
+    expect(dossier).not.toContain('--force-build');
   });
 
   it('includes scrubbed --url and omits --force-build in re-check commands when an external URL is used', () => {

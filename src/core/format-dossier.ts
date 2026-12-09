@@ -434,6 +434,8 @@ export function formatFixDossier(
         ...(rerunContext.auth !== undefined ? { auth: rerunContext.auth } : {}),
         ...(rerunContext.plugins !== undefined ? { plugins: rerunContext.plugins } : {}),
         ...(rerunContext.platform !== undefined ? { platform: rerunContext.platform } : {}),
+        // Rebuilding only means something for Next.js. Other stacks are started fresh each run.
+        ...(audit.discovery.isNextJs ? {} : { forceBuild: false }),
       });
       const rerunFence = buildSafeCodeFence(rerunCommand);
 

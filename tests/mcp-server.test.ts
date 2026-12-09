@@ -471,7 +471,7 @@ describe('Step 6 CrashBuddy MCP server (InMemoryTransport)', () => {
       const checkId = options.onlyChecks?.[0] ?? 'auth/open-admin-routes';
       return {
         targetPath: options.targetDir,
-        discovery: createEmptyDiscovery(options.targetDir),
+        discovery: { ...createEmptyDiscovery(options.targetDir), isNextJs: true },
         results: [
           {
             id: checkId,
@@ -613,7 +613,7 @@ describe('Step 6 CrashBuddy MCP server (InMemoryTransport)', () => {
       return {
         targetPath: options.targetDir,
         ...(options.url !== undefined ? { effectiveUrl: options.url } : {}),
-        discovery: createEmptyDiscovery(options.targetDir),
+        discovery: { ...createEmptyDiscovery(options.targetDir), isNextJs: true },
         results: [
           {
             id: checkId,
