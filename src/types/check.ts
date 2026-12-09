@@ -2,6 +2,7 @@ import type { BrowserSession } from '../checks/browser/launcher.js';
 import type { CageController } from '../harness/cage-controller.js';
 import type { ServerLogSpy } from '../harness/log-spy.js';
 import type { RestartOutcome } from '../harness/project-server.js';
+import type { FaultTimings } from '../checks/underneath/timings.js';
 import type { ServiceHarness } from '../services/service-harness.js';
 import type { AuthConfig } from './auth.js';
 import type { DiscoveredProject } from './discovery.js';
@@ -42,6 +43,8 @@ export interface CheckContext {
   readonly auth?: AuthConfig;
   /** Stand-in services CrashBuddy started for the app, when the project listed any. */
   readonly services?: ServiceHarness;
+  /** Overrides how long the checks that break things underneath the app wait. Defaults apply. */
+  readonly faultTimings?: Partial<FaultTimings>;
   /** Stops the app CrashBuddy started and starts it again. Absent when CrashBuddy did not start it. */
   readonly restartApp?: () => Promise<RestartOutcome>;
   /** Optional abort signal fired when an audit is cancelled or the host process shuts down. */
