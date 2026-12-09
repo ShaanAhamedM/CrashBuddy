@@ -412,3 +412,24 @@ describe('the issue store across audits', () => {
     expect(listed['score']).toBe(100);
   });
 });
+
+describe('crashbuddy_discover on other stacks', () => {
+  it('reports the detected stack for a project that is not Next.js, without a file list', async () => {
+    const tmpDir = await createTempDir();
+    await writeFixtureFiles(tmpDir, {
+      'package.json': JSON.stringify({ name: 'api', dependencies: { express: '^4.19.0' } }),
+      'server.js': "const express = require('express');\n",
+    });
+    const client = await connect(new FakeProject());
+    const res = await call(client, 'crashbuddy_discover', { targetDir: tmpDir });
+    expect(res.isError).toBe(false);
+    const discovery = parseJsonRecord(res.text);
+    expect(discovery['isNextJs']).toBe(false);
+    const stacks = discovery['stacks'];
+    const ids = Array.isArray(stacks)
+      ? stacks.map((stack: unknown) => (isPlainRecord(stack) ? stack['id'] : undefined))
+      : [];
+    expect(ids).toContain('express');
+    expect(discovery['projectFiles']).toEqual([]);
+  });
+});

@@ -33,7 +33,7 @@ import { sanitizeForTerminal } from '../core/terminal-text.js';
 import { SCORE_AREAS, type ScoreAreaId } from '../core/score-summary.js';
 import { CRASHBUDDY_VERSION } from '../core/version.js';
 import { hasControlChar } from '../core/text-guards.js';
-import { discoverNextJsProject } from '../discovery/nextjs.js';
+import { discoverProject } from '../discovery/project.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { DiscoveredProject } from '../types/discovery.js';
@@ -54,13 +54,13 @@ const CRASHBUDDY_TOOLS: readonly Tool[] = [
   {
     name: 'crashbuddy_discover',
     description:
-      'Discover routes, API endpoints, HTTP methods, Server Actions, proxy/middleware, and env variable key names (never secret values) in a Next.js repository.',
+      'Discover the detected web stacks, and for Next.js projects the routes, API endpoints, HTTP methods, Server Actions, proxy/middleware, and env variable key names (never secret values), in a project directory.',
     inputSchema: {
       type: 'object',
       properties: {
         targetDir: {
           type: 'string',
-          description: 'Path to the Next.js target repository directory.',
+          description: 'Path to the project directory.',
         },
       },
       required: ['targetDir'],
@@ -79,7 +79,7 @@ const CRASHBUDDY_TOOLS: readonly Tool[] = [
   {
     name: 'crashbuddy_audit',
     description:
-      'Run CrashBuddy security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashBuddy skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code. Pass authConfigPath (relative paths are resolved against targetDir) to run authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
+      'Run CrashBuddy security, load (loopback-only), chaos, and browser audits against a web project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashBuddy skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code. Pass authConfigPath (relative paths are resolved against targetDir) to run authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -99,7 +99,7 @@ const CRASHBUDDY_TOOLS: readonly Tool[] = [
         },
         noServer: {
           type: 'boolean',
-          description: 'Skip starting a local Next.js production server.',
+          description: 'Skip starting the project locally.',
         },
         noBrowser: {
           type: 'boolean',
@@ -146,7 +146,7 @@ const CRASHBUDDY_TOOLS: readonly Tool[] = [
         },
         noServer: {
           type: 'boolean',
-          description: 'Skip starting a local Next.js production server.',
+          description: 'Skip starting the project locally.',
         },
         noBrowser: {
           type: 'boolean',
@@ -929,7 +929,7 @@ async function handleToolCall(
   if (name === 'crashbuddy_discover') {
     const { targetDir } = parseDiscoverArgs(rawArgs);
     const resolvedDir = await validateTargetDirectory(targetDir);
-    const discovery = await discoverNextJsProject(resolvedDir);
+    const discovery = await discoverProject(resolvedDir);
     const safeDiscovery = sanitizeDiscoveryPayload(discovery);
     return {
       content: [{ type: 'text', text: JSON.stringify(safeDiscovery, null, 2) }],
