@@ -4,12 +4,7 @@ import { sanitizeSingleLineForTerminal } from '../core/terminal-text.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckResult, CheckSeverity } from '../types/check.js';
 import { renderNotAvailable, renderThinBar } from './bars.js';
-import {
-  getSymbols,
-  type Painter,
-  type Symbols,
-  type TerminalCapabilities,
-} from './style.js';
+import { getSymbols, type Painter, type Symbols, type TerminalCapabilities } from './style.js';
 import {
   padEndVisible,
   padStartVisible,
@@ -175,11 +170,15 @@ function renderFindingEntry(
   const detailWidth = Math.max(16, caps.width - FINDING_DETAIL_INDENT.length);
 
   const numberCol = padEndVisible(String(index), FINDING_NUMBER_WIDTH);
-  const severityCol = padEndVisible(colorSeverity(finding.severity, painter), FINDING_SEVERITY_WIDTH);
+  const severityCol = padEndVisible(
+    colorSeverity(finding.severity, painter),
+    FINDING_SEVERITY_WIDTH,
+  );
   const prefix = `${MARGIN}${numberCol}${severityCol}`;
 
   const rawTitle = sanitizeSingleLineForTerminal(finding.summary).trim();
-  const titleText = rawTitle.length > 0 ? rawTitle : sanitizeSingleLineForTerminal(finding.id).trim();
+  const titleText =
+    rawTitle.length > 0 ? rawTitle : sanitizeSingleLineForTerminal(finding.id).trim();
   const wrappedTitle = wrapText(titleText, detailWidth);
 
   if (wrappedTitle.length === 0) {
@@ -270,6 +269,130 @@ function renderFindingsSection(
   return lines;
 }
 
+const MAX_TECHNICAL_EVIDENCE_LINES = 6;
+
+function pushLabelled(
+  lines: string[],
+  label: string,
+  text: string,
+  detailWidth: number,
+  painter: Painter,
+): void {
+  const labelText = `${label} `;
+  const bodyWidth = Math.max(10, detailWidth - labelText.length);
+  const wrapped = wrapText(text, bodyWidth);
+  wrapped.forEach((part, index) => {
+    const lead = index === 0 ? labelText : ' '.repeat(labelText.length);
+    lines.push(`${FINDING_DETAIL_INDENT}${painter.dim(`${lead}${part}`)}`);
+  });
+}
+
+function renderTechnicalFinding(
+  finding: CheckResult,
+  index: number,
+  caps: TerminalCapabilities,
+  painter: Painter,
+  ellipsis: string,
+): string[] {
+  const lines: string[] = [];
+  const detailWidth = Math.max(16, caps.width - FINDING_DETAIL_INDENT.length);
+  const numberCol = padEndVisible(String(index), FINDING_NUMBER_WIDTH);
+  const severityCol = padEndVisible(
+    colorSeverity(finding.severity, painter),
+    FINDING_SEVERITY_WIDTH,
+  );
+  const safeId = sanitizeSingleLineForTerminal(finding.id).trim();
+  lines.push(
+    truncateVisible(
+      `${MARGIN}${numberCol}${severityCol}${painter.bold(safeId)}`,
+      caps.width,
+      ellipsis,
+    ),
+  );
+
+  for (const part of wrapText(sanitizeSingleLineForTerminal(finding.summary).trim(), detailWidth)) {
+    lines.push(`${FINDING_DETAIL_INDENT}${part}`);
+  }
+
+  if (finding.affectedTarget !== undefined) {
+    const target = sanitizeSingleLineForTerminal(finding.affectedTarget).trim();
+    if (target.length > 0) {
+      pushLabelled(lines, 'where   ', target, detailWidth, painter);
+    }
+  }
+
+  const evidenceLines = finding.evidence
+    .split(/\r?\n/)
+    .map((line) => sanitizeSingleLineForTerminal(line).trim())
+    .filter((line) => line.length > 0);
+  evidenceLines.slice(0, MAX_TECHNICAL_EVIDENCE_LINES).forEach((line, lineIndex) => {
+    pushLabelled(lines, lineIndex === 0 ? 'evidence' : '        ', line, detailWidth, painter);
+  });
+  if (evidenceLines.length > MAX_TECHNICAL_EVIDENCE_LINES) {
+    const rest = evidenceLines.length - MAX_TECHNICAL_EVIDENCE_LINES;
+    pushLabelled(
+      lines,
+      '        ',
+      `+ ${rest} more line(s) in --json or --dossier`,
+      detailWidth,
+      painter,
+    );
+  }
+
+  if (finding.fixHint !== undefined) {
+    const hint = sanitizeSingleLineForTerminal(finding.fixHint).trim();
+    if (hint.length > 0) {
+      pushLabelled(lines, 'fix     ', hint, detailWidth, painter);
+    }
+  }
+  return lines;
+}
+
+function renderTechnicalFindingsSection(
+  findings: readonly CheckResult[],
+  caps: TerminalCapabilities,
+  painter: Painter,
+  ellipsis: string,
+): string[] {
+  if (findings.length === 0) {
+    return [`${MARGIN}No issues found.`];
+  }
+  const lines: string[] = [`${MARGIN}${painter.bold(`Findings (${String(findings.length)})`)}`, ''];
+  findings.forEach((finding, i) => {
+    if (i > 0) {
+      lines.push('');
+    }
+    lines.push(...renderTechnicalFinding(finding, i + 1, caps, painter, ellipsis));
+  });
+  return lines;
+}
+
+function renderSkippedDetailsSection(
+  coverage: CoverageSummary,
+  caps: TerminalCapabilities,
+  painter: Painter,
+  ellipsis: string,
+): string[] {
+  if (coverage.skippedChecks.length === 0) {
+    return [];
+  }
+  const lines: string[] = [`${MARGIN}${painter.bold('Not tested')}`, ''];
+  for (const item of coverage.skippedChecks) {
+    const id = sanitizeSingleLineForTerminal(item.id).trim();
+    const reason = sanitizeSingleLineForTerminal(item.reason)
+      .trim()
+      .replace(/^Skipped:\s*/i, '');
+    lines.push(
+      truncateVisible(
+        `${MARGIN}${padEndVisible(id, 36)}${painter.dim(reason)}`,
+        caps.width,
+        ellipsis,
+      ),
+    );
+  }
+  return lines;
+}
+
 function renderCageSection(
   telemetry: CageTelemetrySummary,
   contentWidth: number,
@@ -294,10 +417,7 @@ function renderSavedFilesSection(
     path: sanitizeSingleLineForTerminal(file.path).trim(),
   }));
 
-  const maxLabelWidth = sanitized.reduce(
-    (max, item) => Math.max(max, visibleWidth(item.label)),
-    0,
-  );
+  const maxLabelWidth = sanitized.reduce((max, item) => Math.max(max, visibleWidth(item.label)), 0);
 
   return sanitized.map((item) => {
     const paddedLabel = padEndVisible(item.label, maxLabelWidth);
@@ -318,13 +438,7 @@ export function renderReport(
   const sections: string[][] = [];
 
   sections.push(
-    renderScoreSection(
-      model.summary.overall,
-      model.summary.verdict,
-      contentWidth,
-      caps,
-      painter,
-    ),
+    renderScoreSection(model.summary.overall, model.summary.verdict, contentWidth, caps, painter),
   );
 
   const areasLines = renderAreasSection(model.summary.areas, caps, painter, ellipsis);
@@ -332,31 +446,38 @@ export function renderReport(
     sections.push(areasLines);
   }
 
-  sections.push(
-    renderCoverageSection(model.summary.coverage, contentWidth, symbols, painter),
-  );
+  sections.push(renderCoverageSection(model.summary.coverage, contentWidth, symbols, painter));
 
-  sections.push(
-    renderFindingsSection(
-      model.summary.findings,
-      model.summary.coverage.skipped,
-      contentWidth,
+  if (model.style === 'technical') {
+    sections.push(renderTechnicalFindingsSection(model.summary.findings, caps, painter, ellipsis));
+    const skippedLines = renderSkippedDetailsSection(
+      model.summary.coverage,
       caps,
       painter,
       ellipsis,
-    ),
-  );
-
-  if (model.cageTelemetry !== undefined && model.cageTelemetry.sampleCount > 0) {
+    );
+    if (skippedLines.length > 0) {
+      sections.push(skippedLines);
+    }
+  } else {
     sections.push(
-      renderCageSection(model.cageTelemetry, contentWidth, symbols, painter, ellipsis),
+      renderFindingsSection(
+        model.summary.findings,
+        model.summary.coverage.skipped,
+        contentWidth,
+        caps,
+        painter,
+        ellipsis,
+      ),
     );
   }
 
+  if (model.cageTelemetry !== undefined && model.cageTelemetry.sampleCount > 0) {
+    sections.push(renderCageSection(model.cageTelemetry, contentWidth, symbols, painter, ellipsis));
+  }
+
   if (model.savedFiles.length > 0) {
-    sections.push(
-      renderSavedFilesSection(model.savedFiles, contentWidth, painter, ellipsis),
-    );
+    sections.push(renderSavedFilesSection(model.savedFiles, contentWidth, painter, ellipsis));
   }
 
   return `${sections.map((section) => section.join('\n')).join('\n\n')}\n`;

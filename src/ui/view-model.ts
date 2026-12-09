@@ -9,11 +9,22 @@ export interface SavedFileInfo {
 }
 
 /**
+ * `friendly` shows the score and the first few things to fix in plain words.
+ * `technical` lists every finding with its check id, evidence and full fix hint, and why each
+ * skipped check was skipped.
+ */
+export type ReportStyle = 'friendly' | 'technical';
+
+export const REPORT_STYLES: readonly ReportStyle[] = ['friendly', 'technical'];
+
+/**
  * Everything the finished-report screen needs. The CLI builds this from an audit result;
  * the renderer only formats it and never reads the disk, the network or the clock.
  */
 export interface ReportViewModel {
   readonly version: string;
+  /** Report style; friendly when left out. */
+  readonly style?: ReportStyle;
   /** The project path exactly as the user typed it. */
   readonly targetInput: string;
   /** One line describing what was found, such as "Next.js (App Router) - 12 pages, 8 API routes". */

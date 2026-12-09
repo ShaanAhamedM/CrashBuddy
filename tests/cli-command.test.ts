@@ -113,4 +113,26 @@ describe('crashbuddy CLI commands (real process, no server or browser)', () => {
     expect(parsed).toHaveProperty('coverage');
     expect(result.stdout).not.toContain('Reading your files');
   });
+
+  it('run --report technical lists findings with their check ids', async () => {
+    const dir = await createTempDir();
+    const result = runCli([
+      'run',
+      dir,
+      '--no-server',
+      '--no-browser',
+      '--only',
+      'config/missing-gitignore',
+      '--report',
+      'technical',
+    ]);
+    expect(result.stdout).toContain('Launch gate');
+    expect(result.stdout).not.toContain('Fix first');
+  });
+
+  it('run rejects an unknown --report style', () => {
+    const result = runCli(['run', '.', '--report', 'loud']);
+    expect(result.stderr).toContain('--report');
+    expect(result.stdout).not.toContain('Reading your files');
+  });
 });

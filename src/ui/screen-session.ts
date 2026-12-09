@@ -15,7 +15,7 @@ import {
   type Painter,
   type TerminalCapabilities,
 } from './style.js';
-import type { ReportViewModel, SavedFileInfo } from './view-model.js';
+import type { ReportStyle, ReportViewModel, SavedFileInfo } from './view-model.js';
 
 export interface ScreenOutput extends CapabilityStream {
   write(chunk: string): unknown;
@@ -28,6 +28,8 @@ export interface ScreenSessionOptions {
   readonly version: string;
   /** The project path exactly as the user typed it. */
   readonly targetInput: string;
+  /** Report style for the final screen; friendly when left out. */
+  readonly style?: ReportStyle;
 }
 
 export interface ScreenSession {
@@ -141,6 +143,7 @@ export function createScreenSession(options: ScreenSessionOptions): ScreenSessio
   ): string => {
     const model: ReportViewModel = {
       version: options.version,
+      ...(options.style !== undefined ? { style: options.style } : {}),
       targetInput: options.targetInput,
       detected: formatDiscoveryOneLiner(audit.discovery),
       ...(audit.effectiveUrl !== undefined ? { effectiveUrl: audit.effectiveUrl } : {}),

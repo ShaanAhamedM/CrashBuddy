@@ -154,7 +154,9 @@ describe('renderReport', () => {
       }),
     ];
     const model = makeModel(results, {
-      savedFiles: [{ label: 'dossier', path: '/very/long/path/to/output/crashbuddy-fixes-report.md' }],
+      savedFiles: [
+        { label: 'dossier', path: '/very/long/path/to/output/crashbuddy-fixes-report.md' },
+      ],
     });
 
     for (const width of [60, 100]) {
@@ -206,5 +208,78 @@ describe('renderReport', () => {
     for (const line of out.split('\n')) {
       expect(visibleWidth(line)).toBeLessThanOrEqual(asciiCaps.width);
     }
+  });
+});
+
+describe('renderReport technical style', () => {
+  const caps: TerminalCapabilities = { color: false, unicode: true, animate: false, width: 80 };
+  const painter = createPainter(caps);
+
+  it('lists every finding with its check id, location, evidence and the full fix hint', () => {
+    const findings = Array.from({ length: 7 }, (_, index) =>
+      makeResult(`config/check-${String(index)}`, {
+        passed: false,
+        severity: 'medium',
+        summary: `Problem number ${String(index)}`,
+        affectedTarget: `src/file-${String(index)}.py`,
+        evidence: 'src/a.py:1  first line\nsrc/a.py:2  second line',
+        fixHint: 'Do the first thing. Then do the second thing as well.',
+      }),
+    );
+    const plain = stripAnsi(
+      renderReport(makeModel(findings, { style: 'technical' }), caps, painter),
+    );
+
+    expect(plain).toContain('Findings (7)');
+    expect(plain).not.toContain('Fix first');
+    expect(plain).not.toContain('more in the full report');
+    for (let index = 0; index < 7; index += 1) {
+      expect(plain).toContain(`config/check-${String(index)}`);
+      expect(plain).toContain(`src/file-${String(index)}.py`);
+    }
+    expect(plain).toContain('evidence src/a.py:1 first line');
+    expect(plain).toContain('src/a.py:2 second line');
+    expect(plain).toContain('Then do the second thing as well.');
+  });
+
+  it('caps long evidence, and explains each skipped check under "Not tested"', () => {
+    const noisy = makeResult('config/noisy', {
+      passed: false,
+      summary: 'Noisy',
+      evidence: Array.from({ length: 9 }, (_, i) => `line ${String(i)}`).join('\n'),
+    });
+    const skipped = makeResult('browser/b', {
+      passed: true,
+      skipped: true,
+      summary: 'Skipped: --no-browser',
+    });
+    const plain = stripAnsi(
+      renderReport(makeModel([noisy, skipped], { style: 'technical' }), caps, painter),
+    );
+
+    expect(plain).toContain('+ 3 more line(s)');
+    expect(plain).not.toContain('line 8');
+    expect(plain).toContain('Not tested');
+    expect(plain).toMatch(/browser\/b\s+--no-browser/);
+  });
+
+  it('never lets terminal control codes from a finding through, and keeps lines inside the width', () => {
+    const hostile = makeResult('config/evil', {
+      passed: false,
+      summary: `Bad ${ESC}[31mred${ESC}]0;title\u0007 text`,
+      evidence: `path ${ESC}[2J ${'x'.repeat(200)}`,
+    });
+    const out = renderReport(makeModel([hostile], { style: 'technical' }), caps, painter);
+    expect(out).not.toContain(ESC);
+    for (const line of out.split('\n')) {
+      expect(visibleWidth(line)).toBeLessThanOrEqual(caps.width);
+    }
+  });
+
+  it('keeps the friendly style as the default', () => {
+    const failing = makeResult('config/x', { passed: false, summary: 'Broken' });
+    const plain = stripAnsi(renderReport(makeModel([failing]), caps, painter));
+    expect(plain).toContain('Fix first');
+    expect(plain).not.toContain('Findings (');
   });
 });

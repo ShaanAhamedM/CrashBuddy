@@ -1,4 +1,4 @@
-import { Command, InvalidArgumentError } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import { redactSecretsInText } from './checks/browser/secret-scanner.js';
 import { formatCheckCatalog, getRegisteredCheckCatalog } from './checks/catalog.js';
 import { parseHttpBaseUrl } from './checks/http-probe.js';
@@ -23,8 +23,9 @@ import {
 } from './harness/cage-controller.js';
 import { runStdioMcpServer } from './mcp/server.js';
 import type { AuthConfig } from './types/auth.js';
+import { askProjectPath } from './ui/prompt.js';
 import { createScreenSession } from './ui/screen-session.js';
-import type { SavedFileInfo } from './ui/view-model.js';
+import { REPORT_STYLES, type ReportStyle, type SavedFileInfo } from './ui/view-model.js';
 
 interface RunCommandOptions {
   readonly url?: string;
@@ -39,6 +40,7 @@ interface RunCommandOptions {
   readonly allowRemoteLoad?: boolean;
   readonly json?: boolean;
   readonly plain?: boolean;
+  readonly report: ReportStyle;
   readonly dossier?: string;
   readonly authConfig?: string;
   readonly userAHeader: readonly string[];
@@ -194,7 +196,7 @@ export function createCli(): Command {
     .command('run')
     .description('Execute registered CrashBuddy checks against a target project')
     .configureOutput(redactedOutputConfig)
-    .argument('[target]', 'Path to target repository', '.')
+    .argument('[target]', 'Path to the project folder (asks you when left out in a terminal)')
     .option(
       '-u, --url <url>',
       'Optional running local or preview application URL (http:// or https://)',
@@ -228,6 +230,14 @@ export function createCli(): Command {
     )
     .option('--json', 'Output a deterministic machine-readable JSON audit report to stdout')
     .option('--plain', 'Print the full plain-text report instead of the live screen')
+    .addOption(
+      new Option(
+        '--report <style>',
+        'Final screen style: friendly (short, plain words) or technical (every finding with evidence)',
+      )
+        .choices(REPORT_STYLES)
+        .default('friendly'),
+    )
     .option(
       '--dossier <filePath>',
       'Write a structured Markdown Fix Dossier grouped by severity to <filePath>',
@@ -251,9 +261,26 @@ export function createCli(): Command {
       collectRepeatedOption,
       [],
     )
-    .action(async (target: string, options: RunCommandOptions) => {
+    .action(async (typedTarget: string | undefined, options: RunCommandOptions) => {
       // On stderr so --json output on stdout stays machine-readable.
       process.stderr.write(OWNERSHIP_NOTICE);
+
+      let target = typedTarget ?? '.';
+      const canAsk =
+        typedTarget === undefined &&
+        options.json !== true &&
+        options.plain !== true &&
+        process.stdin.isTTY === true &&
+        process.stdout.isTTY === true;
+      if (canAsk) {
+        const answer = await askProjectPath({ input: process.stdin, output: process.stdout });
+        if (answer.kind === 'cancelled') {
+          process.stdout.write('\n');
+          process.exitCode = 130;
+          return;
+        }
+        target = answer.path;
+      }
 
       if (options.dossier !== undefined) {
         await validateDossierFilePath(options.dossier);
@@ -277,42 +304,44 @@ export function createCli(): Command {
                 env: process.env,
                 version: CRASHBUDDY_VERSION,
                 targetInput: target,
+                style: options.report,
               })
             : undefined;
 
-        const performAudit = (): Promise<AuditRunResult> => runAudit({
-          targetDir: target,
-          ...(options.url !== undefined ? { url: options.url } : {}),
-          server: options.server,
-          browser: options.browser,
-          noCage: !options.cage,
-          ...(options.cageMemoryMb !== undefined ? { cageMemoryMb: options.cageMemoryMb } : {}),
-          ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
-          ...(options.port !== undefined ? { port: options.port } : {}),
-          ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
-          ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
-          ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
-          ...(auth !== undefined ? { auth } : {}),
-          onWarn: (message: string) => {
-            const safeMsg = message
-              .split('\n')
-              .map((line) => redactAuthSecretsFromText(redactSecretsInText(line), auth))
-              .join('\n');
-            if (screen !== undefined) {
-              screen.onWarn(safeMsg);
-            } else {
-              process.stderr.write(safeMsg);
-            }
-          },
-          ...(screen !== undefined ? { onEvent: screen.onEvent } : {}),
-          ...(!jsonMode && screen === undefined
-            ? {
-                onLog: (message: string) => {
-                  process.stdout.write(message);
-                },
+        const performAudit = (): Promise<AuditRunResult> =>
+          runAudit({
+            targetDir: target,
+            ...(options.url !== undefined ? { url: options.url } : {}),
+            server: options.server,
+            browser: options.browser,
+            noCage: !options.cage,
+            ...(options.cageMemoryMb !== undefined ? { cageMemoryMb: options.cageMemoryMb } : {}),
+            ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
+            ...(options.port !== undefined ? { port: options.port } : {}),
+            ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
+            ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
+            ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+            ...(auth !== undefined ? { auth } : {}),
+            onWarn: (message: string) => {
+              const safeMsg = message
+                .split('\n')
+                .map((line) => redactAuthSecretsFromText(redactSecretsInText(line), auth))
+                .join('\n');
+              if (screen !== undefined) {
+                screen.onWarn(safeMsg);
+              } else {
+                process.stderr.write(safeMsg);
               }
-            : {}),
-        });
+            },
+            ...(screen !== undefined ? { onEvent: screen.onEvent } : {}),
+            ...(!jsonMode && screen === undefined
+              ? {
+                  onLog: (message: string) => {
+                    process.stdout.write(message);
+                  },
+                }
+              : {}),
+          });
 
         let audit: AuditRunResult;
         try {
