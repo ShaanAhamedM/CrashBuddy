@@ -90,5 +90,11 @@ export interface CheckPlugin {
   readonly description?: string;
   /** True when the check probes a running server (so code fixes require rebuilding before re-checking). */
   readonly requiresServer: boolean;
+  /**
+   * Says whether this check has anything to look at in the project. A check that answers false is
+   * left out of a normal run (it is not "skipped"), so a PHP-only check never clutters the report of
+   * a Node project. When a check is asked for by its id it runs anyway.
+   */
+  appliesTo?(ctx: CheckContext): boolean;
   run(ctx: CheckContext): Promise<CheckResult>;
 }

@@ -45,12 +45,14 @@ export class CheckRegistry {
     ctx: CheckContext,
     signal?: AbortSignal,
     hooks?: CheckRunHooks,
+    options?: { readonly runNotApplicable?: boolean },
   ): Promise<CheckResult[]> {
     const effectiveSignal = signal ?? ctx.signal;
     const results: CheckResult[] = [];
-    const total = this.plugins.size;
+    const active = this.applicablePlugins(ctx, options?.runNotApplicable === true);
+    const total = active.length;
     let index = 0;
-    for (const plugin of this.plugins.values()) {
+    for (const plugin of active) {
       if (effectiveSignal?.aborted === true) {
         throw createAbortError(effectiveSignal, CHECK_ABORT_MESSAGE);
       }
@@ -61,6 +63,22 @@ export class CheckRegistry {
       hooks?.onCheckDone?.(plugin, result, index, total);
     }
     return results;
+  }
+
+  /** The plugins that have something to look at. A check that cannot tell is treated as applicable. */
+  private applicablePlugins(ctx: CheckContext, includeAll: boolean): CheckPlugin[] {
+    const all = Array.from(this.plugins.values());
+    if (includeAll) {
+      return all;
+    }
+    return all.filter((plugin) => {
+      try {
+        return plugin.appliesTo?.(ctx) !== false;
+      } catch {
+        // A check that cannot even tell whether it applies still gets its chance to run.
+        return true;
+      }
+    });
   }
 
   private async executeIsolated(

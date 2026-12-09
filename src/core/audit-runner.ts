@@ -500,25 +500,32 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     emit({ type: 'stage', stage: 'checks', status: 'start' });
     let rawResults: CheckResult[];
     try {
-      rawResults = await registry.runAll(ctx, signal, {
-        onCheckStart: (plugin, index, total) => {
-          emit({
-            type: 'check-start',
-            id: sanitizeForTerminal(plugin.id),
-            name: sanitizeForTerminal(plugin.name),
-            index,
-            total,
-          });
+      const askedForSpecificChecks =
+        options.onlyChecks !== undefined && options.onlyChecks.length > 0;
+      rawResults = await registry.runAll(
+        ctx,
+        signal,
+        {
+          onCheckStart: (plugin, index, total) => {
+            emit({
+              type: 'check-start',
+              id: sanitizeForTerminal(plugin.id),
+              name: sanitizeForTerminal(plugin.name),
+              index,
+              total,
+            });
+          },
+          onCheckDone: (_plugin, result, index, total) => {
+            emit({
+              type: 'check-done',
+              result: scrubCheckResult(result, options.auth),
+              index,
+              total,
+            });
+          },
         },
-        onCheckDone: (_plugin, result, index, total) => {
-          emit({
-            type: 'check-done',
-            result: scrubCheckResult(result, options.auth),
-            index,
-            total,
-          });
-        },
-      });
+        { runNotApplicable: askedForSpecificChecks },
+      );
       throwIfAuditAborted(signal);
     } catch (runError: unknown) {
       // A cancelled or crashed run must still close the stage on screen before the error moves on.
