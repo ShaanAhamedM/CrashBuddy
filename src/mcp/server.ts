@@ -530,6 +530,16 @@ function sanitizeDiscoveryPayload(discovery: DiscoveredProject): DiscoveredProje
       filePath: scrubMcpText(envFile.filePath),
       keys: envFile.keys.map((keyName) => scrubMcpText(keyName)),
     })),
+    stacks: discovery.stacks.map((stack) => ({
+      id: scrubMcpText(stack.id),
+      name: scrubMcpText(stack.name),
+      language: scrubMcpText(stack.language),
+      ...(stack.version !== undefined ? { version: scrubMcpText(stack.version) } : {}),
+      evidenceFile: scrubMcpText(stack.evidenceFile),
+    })),
+    // The full file list is left out of tool output to keep the payload small for agents.
+    projectFiles: [],
+    projectFilesTruncated: discovery.projectFilesTruncated,
     issues: discovery.issues.map((issue) => ({
       path: scrubMcpText(issue.path),
       operation: issue.operation,

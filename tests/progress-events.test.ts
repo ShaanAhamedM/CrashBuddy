@@ -83,7 +83,7 @@ describe('runAudit progress events', () => {
     const discoveryDone = events.find(
       (event) => event.type === 'stage' && event.stage === 'discovery' && event.status === 'done',
     );
-    expect(discoveryDone).toMatchObject({ detail: 'Not a Next.js project' });
+    expect(discoveryDone).toMatchObject({ detail: 'No known web stack found' });
     const serverSkipped = events.find(
       (event) => event.type === 'stage' && event.stage === 'server',
     );

@@ -340,6 +340,9 @@ export async function discoverNextJsProject(rootDir: string): Promise<Discovered
     ...(proxyFile !== undefined ? { proxyFile } : {}),
     ...(nextConfigFile !== undefined ? { nextConfigFile } : {}),
     envFiles,
+    stacks: [],
+    projectFiles: [],
+    projectFilesTruncated: false,
     issues: finalizeIssues(resolvedRoot, issues),
   };
 }

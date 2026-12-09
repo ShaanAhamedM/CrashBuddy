@@ -48,6 +48,20 @@ export interface DiscoveryIssue {
   readonly code: string;
 }
 
+/** A web stack or tool found in a project folder from its manifest and config files. */
+export interface DetectedStack {
+  /** Stable lowercase id such as 'django', 'laravel', 'express' or 'static-html'. */
+  readonly id: string;
+  /** Friendly display name such as 'Django'. */
+  readonly name: string;
+  /** Main language such as 'Python', 'JavaScript / TypeScript' or 'HTML'. */
+  readonly language: string;
+  /** Declared version when the manifest states one. Never a secret. */
+  readonly version?: string;
+  /** POSIX path, relative to the project root, of the file that revealed this stack. */
+  readonly evidenceFile: string;
+}
+
 export interface DiscoveredProject {
   /** Resolved absolute path to the scanned repository root. */
   readonly rootDir: string;
@@ -71,9 +85,21 @@ export interface DiscoveredProject {
   readonly nextConfigFile?: string;
   /** Discovered .env* files with variable key names only. */
   readonly envFiles: readonly DiscoveredEnvFile[];
+  /** Web stacks and tools detected from manifest files, strongest match first. */
+  readonly stacks: readonly DetectedStack[];
+  /**
+   * POSIX paths of project files (dependency, build and VCS folders skipped), sorted, capped at
+   * `MAX_PROJECT_FILES`. Stack-independent checks read this list instead of walking again.
+   */
+  readonly projectFiles: readonly string[];
+  /** True when the project had more files than `MAX_PROJECT_FILES`, so `projectFiles` is partial. */
+  readonly projectFilesTruncated: boolean;
   /** Paths skipped because of permission errors, broken symlinks, or symlink cycles. */
   readonly issues: readonly DiscoveryIssue[];
 }
+
+/** Upper bound on `projectFiles` so a huge folder cannot exhaust memory. */
+export const MAX_PROJECT_FILES = 5000;
 
 /** Creates an empty fallback discovery object for non-Next.js or missing directories. */
 export function createEmptyDiscovery(
@@ -89,6 +115,9 @@ export function createEmptyDiscovery(
     apiRoutes: [],
     serverActionFiles: [],
     envFiles: [],
+    stacks: [],
+    projectFiles: [],
+    projectFilesTruncated: false,
     issues,
   };
 }

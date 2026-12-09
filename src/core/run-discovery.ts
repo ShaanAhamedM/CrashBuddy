@@ -1,4 +1,4 @@
-import { discoverNextJsProject } from '../discovery/nextjs.js';
+import { discoverProject } from '../discovery/project.js';
 import { createEmptyDiscovery, type DiscoveredProject } from '../types/discovery.js';
 
 export interface DiscoveryOutcome {
@@ -23,7 +23,7 @@ function describeError(error: unknown): string {
  */
 export async function runDiscoverySafely(
   targetPath: string,
-  discover: DiscoverFn = discoverNextJsProject,
+  discover: DiscoverFn = discoverProject,
 ): Promise<DiscoveryOutcome> {
   try {
     return { discovery: await discover(targetPath) };

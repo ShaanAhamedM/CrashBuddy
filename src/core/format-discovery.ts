@@ -52,13 +52,28 @@ export function formatDiscoverySummary(discovery: DiscoveredProject): string {
   return lines.join('\n');
 }
 
+const MAX_LISTED_STACKS = 3;
+
+/** One line naming the detected stacks, such as `Django 5.0, Docker`, for projects that are not Next.js. */
+function formatDetectedStacks(discovery: DiscoveredProject): string {
+  if (discovery.stacks.length === 0) {
+    return 'No known web stack found';
+  }
+  const names = discovery.stacks.slice(0, MAX_LISTED_STACKS).map((stack) => {
+    const version = stack.version === undefined ? '' : ` ${stack.version}`;
+    return sanitizeForTerminal(`${stack.name}${version}`);
+  });
+  const extra = discovery.stacks.length - names.length;
+  return extra > 0 ? `${names.join(', ')} +${String(extra)}` : names.join(', ');
+}
+
 /**
  * One short line for headers and live screens, for example
- * "Next.js 15.1.0 (app router), 12 pages, 8 API routes" or "Not a Next.js project".
+ * "Next.js 15.1.0 (app router), 12 pages, 8 API routes", or the detected stacks, for example "Django 5.0, Docker".
  */
 export function formatDiscoveryOneLiner(discovery: DiscoveredProject): string {
   if (!discovery.isNextJs) {
-    return formatProjectHeader(discovery);
+    return formatDetectedStacks(discovery);
   }
   const version =
     discovery.nextVersion !== undefined ? ` ${sanitizeForTerminal(discovery.nextVersion)}` : '';
