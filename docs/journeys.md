@@ -57,6 +57,20 @@ two journey checks are skipped and the report says so.
 Test account values are never printed. If one shows up in text that CrashBuddy would show, it is
 replaced by `[hidden]`. Use test accounts only, never real ones.
 
+## Exploring while logged in
+
+Name one journey that logs in, and the automatic explorer plays it first and then explores the
+site as that user (so it also tries the buttons and forms on pages behind the login):
+
+```json
+{ "accounts": { "userA": { "email": "tester@example.test", "password": "env:TEST_USER_A_PASSWORD" } },
+  "loginJourney": "Log in",
+  "journeys": [ { "name": "Log in", "steps": [ ... ] } ] }
+```
+
+If the login does not work (or the password variable is not set), the explorer carries on without
+logging in and the report says why. The explorer still never uses a log-out, delete or pay control.
+
 ## Under load
 
 `explorer/journeys-under-load` first plays the journey alone, then with `visitors` visitors at the
