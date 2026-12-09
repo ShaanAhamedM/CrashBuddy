@@ -8,6 +8,7 @@ import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
 import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import { DEFAULT_CAGE_MEMORY_MB, validateCageMemoryLimitMb } from '../harness/cage-controller.js';
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
+import type { ProjectServerHandle } from '../harness/project-server.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
@@ -19,6 +20,7 @@ import { shouldFailCiGate } from './format-report.js';
 import type { AuditProgressEvent, AuditProgressListener } from './progress-events.js';
 import { CheckRegistry } from './registry.js';
 import { runDiscoverySafely } from './run-discovery.js';
+import { startGenericServer } from './start-generic-server.js';
 import { sanitizeForTerminal } from './terminal-text.js';
 import { hasControlChar } from './text-guards.js';
 
@@ -294,11 +296,14 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
 
   const startLocalServer =
     discovery.isNextJs && options.server !== false && options.url === undefined;
+  const startOtherServer =
+    !discovery.isNextJs && options.server !== false && options.url === undefined;
   const browserEnabled = options.browser !== false;
   const needsBrowserSession =
     browserEnabled && selectedPlugins.some((plugin) => plugin.category === 'browser');
 
   let serverHandle: NextJsServerHandle | undefined;
+  let projectServer: ProjectServerHandle | undefined;
   let browserSession: BrowserSession | undefined;
   let cleanupFailed = false;
   let effectiveUrl: string | undefined = options.url?.trim();
@@ -314,8 +319,9 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       // Attach rejection observer so proactive teardown never triggers unhandledRejection before finally awaits it.
       void abortBrowserClose.catch(() => undefined);
     }
-    if (serverHandle !== undefined && abortServerStop === undefined) {
-      abortServerStop = serverHandle.stop({
+    const runningServer = serverHandle ?? projectServer;
+    if (runningServer !== undefined && abortServerStop === undefined) {
+      abortServerStop = runningServer.stop({
         gracePeriodMs: 1_000,
         forceKillWaitMs: 500,
       });
@@ -357,6 +363,54 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       } else {
         log?.('Production Cage:  disabled (--no-cage)\n\n');
       }
+    } else if (startOtherServer) {
+      throwIfAuditAborted(signal);
+      emit({ type: 'stage', stage: 'server', status: 'start' });
+      let outcome;
+      try {
+        outcome = await startGenericServer({
+          targetPath,
+          discovery,
+          ...(options.port !== undefined ? { port: options.port } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+        });
+      } catch (startError: unknown) {
+        emit({ type: 'stage', stage: 'server', status: 'failed' });
+        throw startError;
+      }
+      const scrubWarning = (text: string): string =>
+        redactAuthSecretsFromText(redactSecretsInText(text), options.auth);
+      if (outcome.kind === 'started') {
+        for (const note of outcome.warnings) {
+          warn(`${scrubWarning(note)}\n`);
+        }
+        projectServer = outcome.handle;
+        effectiveUrl = projectServer.url;
+        emit({
+          type: 'stage',
+          stage: 'server',
+          status: 'done',
+          detail: sanitizeForTerminal(projectServer.url),
+        });
+        log?.(
+          `Local Server:     ${sanitizeForTerminal(projectServer.url)} (${sanitizeForTerminal(projectServer.label)})\n\n`,
+        );
+      } else if (outcome.kind === 'nothing-to-start') {
+        emit({
+          type: 'stage',
+          stage: 'server',
+          status: 'skipped',
+          detail: 'no known web stack',
+        });
+      } else {
+        for (const note of outcome.warnings) {
+          warn(`${scrubWarning(note)}\n`);
+        }
+        warn(
+          `Warning: CrashBuddy could not start your app, so only the file checks will run.\n${scrubWarning(outcome.reason)}\n`,
+        );
+        emit({ type: 'stage', stage: 'server', status: 'failed', detail: 'could not start' });
+      }
     } else if (discovery.isNextJs && options.server === false) {
       log?.('Local Server:     skipped (--no-server)\n\n');
       emit({
@@ -378,7 +432,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         type: 'stage',
         stage: 'server',
         status: 'skipped',
-        detail: 'not a Next.js project',
+        detail: '--no-server',
       });
     }
 
@@ -395,7 +449,9 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     const ctx: CheckContext = {
       targetPath,
       ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
-      ...(serverHandle !== undefined ? { serverLogs: serverHandle.logs } : {}),
+      ...(serverHandle !== undefined || projectServer !== undefined
+        ? { serverLogs: (serverHandle ?? projectServer)?.logs }
+        : {}),
       ...(serverHandle?.cage !== undefined
         ? {
             cage: serverHandle.cage,
@@ -456,17 +512,19 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         cleanupFailed = true;
       }
     }
-    if (serverHandle !== undefined) {
+    const serverToStop = serverHandle ?? projectServer;
+    if (serverToStop !== undefined) {
+      const serverName = serverHandle !== undefined ? 'Next.js server' : 'app';
       try {
         await (abortServerStop ??
-          serverHandle.stop(
+          serverToStop.stop(
             isSignalAborted(signal) ? { gracePeriodMs: 1_000, forceKillWaitMs: 500 } : undefined,
           ));
-        log?.('Local Next.js server stopped.\n');
+        log?.(`Local ${serverName} stopped.\n`);
       } catch (stopError: unknown) {
         const detail = stopError instanceof Error ? stopError.message : String(stopError);
         const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
-        warn(`Warning: failed to stop local Next.js server cleanly: ${safeDetail}\n`);
+        warn(`Warning: failed to stop local ${serverName} cleanly: ${safeDetail}\n`);
         cleanupFailed = true;
       }
     }

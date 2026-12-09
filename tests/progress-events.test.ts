@@ -89,7 +89,7 @@ describe('runAudit progress events', () => {
     );
     expect(serverSkipped).toMatchObject({
       status: 'skipped',
-      detail: 'not a Next.js project',
+      detail: '--no-server',
     });
   });
 
