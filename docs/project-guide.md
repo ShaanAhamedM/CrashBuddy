@@ -80,6 +80,7 @@ Options for `run`:
 | `--cage-memory-mb <mb>` | Memory limit for the Cage, 128 to 4096 (default 512) |
 | `--json` | Print a machine-readable JSON report instead of text |
 | `--plain` | Print the full plain-text report (every check with its proof) instead of the live screen |
+| `--report <style>` | Style of the final screen: `friendly` (default: score and the first five things to fix, in plain words) or `technical` (every finding with its check id, where, evidence and full fix hint, plus why each skipped check was skipped) |
 | `--dossier <file>` | Write the Markdown Fix Dossier to this file |
 | `--auth-config <path>` | JSON file with the two test users (see section 6) |
 | `--user-a-header` / `--user-b-header` | Repeatable `"Name: Value"` headers for user A / user B |
@@ -89,7 +90,7 @@ Options for `run`:
 
 With `--json`, only the JSON goes to stdout. Everything else goes to stderr.
 
-**The screen.** By default `run` shows a minimalist live screen (code in `src/ui/`): a short header, a checklist of the steps (reading your files, starting your app, running checks, cleaning up) where failures appear the moment they happen, then the score, four area scores, a coverage line, a "Fix first" list of up to five issues, and the launch gate. In a real terminal it redraws in place with colour; in a pipe, in CI, with `NO_COLOR`, or with `CRASHBUDDY_ASCII=1` it prints plain append-only text with no colour codes. Warnings are held until the live block ends so they cannot garble the redraw. `--plain` gives the older full report.
+**The screen.** By default `run` shows a minimalist live screen (code in `src/ui/`): a short header, a checklist of the steps (reading your files, starting your app, running checks, cleaning up) where failures appear the moment they happen, then the score, four area scores, a coverage line, a "Fix first" list of up to five issues, and the launch gate. In a real terminal it redraws in place with colour; in a pipe, in CI, with `NO_COLOR`, or with `CRASHBUDDY_ASCII=1` it prints plain append-only text with no colour codes. Warnings are held until the live block ends so they cannot garble the redraw. `--plain` gives the older full report. When you leave out the folder in a real terminal, `run` asks "Where is your project?" (Enter means the current folder, Ctrl-C cancels); with `--json`, `--plain` or a pipe it uses `.` without asking.
 
 ---
 

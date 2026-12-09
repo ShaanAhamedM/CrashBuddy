@@ -60,8 +60,8 @@ Each phase is small enough to finish and verify on its own.
 - Added the "only test projects you own" notice to the README and to the start of every `run` (on stderr, so `--json` stays clean).
 - Still to do by the owner: create an npm account and publish the name, and optionally buy a domain such as `crashbuddy.dev`.
 
-### Phase 1: The face of the product (CLI look, score, report) (MOSTLY DONE 2026-12-09)
-Status: the minimalist live screen, score with four areas, coverage line and JSON v1 are built and pushed. Still open: the interactive "Where is your project?" prompt, and the friendly versus technical report styles.
+### Phase 1: The face of the product (CLI look, score, report) (DONE 2026-12-09)
+Status: the minimalist live screen, score with four areas, coverage line and JSON v1 are built and pushed. Also done: the interactive "Where is your project?" prompt and the `--report friendly|technical` styles. Phase 1 is complete apart from a screen recording for the README.
 
 - Polished terminal output: banner, detected stack, live progress with spinners, final score gauge, issues grouped by severity.
 - Interactive start: running the command with no path asks for the folder.
