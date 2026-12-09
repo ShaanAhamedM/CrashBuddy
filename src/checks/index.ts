@@ -14,6 +14,7 @@ import { readOnlyFilesystemCheck } from './cage/read-only-filesystem.js';
 import { brokenLinksCheck } from './explorer/broken-links.js';
 import { clickErrorsCheck } from './explorer/click-errors.js';
 import { formSubmissionCheck } from './explorer/form-submission.js';
+import { journeysCheck } from './explorer/journeys.js';
 import { apiLoadStabilityCheck } from './load/api-load-stability.js';
 import { doubleSpendRaceCheck } from './load/double-spend-race.js';
 import { missingRateLimitCheck } from './load/missing-rate-limit.js';
@@ -81,6 +82,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   brokenLinksCheck,
   clickErrorsCheck,
   formSubmissionCheck,
+  journeysCheck,
 ];
 
 /** Registers all built-in CrashBuddy check plugins on the given registry. */
