@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a Next.js app 
 
 1. **Reads your code** (without running it) to find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Builds and starts your app** locally in production mode (`next build` and `next start`), inside a protective "Cage" (see section 7).
-3. **Attacks your running app** with 39 checks (6 of them read any project folder, 3 attack any running site and 3 explore it like a visitor, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
+3. **Attacks your running app** with 41 checks (6 of them read any project folder, 3 attack any running site and 5 explore it like a visitor, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -60,7 +60,7 @@ Key facts:
 
 ```
 crashbuddy run [options] [target]     Audit a project (default target: ".")
-crashbuddy list                       Show all 39 checks
+crashbuddy list                       Show all 41 checks
 crashbuddy mcp                        Start the MCP server on stdio
 ```
 
@@ -111,7 +111,7 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 
 ---
 
-## 5. The 39 checks
+## 5. The 41 checks
 
 Every check implements the `CheckPlugin` interface in `src/types/check.ts` and lives under `src/checks/<group>/`. "Server" means it needs a running app. "Cage" means it needs the Cage telemetry.
 
@@ -204,6 +204,8 @@ A headless browser uses the site like a visitor: follows links, clicks safe butt
 | `explorer/broken-links` | Links on the site that lead to a missing page or a server error, with the page they were found on | high / medium |
 | `explorer/click-errors` | Buttons that throw an uncaught error, call a failing endpoint or return a server error when clicked | high / medium |
 | `explorer/form-submission` | Forms that crash or return a server error when sent normal fake data. Login forms are skipped (they need a test account). | high / medium |
+| `explorer/journeys` | Your own key flows from `crashbuddy.journeys.json` (sign up, add to cart...) that fail, with the failing step. Skipped without that file. See `docs/journeys.md`. | high / medium |
+| `explorer/journeys-under-load` | The same flows played by several visitors at once: failures, errors and big slowdowns | high / medium |
 
 ### Shared helpers for checks
 
@@ -283,7 +285,7 @@ Tools:
 | Tool | What it does |
 | --- | --- |
 | `crashbuddy_discover` | Static discovery only: routes, Server Actions, env names |
-| `crashbuddy_list_checks` | The 39-check catalog |
+| `crashbuddy_list_checks` | The 41-check catalog |
 | `crashbuddy_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
 | `crashbuddy_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
 
@@ -300,7 +302,7 @@ src/
                          auth config, abort helpers, warning scrubber, version
   discovery/             static project reading: routes, tokenizer, env parser, fs helpers
   harness/               build + start the app, process-tree killer, the Cage, log spy
-  checks/                the 39 plugins (static, any-stack project, auth, runtime, load, torture, cage, browser)
+  checks/                the 41 plugins (static, any-stack project, auth, runtime, load, torture, cage, browser)
   mcp/server.ts          the MCP server
   types/                 CheckPlugin, CheckContext, auth, cage, discovery types
 tests/                   vitest tests (+ helpers/ with temp dirs and mock servers)

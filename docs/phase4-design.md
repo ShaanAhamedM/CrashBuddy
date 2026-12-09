@@ -1,6 +1,6 @@
 # Phase 4 design: the explorer ("use the site like a person")
 
-Status: in progress (started 2026-12-09). Build steps 1 to 3 are done (journeys file, fake data and safety rules, explorer engine and its three checks). Steps 4 to 6 remain.
+Status: in progress (started 2026-12-09). Build steps 1 to 5 are done (journeys file, fake data and safety rules, explorer engine and its three checks, journey runner and check, load replay and check). Step 6 remains (a sample app, an end-to-end run and final docs). The journeys file is described in `docs/journeys.md`.
 
 ## Goal
 Find the bugs a real visitor hits: dead links, buttons that throw errors, forms that crash on normal
