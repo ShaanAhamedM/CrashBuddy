@@ -28,6 +28,7 @@ import { failOpenProxyBypassCheck } from './runtime/fail-open-proxy-bypass.js';
 import { malformedJsonStackLeakCheck } from './runtime/malformed-json-stack-leak.js';
 import { openAdminRoutesCheck } from './runtime/open-admin-routes.js';
 import { unverifiedWebhooksCheck } from './runtime/unverified-webhooks.js';
+import { RULE_CHECK_PLUGINS } from '../rules/index.js';
 import { sanityCheckPlugin } from './sanity.js';
 import { committedEnvFilesCheck } from './project/committed-env-files.js';
 import { debugModeOnCheck } from './project/debug-mode-on.js';
@@ -60,6 +61,8 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   dockerfileRisksCheck,
   debugModeOnCheck,
   dependencyHygieneCheck,
+  // Cheap checks written as data (src/rules). They only read files, so they run with the other file checks.
+  ...RULE_CHECK_PLUGINS,
   unprotectedServerActionsCheck,
   openAdminRoutesCheck,
   unverifiedWebhooksCheck,

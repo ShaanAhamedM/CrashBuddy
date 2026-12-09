@@ -31,6 +31,8 @@ const AREA_BY_CATEGORY: Readonly<Record<string, ScoreAreaId>> = {
   browser: 'quality',
   explorer: 'quality',
   underneath: 'reliability',
+  reliability: 'reliability',
+  quality: 'quality',
 };
 
 const FALLBACK_AREA: ScoreAreaId = 'reliability';
