@@ -12,6 +12,17 @@ function formatThrownError(error: unknown): string {
 
 const CHECK_ABORT_MESSAGE = 'CrashBuddy check execution aborted.';
 
+/** Observers for a check run. `index` is 1-based. */
+export interface CheckRunHooks {
+  readonly onCheckStart?: (plugin: CheckPlugin, index: number, total: number) => void;
+  readonly onCheckDone?: (
+    plugin: CheckPlugin,
+    result: CheckResult,
+    index: number,
+    total: number,
+  ) => void;
+}
+
 export class CheckRegistry {
   private readonly plugins = new Map<string, CheckPlugin>();
 
@@ -26,15 +37,28 @@ export class CheckRegistry {
     return Array.from(this.plugins.values());
   }
 
-  public async runAll(ctx: CheckContext, signal?: AbortSignal): Promise<CheckResult[]> {
+  /**
+   * Runs every registered check in order. Optional `hooks` observe progress; they run in the
+   * caller's context, so a hook must not throw (the audit runner wraps its own hooks safely).
+   */
+  public async runAll(
+    ctx: CheckContext,
+    signal?: AbortSignal,
+    hooks?: CheckRunHooks,
+  ): Promise<CheckResult[]> {
     const effectiveSignal = signal ?? ctx.signal;
     const results: CheckResult[] = [];
+    const total = this.plugins.size;
+    let index = 0;
     for (const plugin of this.plugins.values()) {
       if (effectiveSignal?.aborted === true) {
         throw createAbortError(effectiveSignal, CHECK_ABORT_MESSAGE);
       }
+      index += 1;
+      hooks?.onCheckStart?.(plugin, index, total);
       const result = await this.executeIsolated(plugin, ctx, effectiveSignal);
       results.push(result);
+      hooks?.onCheckDone?.(plugin, result, index, total);
     }
     return results;
   }

@@ -27,7 +27,31 @@ export function scrubWarningText(message: string, auth?: AuthConfig): string {
   return sanitizeForTerminal(withoutKnownSecrets);
 }
 
+type WarningSink = (line: string) => void;
+
+let activeWarningSink: WarningSink | undefined;
+
+/**
+ * Sends warnings to `sink` instead of `process.stderr` until the returned function is called.
+ * The live terminal screen uses this to hold warnings that would otherwise garble its redraws.
+ * The sink receives the finished line: scrubbed, terminal-safe and ending in a newline.
+ */
+export function setWarningSink(sink: WarningSink): () => void {
+  const previous = activeWarningSink;
+  activeWarningSink = sink;
+  return () => {
+    if (activeWarningSink === sink) {
+      activeWarningSink = previous;
+    }
+  };
+}
+
 /** Writes a scrubbed, terminal-safe single-line warning terminated by `\n` to `process.stderr`. */
 export function writeScrubbedWarning(message: string, auth?: AuthConfig): void {
-  process.stderr.write(`${scrubWarningText(message, auth)}\n`);
+  const line = `${scrubWarningText(message, auth)}\n`;
+  if (activeWarningSink !== undefined) {
+    activeWarningSink(line);
+    return;
+  }
+  process.stderr.write(line);
 }

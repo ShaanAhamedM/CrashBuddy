@@ -6,10 +6,7 @@ import { parseHttpBaseUrl } from '../checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
 import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
 import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
-import {
-  DEFAULT_CAGE_MEMORY_MB,
-  validateCageMemoryLimitMb,
-} from '../harness/cage-controller.js';
+import { DEFAULT_CAGE_MEMORY_MB, validateCageMemoryLimitMb } from '../harness/cage-controller.js';
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
@@ -17,8 +14,9 @@ import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import { isSignalAborted, throwIfAborted } from './abort.js';
 import { redactAuthSecretsFromText, redactHeaderSummary } from './auth-config.js';
-import { formatDiscoverySummary } from './format-discovery.js';
+import { formatDiscoveryOneLiner, formatDiscoverySummary } from './format-discovery.js';
 import { shouldFailCiGate } from './format-report.js';
+import type { AuditProgressEvent, AuditProgressListener } from './progress-events.js';
 import { CheckRegistry } from './registry.js';
 import { runDiscoverySafely } from './run-discovery.js';
 import { sanitizeForTerminal } from './terminal-text.js';
@@ -39,6 +37,8 @@ export interface AuditRunOptions {
   readonly auth?: AuthConfig;
   readonly signal?: AbortSignal;
   readonly onLog?: (message: string) => void;
+  /** Structured progress for live screens. Carried results are already scrubbed of secrets. */
+  readonly onEvent?: AuditProgressListener;
   readonly onWarn?: (message: string) => void;
   readonly plugins?: readonly CheckPlugin[];
 }
@@ -82,7 +82,9 @@ export async function validateTargetDirectory(rawTargetDir: string): Promise<str
   } catch (statError: unknown) {
     const safePath = redactAuthSecretsFromText(redactSecretsInText(resolvedPath));
     if (isFsMissingError(statError)) {
-      throw new Error(`Target directory "${safePath}" does not exist.`, { cause: statError });
+      throw new Error(`Target directory "${safePath}" does not exist.`, {
+        cause: statError,
+      });
     }
     const code = getFsErrorCode(statError) ?? 'STAT_ERROR';
     throw new Error(
@@ -179,9 +181,7 @@ export function scrubCheckResult(result: CheckResult, auth?: AuthConfig): CheckR
     ...(result.affectedTarget !== undefined
       ? { affectedTarget: scrubSingleLineText(result.affectedTarget, auth) }
       : {}),
-    ...(result.fixHint !== undefined
-      ? { fixHint: scrubMultilineText(result.fixHint, auth) }
-      : {}),
+    ...(result.fixHint !== undefined ? { fixHint: scrubMultilineText(result.fixHint, auth) } : {}),
   };
 }
 
@@ -235,10 +235,27 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       process.stderr.write(message);
     });
 
+  // A broken progress display must never break the audit: report it once and stop sending events.
+  let eventsDisabled = false;
+  const emit = (event: AuditProgressEvent): void => {
+    if (options.onEvent === undefined || eventsDisabled) {
+      return;
+    }
+    try {
+      options.onEvent(event);
+    } catch (listenerError: unknown) {
+      eventsDisabled = true;
+      const detail = listenerError instanceof Error ? listenerError.message : String(listenerError);
+      const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
+      warn(`Warning: the live progress display failed and was turned off: ${safeDetail}\n`);
+    }
+  };
+
   const targetPath = await validateTargetDirectory(options.targetDir);
 
   throwIfAuditAborted(signal);
 
+  emit({ type: 'stage', stage: 'discovery', status: 'start' });
   const { discovery, failure: rawDiscoveryFailure } = await runDiscoverySafely(targetPath);
   const discoveryFailure =
     rawDiscoveryFailure !== undefined
@@ -246,6 +263,19 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       : undefined;
   if (discoveryFailure !== undefined) {
     warn(`${discoveryFailure}\n`);
+    emit({
+      type: 'stage',
+      stage: 'discovery',
+      status: 'failed',
+      detail: 'could not read the project',
+    });
+  } else {
+    emit({
+      type: 'stage',
+      stage: 'discovery',
+      status: 'done',
+      detail: sanitizeForTerminal(formatDiscoveryOneLiner(discovery)),
+    });
   }
 
   throwIfAuditAborted(signal);
@@ -285,7 +315,10 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       void abortBrowserClose.catch(() => undefined);
     }
     if (serverHandle !== undefined && abortServerStop === undefined) {
-      abortServerStop = serverHandle.stop({ gracePeriodMs: 1_000, forceKillWaitMs: 500 });
+      abortServerStop = serverHandle.stop({
+        gracePeriodMs: 1_000,
+        forceKillWaitMs: 500,
+      });
       void abortServerStop.catch(() => undefined);
     }
   };
@@ -295,6 +328,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     if (startLocalServer) {
       throwIfAuditAborted(signal);
       log?.('Starting local Next.js production server...\n');
+      emit({ type: 'stage', stage: 'server', status: 'start' });
       serverHandle = await startNextJsServer({
         rootDir: targetPath,
         ...(options.port !== undefined ? { port: options.port } : {}),
@@ -304,16 +338,48 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
           enabled: cageEnabled,
           memoryLimitMb: cageMemoryLimitMb,
         },
+      }).catch((startError: unknown) => {
+        emit({ type: 'stage', stage: 'server', status: 'failed' });
+        throw startError;
       });
       effectiveUrl = serverHandle.url;
+      emit({
+        type: 'stage',
+        stage: 'server',
+        status: 'done',
+        detail: sanitizeForTerminal(serverHandle.url),
+      });
       log?.(`Local Server:     ${sanitizeForTerminal(serverHandle.url)}\n`);
       if (serverHandle.cage !== undefined) {
-        log?.(`Production Cage:  enabled (${String(serverHandle.cage.memoryLimitMb)} MB heap cap)\n\n`);
+        log?.(
+          `Production Cage:  enabled (${String(serverHandle.cage.memoryLimitMb)} MB heap cap)\n\n`,
+        );
       } else {
         log?.('Production Cage:  disabled (--no-cage)\n\n');
       }
     } else if (discovery.isNextJs && options.server === false) {
       log?.('Local Server:     skipped (--no-server)\n\n');
+      emit({
+        type: 'stage',
+        stage: 'server',
+        status: 'skipped',
+        detail: '--no-server',
+      });
+    } else if (options.url !== undefined) {
+      emit({
+        type: 'stage',
+        stage: 'server',
+        status: 'skipped',
+        // Never echo the URL itself: it may carry a token in its query string or fragment.
+        detail: 'using --url',
+      });
+    } else {
+      emit({
+        type: 'stage',
+        stage: 'server',
+        status: 'skipped',
+        detail: 'not a Next.js project',
+      });
     }
 
     if (!browserEnabled) {
@@ -346,11 +412,39 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       discovery,
     };
 
-    const rawResults = await registry.runAll(ctx, signal);
-    throwIfAuditAborted(signal);
+    emit({ type: 'stage', stage: 'checks', status: 'start' });
+    let rawResults: CheckResult[];
+    try {
+      rawResults = await registry.runAll(ctx, signal, {
+        onCheckStart: (plugin, index, total) => {
+          emit({
+            type: 'check-start',
+            id: sanitizeForTerminal(plugin.id),
+            name: sanitizeForTerminal(plugin.name),
+            index,
+            total,
+          });
+        },
+        onCheckDone: (_plugin, result, index, total) => {
+          emit({
+            type: 'check-done',
+            result: scrubCheckResult(result, options.auth),
+            index,
+            total,
+          });
+        },
+      });
+      throwIfAuditAborted(signal);
+    } catch (runError: unknown) {
+      // A cancelled or crashed run must still close the stage on screen before the error moves on.
+      emit({ type: 'stage', stage: 'checks', status: 'failed' });
+      throw runError;
+    }
     scrubbedResults = rawResults.map((result) => scrubCheckResult(result, options.auth));
+    emit({ type: 'stage', stage: 'checks', status: 'done' });
   } finally {
     signal?.removeEventListener('abort', onAbort);
+    emit({ type: 'stage', stage: 'cleanup', status: 'start' });
 
     if (browserSession !== undefined) {
       try {
@@ -364,12 +458,10 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     }
     if (serverHandle !== undefined) {
       try {
-        await (
-          abortServerStop ??
+        await (abortServerStop ??
           serverHandle.stop(
             isSignalAborted(signal) ? { gracePeriodMs: 1_000, forceKillWaitMs: 500 } : undefined,
-          )
-        );
+          ));
         log?.('Local Next.js server stopped.\n');
       } catch (stopError: unknown) {
         const detail = stopError instanceof Error ? stopError.message : String(stopError);
@@ -378,6 +470,12 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         cleanupFailed = true;
       }
     }
+    // Inside finally so a cancelled or crashed run still closes the cleanup stage on screen.
+    emit({
+      type: 'stage',
+      stage: 'cleanup',
+      status: cleanupFailed ? 'failed' : 'done',
+    });
   }
 
   const cageTelemetry = serverHandle?.cage?.getSummary();

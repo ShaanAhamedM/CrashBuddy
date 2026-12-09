@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { chromium, type Browser, type BrowserContext, type Dialog, type Page } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserSession, withIsolatedPage } from '../src/checks/browser/launcher.js';
-import { scrubWarningText, writeScrubbedWarning } from '../src/core/warnings.js';
+import { scrubWarningText, setWarningSink, writeScrubbedWarning } from '../src/core/warnings.js';
 import type { AuthConfig } from '../src/types/auth.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
 
@@ -189,5 +189,24 @@ describe('launcher.ts stderr warning redaction', () => {
     expect(output).not.toContain(customAuthToken);
     expect(output).toContain('sk_live_***21');
     expect(output).toContain('Authorization: [REDACTED]');
+  });
+});
+
+describe('setWarningSink', () => {
+  it('sends scrubbed warnings to the sink instead of stderr until it is released', () => {
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const held: string[] = [];
+
+    const release = setWarningSink((line) => held.push(line));
+    writeScrubbedWarning('Authorization: Bearer abc123secret failed');
+    expect(held).toHaveLength(1);
+    expect(held[0]?.endsWith('\n')).toBe(true);
+    expect(held[0]).not.toContain('abc123secret');
+    expect(stderrSpy).not.toHaveBeenCalled();
+
+    release();
+    writeScrubbedWarning('back to normal');
+    expect(held).toHaveLength(1);
+    expect(stderrSpy).toHaveBeenCalledTimes(1);
   });
 });

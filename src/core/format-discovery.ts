@@ -51,3 +51,19 @@ export function formatDiscoverySummary(discovery: DiscoveredProject): string {
 
   return lines.join('\n');
 }
+
+/**
+ * One short line for headers and live screens, for example
+ * "Next.js 15.1.0 (app router), 12 pages, 8 API routes" or "Not a Next.js project".
+ */
+export function formatDiscoveryOneLiner(discovery: DiscoveredProject): string {
+  if (!discovery.isNextJs) {
+    return formatProjectHeader(discovery);
+  }
+  const version =
+    discovery.nextVersion !== undefined ? ` ${sanitizeForTerminal(discovery.nextVersion)}` : '';
+  const router = discovery.routerType !== 'none' ? ` (${discovery.routerType} router)` : '';
+  const pages = discovery.pageRoutes.length;
+  const apis = discovery.apiRoutes.length;
+  return `Next.js${version}${router}, ${String(pages)} ${pages === 1 ? 'page' : 'pages'}, ${String(apis)} API ${apis === 1 ? 'route' : 'routes'}`;
+}
