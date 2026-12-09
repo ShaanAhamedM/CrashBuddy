@@ -88,6 +88,8 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 
 > ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashBuddy sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
 
+> 🌐 **Nothing leaves your computer unless you ask.** The one internet lookup is opt-in: `--online` sends package names and versions (nothing else) to [osv.dev](https://osv.dev) to find known-vulnerable dependencies.
+
 > 🔒 **Your secrets stay private:** CrashBuddy automatically hides real passwords, cookies, and API keys so they never get printed or saved into `FIX_DOSSIER.md`.
 
 ---
