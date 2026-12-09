@@ -124,6 +124,10 @@ npx crashbuddy run . \
 # Re-run just one issue after fixing it (rebuilds so your fix is included)
 npx crashbuddy run . --only auth/open-admin-routes --force-build
 
+# Machine-readable output, or the full plain-text report instead of the live screen
+npx crashbuddy run . --json
+npx crashbuddy run . --plain
+
 # See all 27 checks / see all options
 npx crashbuddy list
 npx crashbuddy run --help

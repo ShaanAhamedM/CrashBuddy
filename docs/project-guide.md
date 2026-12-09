@@ -79,6 +79,7 @@ Options for `run`:
 | `--no-cage` | Turn off the Cage agent and the memory limit |
 | `--cage-memory-mb <mb>` | Memory limit for the Cage, 128 to 4096 (default 512) |
 | `--json` | Print a machine-readable JSON report instead of text |
+| `--plain` | Print the full plain-text report (every check with its proof) instead of the live screen |
 | `--dossier <file>` | Write the Markdown Fix Dossier to this file |
 | `--auth-config <path>` | JSON file with the two test users (see section 6) |
 | `--user-a-header` / `--user-b-header` | Repeatable `"Name: Value"` headers for user A / user B |
@@ -87,6 +88,8 @@ Options for `run`:
 **Exit codes.** `0` means the Launch Gate passed. `1` means one of: the gate failed, a fatal error happened, or cleanup failed (Chromium or the server did not stop cleanly). CI cannot yet tell these apart by exit code alone; the printed message says which.
 
 With `--json`, only the JSON goes to stdout. Everything else goes to stderr.
+
+**The screen.** By default `run` shows a minimalist live screen (code in `src/ui/`): a short header, a checklist of the steps (reading your files, starting your app, running checks, cleaning up) where failures appear the moment they happen, then the score, four area scores, a coverage line, a "Fix first" list of up to five issues, and the launch gate. In a real terminal it redraws in place with colour; in a pipe, in CI, with `NO_COLOR`, or with `CRASHBUDDY_ASCII=1` it prints plain append-only text with no colour codes. Warnings are held until the live block ends so they cannot garble the redraw. `--plain` gives the older full report.
 
 ---
 
@@ -97,6 +100,9 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 - The score starts at 100. Each **failed, non-skipped** check subtracts points by severity: critical 45, high 15, medium 6, low 2. Info costs nothing. The score never goes below 0.
 - Tiers: **90 or more = SHIP READY**, **60 to 89 = RISKY**, **below 60 = DO NOT SHIP**.
 - The report also lists up to five "killers" (the worst failures).
+- **Area scores.** The same rules are applied to each area's own checks: **Security** (`auth/*`, `config/*`), **Reliability** (`chaos/*`, `concurrency/*`), **Performance** (`cage/*`) and **Quality** (`browser/*`). An area where nothing ran shows `n/a`. Code: `src/core/score-summary.ts`.
+- **Coverage.** The report says how many checks ran and how many were skipped, so a high score with many skipped checks is not mistaken for "safe".
+- The JSON report has `schemaVersion` (currently 1), `areaScores` and `coverage` in addition to the older fields.
 - **Launch Gate fails** if there is any critical or high failure, **or** the verdict is DO NOT SHIP. For example, seven medium failures give 58 points (DO NOT SHIP) and fail the gate even though none is high.
 - A check that crashes counts as a critical failure, because a check that cannot run is itself a problem worth seeing. (This is a deliberate choice; see the limitations in section 11.)
 
