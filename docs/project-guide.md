@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a Next.js app 
 
 1. **Reads your code** (without running it) to find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Builds and starts your app** locally in production mode (`next build` and `next start`), inside a protective "Cage" (see section 7).
-3. **Attacks your running app** with 33 checks (6 of them read any project folder, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
+3. **Attacks your running app** with 36 checks (6 of them read any project folder, 3 attack any running site, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -60,7 +60,7 @@ Key facts:
 
 ```
 crashbuddy run [options] [target]     Audit a project (default target: ".")
-crashbuddy list                       Show all 33 checks
+crashbuddy list                       Show all 36 checks
 crashbuddy mcp                        Start the MCP server on stdio
 ```
 
@@ -69,7 +69,7 @@ Options for `run`:
 | Option | What it does |
 | --- | --- |
 | `-u, --url <url>` | Audit an already-running app (http or https) instead of starting one |
-| `--no-server` | Do not start the app; only static checks run |
+| `--no-server` | Do not start the app; only the file checks run |
 | `--force-build` | Run a fresh `next build` first (otherwise an existing `.next/BUILD_ID` is reused) |
 | `-p, --port <number>` | Use a specific local port |
 | `--ignore-routes <paths>` | Comma-separated routes that must never be probed, for example `/api/reset,/api/internal/*` |
@@ -90,6 +90,8 @@ Options for `run`:
 
 With `--json`, only the JSON goes to stdout. Everything else goes to stderr.
 
+**Projects that are not Next.js.** `run` starts them for you when it can (see `docs/phase3-design.md`): your `start` command from an optional `crashbuddy.json` (`{"start": "npm run dev", "port": 3000, "readyPath": "/health", "startTimeoutSeconds": 60, "env": {}}`), otherwise the adapter for the detected stack, or CrashBuddy's own file server for a plain HTML site. If the app cannot start, the file checks still run and a warning says why.
+
 **The screen.** By default `run` shows a minimalist live screen (code in `src/ui/`): a short header, a checklist of the steps (reading your files, starting your app, running checks, cleaning up) where failures appear the moment they happen, then the score, four area scores, a coverage line, a "Fix first" list of up to five issues, and the launch gate. In a real terminal it redraws in place with colour; in a pipe, in CI, with `NO_COLOR`, or with `CRASHBUDDY_ASCII=1` it prints plain append-only text with no colour codes. Warnings are held until the live block ends so they cannot garble the redraw. `--plain` gives the older full report. When you leave out the folder in a real terminal, `run` asks "Where is your project?" (Enter means the current folder, Ctrl-C cancels); with `--json`, `--plain` or a pipe it uses `.` without asking.
 
 ---
@@ -109,7 +111,7 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 
 ---
 
-## 5. The 33 checks
+## 5. The 36 checks
 
 Every check implements the `CheckPlugin` interface in `src/types/check.ts` and lives under `src/checks/<group>/`. "Server" means it needs a running app. "Cage" means it needs the Cage telemetry.
 
@@ -152,6 +154,9 @@ Not done yet (see `docs/phase2-design.md`): known-vulnerable dependency lookup a
 | Check | What it finds | Severity |
 | --- | --- | --- |
 | `config/cors-and-headers` | CORS `*`, reflected or `null` origins with credentials, the `X-Powered-By` header, missing `nosniff`, frame and CSP headers | high / medium |
+| `config/exposed-files` | Files a visitor can download that should not be public (`.env`, `.git`, SQL dumps, backups, `phpinfo`, actuator), found by their content, with a random-path baseline so single-page apps do not cause false alarms. Works on any stack. | critical / high / low |
+| `config/cookie-flags` | Session and auth cookies missing `HttpOnly`, `SameSite` or (over https) `Secure`. Cookie values are never printed. CSRF cookies are not flagged for `HttpOnly`. | medium / low |
+| `config/debug-pages` | Debug and verbose error pages of Django, Laravel, Flask, Rails, Spring, ASP.NET, PHP and Node, and debug endpoints such as `/console` and `/telescope` | high / medium |
 | `chaos/malformed-json-stack-leak` | Broken JSON sent to POST/PUT/PATCH APIs that causes a 5xx or leaks a stack trace or error names | high |
 
 ### Concurrency (needs server)
@@ -268,7 +273,7 @@ Tools:
 | Tool | What it does |
 | --- | --- |
 | `crashbuddy_discover` | Static discovery only: routes, Server Actions, env names |
-| `crashbuddy_list_checks` | The 33-check catalog |
+| `crashbuddy_list_checks` | The 36-check catalog |
 | `crashbuddy_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
 | `crashbuddy_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
 
@@ -285,7 +290,7 @@ src/
                          auth config, abort helpers, warning scrubber, version
   discovery/             static project reading: routes, tokenizer, env parser, fs helpers
   harness/               build + start the app, process-tree killer, the Cage, log spy
-  checks/                the 33 plugins (static, any-stack project, auth, runtime, load, torture, cage, browser)
+  checks/                the 36 plugins (static, any-stack project, auth, runtime, load, torture, cage, browser)
   mcp/server.ts          the MCP server
   types/                 CheckPlugin, CheckContext, auth, cage, discovery types
 tests/                   vitest tests (+ helpers/ with temp dirs and mock servers)

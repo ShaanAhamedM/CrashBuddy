@@ -74,7 +74,7 @@ Status: the minimalist live screen, score with four areas, coverage line and JSO
 - First wave of Level 1 checks: committed `.env` files, leaked secrets in files and history, vulnerable dependencies, risky Dockerfile settings, missing `.gitignore`, hard-coded keys, debug mode left on.
 - Done when: running on a Django, a Laravel, an Express and a plain-HTML sample project gives sensible Level 1 findings with zero crashes.
 
-### Phase 3: Start any project and attack it from outside
+### Phase 3: Start any project and attack it from outside (FIRST WAVE DONE 2026-12-09, see docs/phase3-design.md)
 - Stack adapters for the most common stacks (Node frameworks, Python, PHP, static sites), a Docker fallback, and a small config file for a custom start command and port.
 - Level 2 checks that need only a URL: security headers, cookie flags, CORS, exposed files, rate limiting, load ramp, malformed input, slow network.
 - Done when: the same stress and attack checks run on at least three different stacks and report results.
