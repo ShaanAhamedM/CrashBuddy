@@ -1,4 +1,4 @@
-# CrashTest Engineering Guardrails (`AGENTS.md`)
+# CrashBuddy Engineering Guardrails (`AGENTS.md`)
 
 All contributors and AI coding agents working in this repository **must** strictly follow these non-negotiable engineering rules in every session.
 

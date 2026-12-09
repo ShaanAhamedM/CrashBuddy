@@ -1,15 +1,15 @@
 {
-  "name": "crashtest",
+  "name": "crashbuddy",
   "version": "0.1.0",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ShaanAhamedM/CrashTest.git"
+    "url": "git+https://github.com/ShaanAhamedM/CrashBuddy.git"
   },
   "bugs": {
-    "url": "https://github.com/ShaanAhamedM/CrashTest/issues"
+    "url": "https://github.com/ShaanAhamedM/CrashBuddy/issues"
   },
-  "homepage": "https://github.com/ShaanAhamedM/CrashTest#readme",
+  "homepage": "https://github.com/ShaanAhamedM/CrashBuddy#readme",
   "description": "Zero-config launch-day production crucible, serverless cage, chaos fuzzer, IDOR auditor, and MCP server for Next.js applications",
   "keywords": [
     "nextjs",
@@ -28,7 +28,7 @@
   ],
   "type": "module",
   "bin": {
-    "crashtest": "./dist/cli.js"
+    "crashbuddy": "./dist/cli.js"
   },
   "files": [
     "dist",

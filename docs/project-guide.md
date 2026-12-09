@@ -1,14 +1,14 @@
-# CrashTest Project Guide
+# CrashBuddy Project Guide
 
-This is the full handbook for CrashTest. The `README.md` is the short pitch for users. This guide explains what the project is, how every part works, how to run and test it, and how to add new features safely.
+This is the full handbook for CrashBuddy. The `README.md` is the short pitch for users. This guide explains what the project is, how every part works, how to run and test it, and how to add new features safely.
 
 Last reviewed: 2026-12-08 (version 0.1.0).
 
 ---
 
-## 1. What CrashTest is
+## 1. What CrashBuddy is
 
-CrashTest is a command-line tool and an MCP server that **audits a Next.js app before launch**. You point it at a project folder. It then:
+CrashBuddy is a command-line tool and an MCP server that **audits a Next.js app before launch**. You point it at a project folder. It then:
 
 1. **Reads your code** (without running it) to find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Builds and starts your app** locally in production mode (`next build` and `next start`), inside a protective "Cage" (see section 7).
@@ -21,8 +21,8 @@ Two ways to use it:
 
 | Way | Command | Who it is for |
 | --- | --- | --- |
-| CLI | `npx crashtest run . --dossier ./FIX_DOSSIER.md` | People and CI pipelines |
-| MCP server | `npx crashtest mcp` | AI tools (Claude Code, Cursor, Antigravity) that run audits and fix code themselves |
+| CLI | `npx crashbuddy run . --dossier ./FIX_DOSSIER.md` | People and CI pipelines |
+| MCP server | `npx crashbuddy mcp` | AI tools (Claude Code, Cursor, Antigravity) that run audits and fix code themselves |
 
 ---
 
@@ -51,7 +51,7 @@ Key facts:
 - **Checks run one after another**, never in parallel. Some checks change app state (for example they fire a burst of purchases), so parallel runs would corrupt each other. The order is fixed in `src/checks/index.ts`. Stateful race checks run before the malformed-JSON fuzzing so wallet data is still intact.
 - **One crashing check never stops the run.** If a check throws, the registry turns it into a failed result named "crashed with an unhandled exception" and carries on. The one exception is cancellation: if the audit is cancelled (Ctrl+C, or an MCP request is cancelled), the registry rethrows the abort so the whole run stops quickly.
 - **Cleanup always runs.** Chromium and the server are stopped in a `finally` block, and a shared process-tree killer removes the whole process tree (Windows: `taskkill /T /F`; macOS/Linux: process-group kill).
-- If you pass `--url` instead of letting CrashTest start the app, it audits that URL and does not build or start anything.
+- If you pass `--url` instead of letting CrashBuddy start the app, it audits that URL and does not build or start anything.
 - If you pass `--no-server`, checks that need a running app are **skipped** (shown as skipped, not failed).
 
 ---
@@ -59,9 +59,9 @@ Key facts:
 ## 3. Command-line reference
 
 ```
-crashtest run [options] [target]     Audit a project (default target: ".")
-crashtest list                       Show all 27 checks
-crashtest mcp                        Start the MCP server on stdio
+crashbuddy run [options] [target]     Audit a project (default target: ".")
+crashbuddy list                       Show all 27 checks
+crashbuddy mcp                        Start the MCP server on stdio
 ```
 
 Options for `run`:
@@ -172,7 +172,7 @@ Every check implements the `CheckPlugin` interface in `src/types/check.ts` and l
 
 - `src/checks/http-probe.ts`: the only safe way checks send HTTP. It stays on the same origin, refuses cloud-metadata hosts and URL credentials, blocks path tricks (`//host`, backslashes, `..` outside the base path), does not follow redirects, closes the connection, times out after 5 s, and reads at most 64 KiB of the body.
 - `src/checks/route-filter.ts`: understands `--ignore-routes`.
-- `src/checks/catalog.ts`: the list shown by `crashtest list`, with one description per check. A new check must be added here too.
+- `src/checks/catalog.ts`: the list shown by `crashbuddy list`, with one description per check. A new check must be added here too.
 - `src/checks/load/local-guard.ts`: refuses load, race and big-payload checks on non-local hosts unless `--allow-remote-load` is set.
 - `src/checks/load/autocannon-runner.ts`: runs load bursts with a hard time limit.
 - `src/checks/torture/raw-tcp-http.ts`: a tiny HTTP/1.1 client over raw sockets (needed for the single-packet race and abrupt disconnects).
@@ -183,10 +183,10 @@ Every check implements the `CheckPlugin` interface in `src/types/check.ts` and l
 
 ## 6. Two-user (IDOR) testing and the auth config
 
-The IDOR and private-cache checks need to act as real users. Give CrashTest two logins, either with flags:
+The IDOR and private-cache checks need to act as real users. Give CrashBuddy two logins, either with flags:
 
 ```
-crashtest run . --user-a-header "Authorization: Bearer $A" --user-b-header "Authorization: Bearer $B" --owned-route /api/orders/order-1
+crashbuddy run . --user-a-header "Authorization: Bearer $A" --user-b-header "Authorization: Bearer $B" --owned-route /api/orders/order-1
 ```
 
 or with a JSON file (`--auth-config auth.json`). The file has `userA` and `userB`, each with `headers`, an optional `label`, and `ownedRoutes`. Unknown keys are rejected.
@@ -197,11 +197,11 @@ Secrets are handled carefully (`src/core/auth-config.ts`): every configured head
 
 ## 7. The Cage
 
-The Cage is a safety net that makes your local app behave a little like a serverless host, and lets CrashTest watch what your app does from the inside.
+The Cage is a safety net that makes your local app behave a little like a serverless host, and lets CrashBuddy watch what your app does from the inside.
 
 **How it works.**
 
-1. `CageController` (`src/harness/cage-controller.ts`) creates a temp folder holding `telemetry.ndjson` (the app writes events here) and `control.json` (CrashTest writes commands here).
+1. `CageController` (`src/harness/cage-controller.ts`) creates a temp folder holding `telemetry.ndjson` (the app writes events here) and `control.json` (CrashBuddy writes commands here).
 2. Your app is started with `--max-old-space-size=<limit>` (default 512 MB) and `--import dist/cage-agent.mjs`. That second flag loads our agent **inside your app's process**.
 3. The agent (`src/harness/cage-agent.ts`, plus `cage-fs-trap.ts` and `cage-outbound-trap.ts`) wraps:
    - **File writes** (`node:fs`, `fs/promises`): any write outside `<project>/.next` and the OS temp folder is **recorded** (not blocked) as a violation.
@@ -224,13 +224,13 @@ Code: `src/core/format-dossier.ts`.
 `--dossier FILE` (or the MCP tool result) writes Markdown listing every failure grouped by severity: where it is, the proof, what to change, and a **Verify Fix** command such as:
 
 ```
-npx crashtest run . --only auth/open-admin-routes --force-build
+npx crashbuddy run . --only auth/open-admin-routes --force-build
 ```
 
 Rules the dossier follows:
 
 - Checks that need a running server get `--force-build`, because your fix is not in the old build. Static checks do not.
-- If you audited with `--url`, the same `--url` is repeated (with passwords, query strings and fragments removed) and `--force-build` is left out (CrashTest did not build anything).
+- If you audited with `--url`, the same `--url` is repeated (with passwords, query strings and fragments removed) and `--force-build` is left out (CrashBuddy did not build anything).
 - `--auth-config` is carried over. **Header flags** (`--user-a-header` and so on) are never printed, since they hold secrets, so when you re-check an auth check, add those flags again yourself. `--port` and `--allow-remote-load` are repeated for you.
 - Paths with spaces or special characters are quoted correctly for your shell (PowerShell/cmd on Windows, POSIX shells elsewhere; see `quoteShellArgIfNeeded`).
 - The dossier path itself is validated (no control characters, parent folders must be real folders).
@@ -239,16 +239,16 @@ Rules the dossier follows:
 
 ## 9. The MCP server
 
-Code: `src/mcp/server.ts`. Start it with `crashtest mcp`. It speaks JSON-RPC over stdio, and a guard keeps anything else off stdout so the protocol stays clean.
+Code: `src/mcp/server.ts`. Start it with `crashbuddy mcp`. It speaks JSON-RPC over stdio, and a guard keeps anything else off stdout so the protocol stays clean.
 
 Tools:
 
 | Tool | What it does |
 | --- | --- |
-| `crashtest_discover` | Static discovery only: routes, Server Actions, env names |
-| `crashtest_list_checks` | The 27-check catalog |
-| `crashtest_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
-| `crashtest_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
+| `crashbuddy_discover` | Static discovery only: routes, Server Actions, env names |
+| `crashbuddy_list_checks` | The 27-check catalog |
+| `crashbuddy_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
+| `crashbuddy_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
 
 Safety rules built into it: audits run **one at a time** in a queue (so they never fight over `.next`, ports or Chromium), load checks are forced to local-only, secrets are scrubbed from every reply, errors come back as tool errors (never crashes), and cancelling a request really stops the audit. `authConfigPath` lets the AI point at an auth JSON file (relative paths resolve against the project folder). The file is only parsed; its contents are never echoed back.
 
@@ -312,11 +312,11 @@ dist/                    build output (not committed): cli.js and cage-agent.mjs
 
 ---
 
-## 11. What CrashTest sends to your app (read before running)
+## 11. What CrashBuddy sends to your app (read before running)
 
-CrashTest is an attacker simulator. Run it on a **local or staging copy with throwaway data**, never on production.
+CrashBuddy is an attacker simulator. Run it on a **local or staging copy with throwaway data**, never on production.
 
-- It sends **real writes**: bursts of POSTs to routes named redeem, checkout, coupon, transfer, etc. (using fixed fake coupon codes `CRASHTEST-DS-COUPON-1` and `CRASHTEST-SP-COUPON-1`); bad-body POST/PUT/PATCH requests to up to 8 mutable routes (this includes routes that create records or send mail); and 5 MB uploads.
+- It sends **real writes**: bursts of POSTs to routes named redeem, checkout, coupon, transfer, etc. (using fixed fake coupon codes `CRASHBUDDY-DS-COUPON-1` and `CRASHBUDDY-SP-COUPON-1`); bad-body POST/PUT/PATCH requests to up to 8 mutable routes (this includes routes that create records or send mail); and 5 MB uploads.
 - For admin **API** routes with no GET, `auth/open-admin-routes` may send an unauthenticated PUT, PATCH or DELETE to a sample id such as `/api/admin/users/1`. On an app that is genuinely unprotected, that can change or delete data.
 - The browser check double-clicks buttons that look harmless. A button that has **no label** (an icon-only trash can) is still clicked.
 - Use `--ignore-routes` to keep any route off limits.
@@ -331,7 +331,7 @@ None of these break correctness of what is reported as a pass or fail in normal 
 **Detection accuracy (heuristics)**
 
 - `auth/idor-cross-account`: only GET routes are tested. Data that both users legitimately share (plans, tenants, settings) is ignored unless an email, owner id or name of user A shows up in user B's answer, so a leak made only of such shared-looking fields can still be missed.
-- `auth/open-admin-routes`: non-login 2xx responses (such as a soft "access denied" JSON body or an SPA shell that checks auth only in client JS) still count as exposed; a short list of public admin segments (`login`, ...) and admin APIs with no GET/HEAD handler are skipped (CrashTest never sends POST/PUT/PATCH/DELETE to admin routes). A 200 page that looks like a sign-in page (password field or a sign-in heading, no data table) is not reported, so a real dashboard with a "Login activity" heading and no table could be mistaken for one.
+- `auth/open-admin-routes`: non-login 2xx responses (such as a soft "access denied" JSON body or an SPA shell that checks auth only in client JS) still count as exposed; a short list of public admin segments (`login`, ...) and admin APIs with no GET/HEAD handler are skipped (CrashBuddy never sends POST/PUT/PATCH/DELETE to admin routes). A 200 page that looks like a sign-in page (password field or a sign-in heading, no data table) is not reported, so a real dashboard with a "Login activity" heading and no table could be mistaken for one.
 - `auth/unprotected-server-actions`: detection is name-based within each file—calling any function named `getUser` or `auth` (or wrapping an action with an auth-named helper) counts as an auth check without verifying its implementation across imports.
 - `config/leaked-client-secrets`: name-only matching (values are never read). Common public client keys are allowlisted and major secret-only vendor `API_KEY` names are flagged, so custom or unfamiliar key names outside those lists can still be missed or over-flagged.
 - `chaos/parser-and-redos-bombs`: a route that already answers 5xx to a clean request is skipped and listed as "not judged"; a ReDoS bomb that freezes the server is reported and stops the remaining routes. The prototype-pollution proof only works if the app reads inherited keys.
@@ -346,7 +346,7 @@ None of these break correctness of what is reported as a pass or fail in normal 
 
 **Tool behaviour**
 
-- A check that crashes counts as critical (score minus 45). That is deliberate, but a bug in CrashTest itself would then look like a critical finding.
+- A check that crashes counts as critical (score minus 45). That is deliberate, but a bug in CrashBuddy itself would then look like a critical finding.
 - The Verify Fix command does not repeat header flags, on purpose (section 8).
 - Exit code 1 covers gate failure, fatal error and cleanup failure alike.
 - After a cancel, `autocannon` closes its sockets on its next tick (about 1 second).
@@ -370,4 +370,4 @@ None of these break correctness of what is reported as a pass or fail in normal 
 - **IDOR**: one user reading another user's data by changing an id.
 - **Hydration mismatch**: the HTML the server made differs from what React builds in the browser.
 - **ReDoS**: a regular expression that takes forever on a crafted input.
-- **MCP**: Model Context Protocol, the way AI tools call tools like CrashTest.
+- **MCP**: Model Context Protocol, the way AI tools call tools like CrashBuddy.

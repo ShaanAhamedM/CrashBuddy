@@ -1,6 +1,6 @@
 <div align="center">
 
-# 💥 CrashTest
+# 💥 CrashBuddy
 
 ### **Find every hidden bug in your Next.js app — and hand the exact fix list straight to your AI.**
 
@@ -12,7 +12,7 @@
 
 When you build an app (especially with AI), everything looks great when **you** click around nicely.<br />
 Real people don't click nicely — they mash buttons, use slow phone Wi-Fi, and poke at private links.<br />
-**CrashTest** starts your app on your computer, tries 27 ways to break it, and writes down **every single issue** in plain words so you or your AI can fix them fast.
+**CrashBuddy** starts your app on your computer, tries 27 ways to break it, and writes down **every single issue** in plain words so you or your AI can fix them fast.
 
 </div>
 
@@ -20,7 +20,7 @@ Real people don't click nicely — they mash buttons, use slow phone Wi-Fi, and 
 
 ## Not Just a Score — A Clear List of What's Broken
 
-CrashTest doesn't just say *"failed"* and leave you guessing. For **every bug** it catches, it tells you:
+CrashBuddy doesn't just say *"failed"* and leave you guessing. For **every bug** it catches, it tells you:
 
 1. **What went wrong**
 2. **Exact page or route** where it happened (`Target`)
@@ -40,10 +40,10 @@ FAIL (1):
 Want a **1-line command to check each fix**? Save the Fix File (see below). It adds a **Verify Fix** command under every issue, for example:
 
 ```bash
-crashtest run . --only auth/idor-cross-account --force-build
+crashbuddy run . --only auth/idor-cross-account --force-build
 ```
 
-CrashTest adds `--force-build` for checks that test your running app — it rebuilds first so your fix is included instead of testing the old build.
+CrashBuddy adds `--force-build` for checks that test your running app — it rebuilds first so your fix is included instead of testing the old build.
 
 ---
 
@@ -54,10 +54,10 @@ CrashTest adds `--force-build` for checks that test your running app — it rebu
 Run one command:
 
 ```bash
-npx crashtest run . --dossier ./FIX_DOSSIER.md
+npx crashbuddy run . --dossier ./FIX_DOSSIER.md
 ```
 
-CrashTest creates `FIX_DOSSIER.md` with every bug sorted from biggest to smallest, exact broken files and routes, plain-English fix steps, and re-test commands.
+CrashBuddy creates `FIX_DOSSIER.md` with every bug sorted from biggest to smallest, exact broken files and routes, plain-English fix steps, and re-test commands.
 
 Each fix comes with a re-check command. It repeats `--auth-config` and `--url`, but never your `--user-a-header` / `--user-b-header` values (they are secrets), so add those back yourself when re-checking an auth issue.
 
@@ -65,15 +65,15 @@ Drop `FIX_DOSSIER.md` into **Cursor, Claude Code, Antigravity, or ChatGPT** and 
 
 > *"Fix every issue in `FIX_DOSSIER.md` and run the re-check command after each fix."*
 
-### Way 2 — Plug CrashTest Straight Into Your AI (Hands-Free Auto-Fix)
+### Way 2 — Plug CrashBuddy Straight Into Your AI (Hands-Free Auto-Fix)
 
-Connect CrashTest once to **Claude Code**, **Cursor**, or **Antigravity** (takes 10 seconds — see below).
+Connect CrashBuddy once to **Claude Code**, **Cursor**, or **Antigravity** (takes 10 seconds — see below).
 
 Then you don't even need to run commands yourself — just tell your AI:
 
-> *"Run CrashTest on my app, fix every issue it finds, and re-test each one until everything passes."*
+> *"Run CrashBuddy on my app, fix every issue it finds, and re-test each one until everything passes."*
 
-Your AI runs CrashTest, reads the full list of issues, edits your code, and re-runs each failed check on its own until your app is clean.
+Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-runs each failed check on its own until your app is clean.
 
 ---
 
@@ -85,9 +85,15 @@ Your AI runs CrashTest, reads the full list of issues, edits your code, and re-r
 - 📦 **Memory Leaks & Outside Outages** — Your app freezing up when lots of people visit, writing files where cloud hosts block them, or crashing when an outside API (like Stripe or OpenAI) is slow or down.
 - 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
 
-> ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashTest sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
+> ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashBuddy sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
 
-> 🔒 **Your secrets stay private:** CrashTest automatically hides real passwords, cookies, and API keys so they never get printed or saved into `FIX_DOSSIER.md`.
+> 🔒 **Your secrets stay private:** CrashBuddy automatically hides real passwords, cookies, and API keys so they never get printed or saved into `FIX_DOSSIER.md`.
+
+---
+
+## Only Test Projects You Own
+
+CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input, and attack-style probes. Run it only on projects you own or have written permission to test. By default it runs your app on your own computer, and it refuses to send heavy load to a non-local address unless you add `--allow-remote-load`.
 
 ---
 
@@ -99,45 +105,45 @@ Your AI runs CrashTest, reads the full list of issues, edits your code, and re-r
 npx playwright install chromium
 ```
 
-2. Run CrashTest inside your Next.js app folder and save your Fix File:
+2. Run CrashBuddy inside your Next.js app folder and save your Fix File:
 
 ```bash
-npx crashtest run . --dossier ./FIX_DOSSIER.md
+npx crashbuddy run . --dossier ./FIX_DOSSIER.md
 ```
 
 More handy commands:
 
 ```bash
 # Test two accounts so User B can't read User A's private data
-npx crashtest run . \
+npx crashbuddy run . \
   --user-a-header "Authorization: Bearer $USER_A" \
   --user-b-header "Authorization: Bearer $USER_B" \
   --owned-route /api/orders/order-1 \
   --dossier ./FIX_DOSSIER.md
 
 # Re-run just one issue after fixing it (rebuilds so your fix is included)
-npx crashtest run . --only auth/open-admin-routes --force-build
+npx crashbuddy run . --only auth/open-admin-routes --force-build
 
 # See all 27 checks / see all options
-npx crashtest list
-npx crashtest run --help
+npx crashbuddy list
+npx crashbuddy run --help
 ```
 
-Alongside your full bug list, CrashTest gives a quick **0–100 Launch Score** at the bottom:
+Alongside your full bug list, CrashBuddy gives a quick **0–100 Launch Score** at the bottom:
 - 🟢 **`90–100` (`SHIP READY`)** — Good to go!
 - 🟡 **`60–89` (`RISKY`)** — Works, but fix a few bumps first.
 - 🔴 **`0–59` (`DO NOT SHIP`)** — Big bugs found; fix the list above before launching.
 
-**Launch Gate (for CI):** CrashTest exits with an error, so your pipeline stops, when any **critical** or **high** issue is found, or when the verdict is `DO NOT SHIP`. It also exits with an error if the browser or app could not be shut down cleanly.
+**Launch Gate (for CI):** CrashBuddy exits with an error, so your pipeline stops, when any **critical** or **high** issue is found, or when the verdict is `DO NOT SHIP`. It also exits with an error if the browser or app could not be shut down cleanly.
 
 ---
 
-## 1-Time Setup for AI Coding Tools (`crashtest mcp`)
+## 1-Time Setup for AI Coding Tools (`crashbuddy mcp`)
 
 **Claude Code:**
 
 ```bash
-claude mcp add crashtest -- npx -y crashtest mcp
+claude mcp add crashbuddy -- npx -y crashbuddy mcp
 ```
 
 **Cursor** (`.cursor/mcp.json`) or **Antigravity** (`~/.gemini/config/mcp_config.json`):
@@ -145,9 +151,9 @@ claude mcp add crashtest -- npx -y crashtest mcp
 ```json
 {
   "mcpServers": {
-    "crashtest": {
+    "crashbuddy": {
       "command": "npx",
-      "args": ["-y", "crashtest", "mcp"]
+      "args": ["-y", "crashbuddy", "mcp"]
     }
   }
 }
