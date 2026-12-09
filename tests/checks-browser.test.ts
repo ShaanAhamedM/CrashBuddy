@@ -549,7 +549,11 @@ describe('Step 4C browser checks integration against test-fixtures/victim-app', 
         registerDefaultChecks(registry);
         const results = await registry.runAll(ctx);
 
-        expect(results).toHaveLength(DEFAULT_CHECK_PLUGINS.length);
+        // The file-based rule checks only apply when discovery lists the project files, which the
+        // Next.js-only discovery used here does not. Every check that applies must have run.
+        expect(results).toHaveLength(
+          DEFAULT_CHECK_PLUGINS.filter((plugin) => plugin.appliesTo?.(ctx) !== false).length,
+        );
 
         // Bug 12A: /shop hydration mismatch + broken /does-not-exist.png + console.error
         const pageHealth = findResult(results, 'browser/page-health-and-hydration');

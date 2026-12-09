@@ -1571,7 +1571,11 @@ describe('Step 7 Production Cage integration against test-fixtures/victim-app', 
         registerDefaultChecks(registry);
         const results = await registry.runAll(ctx);
 
-        expect(results).toHaveLength(DEFAULT_CHECK_PLUGINS.length);
+        // The file-based rule checks only apply when discovery lists the project files, which the
+        // Next.js-only discovery used here does not. Every check that applies must have run.
+        expect(results).toHaveLength(
+          DEFAULT_CHECK_PLUGINS.filter((plugin) => plugin.appliesTo?.(ctx) !== false).length,
+        );
 
         // Bug 13: Persistent disk write outside os.tmpdir() and .next/ on POST /api/upload
         const roFs = findResult(results, 'cage/read-only-filesystem');

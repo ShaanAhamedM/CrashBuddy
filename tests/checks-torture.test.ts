@@ -1200,7 +1200,11 @@ describe('Step 8 torture checks integration against test-fixtures/victim-app', (
         registerDefaultChecks(registry);
         const results = await registry.runAll(ctx);
 
-        expect(results).toHaveLength(DEFAULT_CHECK_PLUGINS.length);
+        // The file-based rule checks only apply when discovery lists the project files, which the
+        // Next.js-only discovery used here does not. Every check that applies must have run.
+        expect(results).toHaveLength(
+          DEFAULT_CHECK_PLUGINS.filter((plugin) => plugin.appliesTo?.(ctx) !== false).length,
+        );
 
         // Raw-Socket Single-Packet Race on /api/redeem
         const spRace = findResult(results, 'concurrency/single-packet-race');
