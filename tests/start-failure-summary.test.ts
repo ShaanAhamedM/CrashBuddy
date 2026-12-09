@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { summarizeStartFailure } from '../src/core/start-generic-server.js';
+import { summarizeStartFailure } from '../src/harness/start-failure.js';
 
 describe('summarizeStartFailure', () => {
   it('keeps the headline and the most telling line of the output, on one line', () => {
