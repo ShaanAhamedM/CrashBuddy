@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a Next.js app 
 
 1. **Reads your code** (without running it) to find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Builds and starts your app** locally in production mode (`next build` and `next start`), inside a protective "Cage" (see section 7).
-3. **Attacks your running app** with 27 checks: it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
+3. **Attacks your running app** with 33 checks (6 of them read any project folder, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -60,7 +60,7 @@ Key facts:
 
 ```
 crashbuddy run [options] [target]     Audit a project (default target: ".")
-crashbuddy list                       Show all 27 checks
+crashbuddy list                       Show all 33 checks
 crashbuddy mcp                        Start the MCP server on stdio
 ```
 
@@ -108,7 +108,7 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 
 ---
 
-## 5. The 27 checks
+## 5. The 33 checks
 
 Every check implements the `CheckPlugin` interface in `src/types/check.ts` and lives under `src/checks/<group>/`. "Server" means it needs a running app. "Cage" means it needs the Cage telemetry.
 
@@ -119,6 +119,21 @@ Every check implements the `CheckPlugin` interface in `src/types/check.ts` and l
 | `config/workspace-sanity` | The target folder is missing or not a folder; reports router type | high / info |
 | `config/leaked-client-secrets` | `NEXT_PUBLIC_*` variable **names** in `.env*` files that look like secrets (SECRET, TOKEN, PRIVATE, SERVICE_ROLE, DATABASE_URL...). Values are never read. | critical |
 | `auth/unprotected-server-actions` | `"use server"` functions that never call a recognised auth/session function | high |
+
+### Any stack (read the folder, no server needed)
+
+These run on any project folder. They use the stack list and file list built by discovery (`src/discovery/stack-detect.ts`, `src/discovery/project.ts`) and live in `src/checks/project/`. A check that does not apply says "skipped"; it never fakes a pass. Evidence never contains a secret value.
+
+| Check | What it finds | Severity |
+| --- | --- | --- |
+| `config/committed-env-files` | Real `.env` files not ignored by `.gitignore` (a small built-in `.gitignore` matcher handles nested files, `!` and `**`) | critical if a real-looking secret is inside, otherwise high |
+| `config/missing-gitignore` | No root `.gitignore`, or one that does not ignore `.env` or the stack's dependency folder | medium / low |
+| `config/hardcoded-secrets` | API keys, tokens, database URLs and private-key blocks written into source and config files (test and example folders ignored, and counted in the evidence) | critical |
+| `config/dockerfile-risks` | Root user, unpinned base images, `curl \| sh`, `chmod 777`, secrets in `ENV`/`ARG`, privileged or host-network compose services, database ports open to every interface | high / medium / low |
+| `config/debug-mode-on` | Django `DEBUG = True`, Flask debug, Laravel `APP_DEBUG=true`, Rails local error pages in production, `NODE_ENV=development`, open Spring actuator, ASP.NET Development mode (dev-only file names are ignored) | high / medium |
+| `config/dependency-hygiene` | No lockfile next to a manifest, open versions (`*`, `latest`, URLs), many unpinned Python requirements | medium / low |
+
+Not done yet (see `docs/phase2-design.md`): known-vulnerable dependency lookup and scanning git history for secrets.
 
 ### Auth (needs server)
 
@@ -252,7 +267,7 @@ Tools:
 | Tool | What it does |
 | --- | --- |
 | `crashbuddy_discover` | Static discovery only: routes, Server Actions, env names |
-| `crashbuddy_list_checks` | The 27-check catalog |
+| `crashbuddy_list_checks` | The 33-check catalog |
 | `crashbuddy_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
 | `crashbuddy_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
 
@@ -269,7 +284,7 @@ src/
                          auth config, abort helpers, warning scrubber, version
   discovery/             static project reading: routes, tokenizer, env parser, fs helpers
   harness/               build + start the app, process-tree killer, the Cage, log spy
-  checks/                the 27 plugins (static, auth, runtime, load, torture, cage, browser)
+  checks/                the 33 plugins (static, any-stack project, auth, runtime, load, torture, cage, browser)
   mcp/server.ts          the MCP server
   types/                 CheckPlugin, CheckContext, auth, cage, discovery types
 tests/                   vitest tests (+ helpers/ with temp dirs and mock servers)
