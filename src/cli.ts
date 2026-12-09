@@ -3,7 +3,7 @@ import { redactSecretsInText } from './checks/browser/secret-scanner.js';
 import { formatCheckCatalog, getRegisteredCheckCatalog } from './checks/catalog.js';
 import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
-import { parseOnlyCheckIds, runAudit } from './core/audit-runner.js';
+import { parseOnlyCheckIds, runAudit, type AuditRunResult } from './core/audit-runner.js';
 import { loadAndMergeAuthConfig, redactAuthSecretsFromText } from './core/auth-config.js';
 import {
   formatFixDossier,
@@ -23,6 +23,8 @@ import {
 } from './harness/cage-controller.js';
 import { runStdioMcpServer } from './mcp/server.js';
 import type { AuthConfig } from './types/auth.js';
+import { createScreenSession } from './ui/screen-session.js';
+import type { SavedFileInfo } from './ui/view-model.js';
 
 interface RunCommandOptions {
   readonly url?: string;
@@ -36,6 +38,7 @@ interface RunCommandOptions {
   readonly only: readonly string[];
   readonly allowRemoteLoad?: boolean;
   readonly json?: boolean;
+  readonly plain?: boolean;
   readonly dossier?: string;
   readonly authConfig?: string;
   readonly userAHeader: readonly string[];
@@ -224,6 +227,7 @@ export function createCli(): Command {
       parseCageMemoryMbOption,
     )
     .option('--json', 'Output a deterministic machine-readable JSON audit report to stdout')
+    .option('--plain', 'Print the full plain-text report instead of the live screen')
     .option(
       '--dossier <filePath>',
       'Write a structured Markdown Fix Dossier grouped by severity to <filePath>',
@@ -264,7 +268,19 @@ export function createCli(): Command {
 
       const jsonMode = options.json === true;
       const executeRun = async (): Promise<void> => {
-        const audit = await runAudit({
+        // The live screen is for people at a terminal; --json and --plain keep the older text output.
+        const screen =
+          !jsonMode && options.plain !== true
+            ? createScreenSession({
+                output: process.stdout,
+                errorOutput: process.stderr,
+                env: process.env,
+                version: CRASHBUDDY_VERSION,
+                targetInput: target,
+              })
+            : undefined;
+
+        const performAudit = (): Promise<AuditRunResult> => runAudit({
           targetDir: target,
           ...(options.url !== undefined ? { url: options.url } : {}),
           server: options.server,
@@ -282,9 +298,14 @@ export function createCli(): Command {
               .split('\n')
               .map((line) => redactAuthSecretsFromText(redactSecretsInText(line), auth))
               .join('\n');
-            process.stderr.write(safeMsg);
+            if (screen !== undefined) {
+              screen.onWarn(safeMsg);
+            } else {
+              process.stderr.write(safeMsg);
+            }
           },
-          ...(!jsonMode
+          ...(screen !== undefined ? { onEvent: screen.onEvent } : {}),
+          ...(!jsonMode && screen === undefined
             ? {
                 onLog: (message: string) => {
                   process.stdout.write(message);
@@ -293,6 +314,15 @@ export function createCli(): Command {
             : {}),
         });
 
+        let audit: AuditRunResult;
+        try {
+          audit = await performAudit();
+        } finally {
+          // Always restore the cursor and print held warnings, even when the audit throws.
+          screen?.stop();
+        }
+
+        const savedFiles: SavedFileInfo[] = [];
         if (options.dossier !== undefined) {
           const markdown = formatFixDossier(audit, {
             targetInput: target,
@@ -308,13 +338,17 @@ export function createCli(): Command {
             ...(auth !== undefined ? { auth } : {}),
           });
           const savedPath = await writeFixDossier(options.dossier, markdown);
-          if (!jsonMode) {
+          if (screen !== undefined) {
+            savedFiles.push({ label: 'Fix dossier', path: savedPath });
+          } else if (!jsonMode) {
             process.stdout.write(`Fix Dossier written to: ${sanitizeForTerminal(savedPath)}\n\n`);
           }
         }
 
         if (jsonMode) {
           process.stdout.write(formatJsonAuditReport(audit, auth));
+        } else if (screen !== undefined) {
+          process.stdout.write(screen.renderFinalReport(audit, savedFiles));
         } else {
           process.stdout.write(
             `${formatAuditReport(audit.results, {
