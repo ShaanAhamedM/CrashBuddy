@@ -1,0 +1,121 @@
+name: 'CrashBuddy'
+description: 'Try to break your web app before launch, on any stack. Get a 0-100 score and a fix list for each issue.'
+author: 'ShaanAhamedM'
+branding:
+  icon: 'shield'
+  color: 'orange'
+
+inputs:
+  path:
+    description: 'Folder of the project to audit, relative to the repository root.'
+    required: false
+    default: '.'
+  version:
+    description: 'Version of the crashbuddy npm package to run.'
+    required: false
+    default: 'latest'
+  browser:
+    description: 'Also run the browser checks. This needs Chromium to be installed first, so it is off by default.'
+    required: false
+    default: 'false'
+  args:
+    description: 'Extra arguments for "crashbuddy run", for example "--ignore-routes /api/internal/*".'
+    required: false
+    default: ''
+  fail-on-gate:
+    description: 'Fail the step when the launch gate fails (a critical or high issue was found).'
+    required: false
+    default: 'true'
+
+outputs:
+  score:
+    description: 'The 0-100 survival score.'
+    value: ${{ steps.audit.outputs.score }}
+  verdict:
+    description: 'SHIP READY, RISKY or DO NOT SHIP.'
+    value: ${{ steps.audit.outputs.verdict }}
+  report-file:
+    description: 'Path of the JSON report.'
+    value: ${{ steps.audit.outputs.report-file }}
+  dossier-file:
+    description: 'Path of the Markdown Fix Dossier.'
+    value: ${{ steps.audit.outputs.dossier-file }}
+  badge-file:
+    description: 'Path of a shields.io endpoint badge JSON you can publish.'
+    value: ${{ steps.audit.outputs.badge-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - id: audit
+      shell: bash
+      # Inputs reach the script only through environment variables, never by text substitution,
+      # so a value such as a branch name cannot become shell code.
+      env:
+        CB_PATH: ${{ inputs.path }}
+        CB_VERSION: ${{ inputs.version }}
+        CB_BROWSER: ${{ inputs.browser }}
+        CB_ARGS: ${{ inputs.args }}
+        CB_FAIL: ${{ inputs.fail-on-gate }}
+        CB_CLI: ${{ env.CRASHBUDDY_CLI }}
+      run: |
+        set -u
+        set -f # keep a pattern such as /api/* from being expanded into file names
+
+        report="$RUNNER_TEMP/crashbuddy-report.json"
+        dossier="$RUNNER_TEMP/crashbuddy-dossier.md"
+        badge="$RUNNER_TEMP/crashbuddy-badge.json"
+
+        flags=()
+        if [ "$CB_BROWSER" != "true" ]; then
+          flags+=(--no-browser)
+        fi
+        extra=()
+        if [ -n "$CB_ARGS" ]; then
+          read -r -a extra <<< "$CB_ARGS"
+        fi
+
+        # CRASHBUDDY_CLI lets a test point at a local build. Normally the published package runs.
+        if [ -n "$CB_CLI" ]; then
+          runner=(node "$CB_CLI")
+        else
+          runner=(npx --yes "crashbuddy@${CB_VERSION}")
+        fi
+
+        set +e
+        "${runner[@]}" run "$CB_PATH" --json --dossier "$dossier" --badge "$badge" "${flags[@]}" "${extra[@]}" > "$report"
+        status=$?
+        set -e
+
+        if ! node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" "$report" 2>/dev/null; then
+          echo "::error::CrashBuddy did not produce a report (exit code $status). See the log above."
+          exit 1
+        fi
+
+        score=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).survivalScore)" "$report")
+        verdict=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).verdict)" "$report")
+
+        {
+          echo "score=$score"
+          echo "verdict=$verdict"
+          echo "report-file=$report"
+          echo "dossier-file=$dossier"
+          echo "badge-file=$badge"
+        } >> "$GITHUB_OUTPUT"
+
+        {
+          echo "## CrashBuddy: $score/100 ($verdict)"
+          echo
+          if [ -f "$dossier" ]; then
+            head -c 500000 "$dossier"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$status" -ne 0 ] && [ "$CB_FAIL" = "true" ]; then
+          echo "::error::CrashBuddy launch gate failed: $score/100 ($verdict)."
+          exit "$status"
+        fi
