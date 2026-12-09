@@ -37,6 +37,11 @@ export interface ExplorerInput {
   readonly ignoredRoutes?: readonly string[];
   readonly budget?: ExploreBudget;
   readonly signal?: AbortSignal;
+  /**
+   * Runs once on the explorer's page before the walk, for example to log in. It returns a note
+   * for the report when something went wrong, which does not stop the walk.
+   */
+  readonly prepare?: (page: Page) => Promise<string | undefined>;
   /** Gives the explorer one browser page to work in, and cleans it up afterwards. */
   readonly openPage: <T>(use: (page: Page) => Promise<T>) => Promise<T>;
 }
@@ -70,6 +75,8 @@ export interface ExplorationReport {
   readonly clicksTried: number;
   readonly formsTried: number;
   readonly skipped: readonly SkippedInteraction[];
+  /** Plain-language remarks for the user, such as a login that did not work. */
+  readonly notes: readonly string[];
   /** Why the walk ended: everything reachable was seen, or a page or time budget ran out. */
   readonly endedBecause: 'finished' | 'page-budget' | 'time-budget';
 }
@@ -112,6 +119,7 @@ export async function exploreSite(input: ExplorerInput): Promise<ExplorationRepo
   const clickProblems: InteractionProblem[] = [];
   const formProblems: InteractionProblem[] = [];
   const skipped: SkippedInteraction[] = [];
+  const notes: string[] = [];
   let clicksTried = 0;
   let formsTried = 0;
   let endedBecause: ExplorationReport['endedBecause'] = 'finished';
@@ -277,6 +285,10 @@ export async function exploreSite(input: ExplorerInput): Promise<ExplorationRepo
 
   await input.openPage(async (page) => {
     await installRequestGuard(page, base.origin);
+    const preparationNote = await input.prepare?.(page);
+    if (preparationNote !== undefined) {
+      notes.push(preparationNote);
+    }
 
     while (queue.length > 0 && visited.length < budget.maxPages) {
       if (timeIsUp()) {
@@ -326,6 +338,7 @@ export async function exploreSite(input: ExplorerInput): Promise<ExplorationRepo
     clicksTried,
     formsTried,
     skipped,
+    notes,
     endedBecause,
   };
 }

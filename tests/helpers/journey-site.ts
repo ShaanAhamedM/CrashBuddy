@@ -26,6 +26,20 @@ const SIGNUP_PAGE = (message = ''): string =>
       <button type="submit">Create account</button>
     </form>`);
 
+const LOGIN_PAGE = html(`<h1>Log in</h1>
+    <form method="post" action="/login">
+      <label for="le">Email</label><input id="le" name="email" type="email">
+      <label for="lp">Password</label><input id="lp" name="password" type="password">
+      <button type="submit">Log in</button>
+    </form>`);
+
+const ACCOUNT_PAGE = html(`<h1>Your account</h1>
+    <button onclick="fetch('/api/settings-fail')">Open settings</button>`);
+
+function hasSession(req: IncomingMessage): boolean {
+  return (req.headers.cookie ?? '').split(';').some((part) => part.trim() === 'sid=1');
+}
+
 function readBody(req: IncomingMessage): Promise<URLSearchParams> {
   return new Promise((resolveBody) => {
     const chunks: Buffer[] = [];
@@ -42,8 +56,9 @@ function send(res: ServerResponse, status: number, body: string): void {
 }
 
 /**
- * A small sign-up site for journey tests. A sign-up with an email that was used before shows
- * "Email already taken", so a journey that reuses one email fails and `{{unique}}` matters.
+ * A small sign-up and login site for journey tests. `/account` needs the login cookie.
+ * A sign-up with an email that was used before shows "Email already taken", so a journey that
+ * reuses one email fails and `{{unique}}` matters.
  */
 export async function startJourneySite(options: JourneySiteOptions = {}): Promise<JourneySite> {
   const signups: JourneySite['signups'] = [];
@@ -66,7 +81,27 @@ export async function startJourneySite(options: JourneySiteOptions = {}): Promis
       }
       return;
     }
+    if (url.pathname === '/login' && req.method === 'POST') {
+      await readBody(req);
+      res.writeHead(303, { location: '/account', 'set-cookie': 'sid=1; Path=/; HttpOnly' });
+      res.end();
+      return;
+    }
     switch (url.pathname) {
+      case '/login':
+        send(res, 200, LOGIN_PAGE);
+        return;
+      case '/account':
+        if (hasSession(req)) {
+          send(res, 200, ACCOUNT_PAGE);
+        } else {
+          res.writeHead(303, { location: '/login' });
+          res.end();
+        }
+        return;
+      case '/api/settings-fail':
+        send(res, 500, '{"error":"seeded settings failure"}');
+        return;
       case '/signup':
         send(res, 200, SIGNUP_PAGE());
         return;

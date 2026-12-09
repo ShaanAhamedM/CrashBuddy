@@ -33,4 +33,6 @@ export type TestAccountTemplate = Readonly<Record<string, string>>;
 export interface JourneyFile {
   readonly accounts: Readonly<Record<string, TestAccountTemplate>>;
   readonly journeys: readonly Journey[];
+  /** Name of a journey that logs in. The explorer plays it first, then explores as that user. */
+  readonly loginJourney?: string;
 }

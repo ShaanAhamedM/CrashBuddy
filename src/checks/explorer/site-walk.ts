@@ -9,9 +9,20 @@ import {
 import {
   exploreSite,
   type ExplorationReport,
+  type ExplorerInput,
   type InteractionProblem,
 } from '../../explorer/explorer.js';
+import { loadJourneyFile } from '../../explorer/journey-file.js';
+import { runJourney } from '../../explorer/journey-runner.js';
+import {
+  createSecretScrubber,
+  createUniqueToken,
+  resolveAccounts,
+  type ResolvedAccounts,
+} from '../../explorer/placeholders.js';
 import type { ProblemKind } from '../../explorer/problem-watch.js';
+import { sanitizeForTerminal } from '../../core/terminal-text.js';
+import type { JourneyFile } from '../../types/journey.js';
 import type { CheckContext, CheckResult } from '../../types/check.js';
 import { elapsedMs } from '../http-probe.js';
 import {
@@ -29,12 +40,59 @@ export type SiteWalk =
 /** One exploration per browser session: the explorer checks share it because walking the site is slow. */
 const walksBySession = new WeakMap<BrowserSession, Promise<ExplorationReport>>();
 
-function startWalk(ctx: CheckContext, baseUrl: string): Promise<ExplorationReport> {
+/**
+ * When the journeys file names a login journey, returns the step that plays it before the walk so
+ * the explorer sees the logged-in site. A broken journeys file is ignored here (the journey
+ * checks report it); a login that cannot run becomes a note in the report.
+ */
+async function createLoginStep(
+  ctx: CheckContext,
+  baseUrl: string,
+): Promise<ExplorerInput['prepare']> {
+  let file: JourneyFile | undefined;
+  try {
+    file = await loadJourneyFile(ctx.targetPath);
+  } catch {
+    // The journeys file is invalid; explorer/journeys says so. Explore without logging in.
+    return undefined;
+  }
+  const journey = file?.journeys.find((candidate) => candidate.name === file.loginJourney);
+  if (file === undefined || journey === undefined) {
+    return undefined;
+  }
+
+  let accounts: ResolvedAccounts;
+  try {
+    accounts = resolveAccounts(file.accounts, process.env);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : 'the test account could not be read.';
+    return () => Promise.resolve(`Explored without logging in: ${sanitizeForTerminal(reason)}`);
+  }
+  const scrub = createSecretScrubber(accounts);
+  return async (page) => {
+    const outcome = await runJourney({
+      journey,
+      baseUrl,
+      page,
+      values: { accounts, unique: createUniqueToken() },
+      scrub,
+      ...(ctx.ignoredRoutes !== undefined ? { ignoredRoutes: ctx.ignoredRoutes } : {}),
+      ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+    });
+    return outcome.ok
+      ? undefined
+      : `Explored without logging in: the login journey "${journey.name}" failed at step ${String(outcome.failedStep)} (${outcome.stepLabel}): ${outcome.reason}`;
+  };
+}
+
+async function startWalk(ctx: CheckContext, baseUrl: string): Promise<ExplorationReport> {
+  const prepare = await createLoginStep(ctx, baseUrl);
   return exploreSite({
     baseUrl,
     seedRoutes: selectPublicPageRoutes(ctx, MAX_SEED_ROUTES),
     ...(ctx.ignoredRoutes !== undefined ? { ignoredRoutes: ctx.ignoredRoutes } : {}),
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+    ...(prepare !== undefined ? { prepare } : {}),
     openPage: (use) => withIsolatedPage(ctx, use),
   });
 }
@@ -97,8 +155,7 @@ export function describeInteractionProblems(entries: readonly InteractionProblem
   );
 }
 
-/** A short note on why the walk stopped early, or '' when it saw everything it could reach. */
-export function endedEarlyNote(report: ExplorationReport): string {
+function endedEarlyNote(report: ExplorationReport): string {
   switch (report.endedBecause) {
     case 'page-budget':
       return 'The page limit was reached, so some pages were not visited.';
@@ -107,6 +164,11 @@ export function endedEarlyNote(report: ExplorationReport): string {
     case 'finished':
       return '';
   }
+}
+
+/** Remarks to add to the evidence: why the walk stopped early and anything else the user should know. */
+export function walkNotes(report: ExplorationReport): string {
+  return [endedEarlyNote(report), ...report.notes].filter((note) => note !== '').join('\n');
 }
 
 /**
@@ -152,10 +214,13 @@ export function interactionCheckResult(
   startedAt: number,
 ): CheckResult {
   if (spec.tried === 0) {
-    return makeSkippedResult(spec.id, startedAt, spec.skipReason);
+    return {
+      ...makeSkippedResult(spec.id, startedAt, spec.skipReason),
+      evidence: walkNotes(report),
+    };
   }
   const entries = dropAlreadyReported(ctx, spec.id, spec.entries);
-  const note = endedEarlyNote(report);
+  const note = walkNotes(report);
   if (entries.length === 0) {
     return makePassResult(
       spec.id,

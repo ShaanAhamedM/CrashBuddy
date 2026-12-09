@@ -1,7 +1,7 @@
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { elapsedMs } from '../http-probe.js';
 import { formatCappedEvidence, makePassResult } from '../project/project-files.js';
-import { endedEarlyNote, getSiteWalk } from './site-walk.js';
+import { getSiteWalk, walkNotes } from './site-walk.js';
 
 const CHECK_ID = 'explorer/broken-links';
 
@@ -18,7 +18,7 @@ export const brokenLinksCheck: CheckPlugin = {
       return walk.skippedResult;
     }
     const { report } = walk;
-    const note = endedEarlyNote(report);
+    const note = walkNotes(report);
 
     if (report.brokenLinks.length === 0) {
       return makePassResult(

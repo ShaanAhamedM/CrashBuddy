@@ -170,6 +170,17 @@ describe('parseJourneyFile', () => {
     }
   });
 
+  it('reads the login journey name and checks that it exists', () => {
+    const journeys = [{ name: 'Log in', steps: [{ action: 'goto', path: '/login' }] }];
+    expect(parseJourneyFile({ journeys, loginJourney: 'Log in' }).loginJourney).toBe('Log in');
+    expect(parseJourneyFile({ journeys })).not.toHaveProperty('loginJourney');
+    for (const bad of ['Sign in', 3]) {
+      expect(messageOf({ journeys, loginJourney: bad })).toContain(
+        '"loginJourney" must be the name of one of the journeys in the file',
+      );
+    }
+  });
+
   it('enforces the size limits', () => {
     const many = Array.from({ length: MAX_JOURNEYS + 1 }, (_v, i) => ({
       name: `J${String(i)}`,

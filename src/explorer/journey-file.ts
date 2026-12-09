@@ -28,7 +28,7 @@ const MAX_TEXT_LENGTH = 300;
 const MAX_VALUE_LENGTH = 500;
 const MAX_PATH_LENGTH = 300;
 const IDENTIFIER_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
-const KNOWN_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set(['accounts', 'journeys']);
+const KNOWN_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set(['accounts', 'journeys', 'loginJourney']);
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -244,6 +244,17 @@ function parseJourney(
   return { name, steps, ...(visitors !== undefined ? { visitors } : {}) };
 }
 
+function parseLoginJourney(file: Json, journeyNames: ReadonlySet<string>): string | undefined {
+  const name = file['loginJourney'];
+  if (name === undefined) {
+    return undefined;
+  }
+  if (typeof name !== 'string' || !journeyNames.has(name)) {
+    return fail('', '"loginJourney" must be the name of one of the journeys in the file.');
+  }
+  return name;
+}
+
 /** Validates already-parsed JSON. Exported for tests; `loadJourneyFile` is the normal entry. */
 export function parseJourneyFile(raw: unknown): JourneyFile {
   if (!isRecord(raw)) {
@@ -251,7 +262,7 @@ export function parseJourneyFile(raw: unknown): JourneyFile {
   }
   for (const key of Object.keys(raw)) {
     if (!KNOWN_TOP_LEVEL_KEYS.has(key)) {
-      fail('', `unknown setting "${key.slice(0, 40)}". Allowed: accounts, journeys.`);
+      fail('', `unknown setting "${key.slice(0, 40)}". Allowed: accounts, journeys, loginJourney.`);
     }
   }
   const accounts = parseAccounts(raw['accounts']);
@@ -272,7 +283,8 @@ export function parseJourneyFile(raw: unknown): JourneyFile {
     }
     names.add(journey.name);
   }
-  return { accounts, journeys };
+  const loginJourney = parseLoginJourney(raw, names);
+  return { accounts, journeys, ...(loginJourney !== undefined ? { loginJourney } : {}) };
 }
 
 /** Reads `crashbuddy.journeys.json` from the project root. `undefined` means there is no file. */
