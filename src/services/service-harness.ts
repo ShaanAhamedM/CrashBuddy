@@ -26,6 +26,11 @@ export interface ServiceHarness {
   stop(): Promise<void>;
 }
 
+export interface ServiceOptions {
+  /** How long the `slow` fault holds things back. Meant for tests. */
+  readonly slowDelayMs?: number;
+}
+
 function unknownFault(name: string, fault: string): Error {
   return new Error(`The service "${name}" has no fault called "${fault}".`);
 }
@@ -38,6 +43,7 @@ function unknownFault(name: string, fault: string): Error {
 export async function startServices(
   configs: readonly ServiceConfig[],
   appEnv: Readonly<Record<string, string | undefined>>,
+  options: ServiceOptions = {},
 ): Promise<ServiceHarness> {
   const env: Record<string, string> = {};
   const services: LiveService[] = [];
@@ -51,7 +57,10 @@ export async function startServices(
   try {
     for (const config of configs) {
       if (config.kind === 'fake-api') {
-        const api = await startFakeApi(config.reply !== undefined ? { reply: config.reply } : {});
+        const api = await startFakeApi({
+          ...(config.reply !== undefined ? { reply: config.reply } : {}),
+          ...(options.slowDelayMs !== undefined ? { slowDelayMs: options.slowDelayMs } : {}),
+        });
         stoppers.push(() => api.stop());
         env[config.env] = `${api.url}${config.path ?? ''}`;
         services.push({
@@ -86,7 +95,10 @@ export async function startServices(
         notes.push(`The service "${config.name}" was left out: ${config.env} ${plan.reason}.`);
         continue;
       }
-      const proxy = await startTcpProxy({ target: plan.target });
+      const proxy = await startTcpProxy({
+        target: plan.target,
+        ...(options.slowDelayMs !== undefined ? { slowDelayMs: options.slowDelayMs } : {}),
+      });
       stoppers.push(() => proxy.stop());
       env[config.env] = plan.addressVia(proxy.port);
       services.push({

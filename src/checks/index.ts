@@ -41,6 +41,15 @@ import { abruptTcpDisconnectCheck } from './torture/abrupt-tcp-disconnect.js';
 import { parserAndRedosBombsCheck } from './torture/parser-and-redos-bombs.js';
 import { rscOverfetchLeakCheck } from './torture/rsc-overfetch-leak.js';
 import { singlePacketRaceCheck } from './torture/single-packet-race.js';
+import { restartRecoveryCheck } from './underneath/restart-recovery.js';
+import {
+  dependencyDownCheck,
+  dependencySlowCheck,
+  outsideServiceBadAnswersCheck,
+  outsideServiceErrorsCheck,
+  outsideServiceSlowCheck,
+  recoveryCheck,
+} from './underneath/service-faults.js';
 
 export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   sanityCheckPlugin,
@@ -85,6 +94,14 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   formSubmissionCheck,
   journeysCheck,
   journeysUnderLoadCheck,
+  // These break things underneath the app and stop it for a restart, so they run last.
+  outsideServiceErrorsCheck,
+  outsideServiceBadAnswersCheck,
+  outsideServiceSlowCheck,
+  dependencyDownCheck,
+  dependencySlowCheck,
+  recoveryCheck,
+  restartRecoveryCheck,
 ];
 
 /** Registers all built-in CrashBuddy check plugins on the given registry. */
