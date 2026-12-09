@@ -9,6 +9,7 @@ import type { CheckPlugin, CheckResult, CheckSeverity } from '../types/check.js'
 import type { DiscoveredProject } from '../types/discovery.js';
 import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
+import { buildScoreSummary, type AreaScore, type CoverageSummary } from './score-summary.js';
 import { computeLaunchSurvivalVerdict, type LaunchVerdictTier } from './survival-score.js';
 import { sanitizeForTerminal, sanitizeLinesForTerminal } from './terminal-text.js';
 import { hasControlChar } from './text-guards.js';
@@ -67,13 +68,21 @@ export interface SanitizedDiscoveryReport {
   readonly issuesCount: number;
 }
 
+/** Version of the JSON report shape. Raise it whenever a field is removed or changes meaning. */
+export const JSON_REPORT_SCHEMA_VERSION = 1;
+
 export interface JsonAuditReportPayload {
+  readonly schemaVersion: typeof JSON_REPORT_SCHEMA_VERSION;
   readonly targetPath: string;
   readonly effectiveUrl?: string;
   readonly discoveryFailure?: string;
   readonly launchGate: 'PASS' | 'FAIL';
   readonly survivalScore: number;
   readonly verdict: LaunchVerdictTier;
+  /** Score per area (security, reliability, performance, quality); `score` is null when nothing ran in that area. */
+  readonly areaScores: readonly AreaScore[];
+  /** How many checks ran, how many were skipped, and why. */
+  readonly coverage: CoverageSummary;
   readonly cleanupFailed: boolean;
   readonly durationMs: number;
   readonly scorecard: AuditScorecardCounts;
@@ -316,13 +325,18 @@ export function buildJsonAuditReportPayload(
       ? scrubReportText(audit.discoveryFailure, auth)
       : undefined;
 
+  const scoreSummary = buildScoreSummary(scrubbedResults);
+
   return {
+    schemaVersion: JSON_REPORT_SCHEMA_VERSION,
     targetPath: scrubReportText(audit.targetPath, auth),
     ...(safeEffectiveUrl !== undefined ? { effectiveUrl: safeEffectiveUrl } : {}),
     ...(safeDiscoveryFailure !== undefined ? { discoveryFailure: safeDiscoveryFailure } : {}),
     launchGate: audit.launchGatePassed ? 'PASS' : 'FAIL',
     survivalScore: survival.survivalScore,
     verdict: survival.verdict,
+    areaScores: scoreSummary.areas,
+    coverage: scoreSummary.coverage,
     cleanupFailed: audit.cleanupFailed,
     durationMs: audit.durationMs,
     scorecard,
