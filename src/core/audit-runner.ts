@@ -8,6 +8,7 @@ import { parseIgnoreRoutesOption } from '../checks/route-filter.js';
 import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import { DEFAULT_CAGE_MEMORY_MB, validateCageMemoryLimitMb } from '../harness/cage-controller.js';
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
+import { crawlSite } from '../harness/crawl.js';
 import type { ProjectServerHandle } from '../harness/project-server.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
@@ -446,6 +447,21 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       browserSession = createBrowserSession(options.auth);
     }
 
+    // Where the routes cannot be read from the code, follow the running site's own links so the
+    // attack and browser checks still have pages to test.
+    let checkRoutes = discoveredRoutes;
+    const crawlsRoutes =
+      projectServer !== undefined || (!discovery.isNextJs && options.url !== undefined);
+    if (crawlsRoutes && effectiveUrl !== undefined) {
+      const crawled = await crawlSite({
+        baseUrl: effectiveUrl,
+        ...(normalizedIgnoreRoutes.length > 0 ? { ignoredRoutes: normalizedIgnoreRoutes } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      checkRoutes = Array.from(new Set([...discoveredRoutes, ...crawled]));
+      throwIfAuditAborted(signal);
+    }
+
     const ctx: CheckContext = {
       targetPath,
       ...(effectiveUrl !== undefined ? { localUrl: effectiveUrl } : {}),
@@ -464,7 +480,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       ...(browserSession !== undefined ? { browserSession } : {}),
       ...(options.auth !== undefined ? { auth: options.auth } : {}),
       ...(signal !== undefined ? { signal } : {}),
-      discoveredRoutes,
+      discoveredRoutes: checkRoutes,
       discovery,
     };
 

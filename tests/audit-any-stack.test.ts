@@ -16,6 +16,7 @@ interface Seen {
   status?: number;
   body?: string;
   hasLogs?: boolean;
+  routes?: readonly string[];
 }
 
 /** A check that talks to the started app and records what it saw. */
@@ -33,6 +34,7 @@ function recorder(seen: Seen): CheckPlugin {
         seen.body = await response.text();
       }
       seen.hasLogs = ctx.serverLogs !== undefined;
+      seen.routes = ctx.discoveredRoutes;
       return {
         id: 'runtime/recorder',
         passed: true,
@@ -108,9 +110,14 @@ describe('runAudit starts projects that are not Next.js', () => {
 
   it('serves a plain HTML site with the built-in file server', async () => {
     const seen: Seen = {};
-    const { warnings } = await run({ 'index.html': '<h1>static site</h1>' }, seen);
+    const { warnings } = await run(
+      { 'index.html': '<h1>static site</h1><a href="/about.html">about</a>', 'about.html': 'hi' },
+      seen,
+    );
     expect(warnings).toEqual([]);
-    expect(seen.body).toBe('<h1>static site</h1>');
+    expect(seen.body).toContain('<h1>static site</h1>');
+    // The crawl fills in the pages, so the checks have something to test on any stack.
+    expect(seen.routes).toEqual(['/', '/about.html']);
   }, 30_000);
 
   it('keeps going with the file checks when the app cannot start, and says why', async () => {
