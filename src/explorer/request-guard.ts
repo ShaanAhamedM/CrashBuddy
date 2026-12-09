@@ -1,3 +1,5 @@
+import type { Page } from 'playwright';
+
 /** What the browser is about to request, as far as the guard needs to know. */
 export interface OutgoingRequest {
   readonly url: string;
@@ -30,4 +32,27 @@ export function shouldBlockRequest(request: OutgoingRequest, appOrigin: string):
     return true;
   }
   return !READ_ONLY_METHODS.has(request.method.toUpperCase());
+}
+
+/**
+ * Applies {@link shouldBlockRequest} to every request a page makes. Blocked requests fail inside
+ * the browser and never reach the network.
+ */
+export async function installRequestGuard(page: Page, appOrigin: string): Promise<void> {
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const isNavigation = request.isNavigationRequest() && request.frame() === page.mainFrame();
+    const block = shouldBlockRequest(
+      { url: request.url(), method: request.method(), isNavigation },
+      appOrigin,
+    );
+    try {
+      await (block ? route.abort('blockedbyclient') : route.continue());
+    } catch (error: unknown) {
+      // The page can close while a request is still being answered; that is not a problem.
+      if (!page.isClosed()) {
+        throw error;
+      }
+    }
+  });
 }

@@ -25,7 +25,11 @@ export interface CrawlOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
-function toSafePath(raw: string, base: URL): string | undefined {
+/**
+ * Turns a link, form action or sitemap entry into a plain page path on the same site, or
+ * undefined when it points elsewhere, to a file, to something odd, or to a risky action.
+ */
+export function toSafePath(raw: string, base: URL): string | undefined {
   let resolved: URL;
   try {
     resolved = new URL(raw.trim(), base);
