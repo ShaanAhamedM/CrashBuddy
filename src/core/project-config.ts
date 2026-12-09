@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { validatePort } from '../harness/port.js';
+import { parseServiceConfigs, type ServiceConfig } from '../services/service-config.js';
 import { readOptionalJsonFile } from './read-json-file.js';
 
 /** Name of the optional settings file in the project root. */
@@ -16,6 +17,7 @@ const KNOWN_KEYS: ReadonlySet<string> = new Set([
   'readyPath',
   'startTimeoutSeconds',
   'env',
+  'services',
 ]);
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_ENV_ENTRIES = 50;
@@ -32,6 +34,8 @@ export interface ProjectConfig {
   readonly startTimeoutSeconds?: number;
   /** Extra environment variables for the started app. Values are never printed. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Outside services and dependencies CrashBuddy stands in for, and breaks on purpose. */
+  readonly services?: readonly ServiceConfig[];
 }
 
 export interface LoadedProjectConfig {
@@ -158,12 +162,22 @@ export function parseProjectConfig(raw: unknown): LoadedProjectConfig {
     }
   }
 
+  let services: readonly ServiceConfig[] | undefined;
+  if (raw['services'] !== undefined) {
+    const parsed = parseServiceConfigs(raw['services'], fail);
+    services = parsed.services;
+    for (const note of parsed.warnings) {
+      warnings.push(`${PROJECT_CONFIG_FILE_NAME}: ${note}`);
+    }
+  }
+
   const config: ProjectConfig = {
     ...(start !== undefined ? { start } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(readyPath !== undefined ? { readyPath } : {}),
     ...(startTimeoutSeconds !== undefined ? { startTimeoutSeconds } : {}),
     ...(env !== undefined ? { env } : {}),
+    ...(services !== undefined ? { services } : {}),
   };
   return { config, warnings, found: true };
 }
