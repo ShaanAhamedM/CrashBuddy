@@ -21,6 +21,12 @@ import { malformedJsonStackLeakCheck } from './runtime/malformed-json-stack-leak
 import { openAdminRoutesCheck } from './runtime/open-admin-routes.js';
 import { unverifiedWebhooksCheck } from './runtime/unverified-webhooks.js';
 import { sanityCheckPlugin } from './sanity.js';
+import { committedEnvFilesCheck } from './project/committed-env-files.js';
+import { debugModeOnCheck } from './project/debug-mode-on.js';
+import { dependencyHygieneCheck } from './project/dependency-hygiene.js';
+import { dockerfileRisksCheck } from './project/dockerfile-risks.js';
+import { hardcodedSecretsCheck } from './project/hardcoded-secrets.js';
+import { missingGitignoreCheck } from './project/missing-gitignore.js';
 import { leakedClientSecretsCheck } from './static/leaked-client-secrets.js';
 import { unprotectedServerActionsCheck } from './static/unprotected-server-actions.js';
 import { abruptTcpDisconnectCheck } from './torture/abrupt-tcp-disconnect.js';
@@ -31,6 +37,12 @@ import { singlePacketRaceCheck } from './torture/single-packet-race.js';
 export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   sanityCheckPlugin,
   leakedClientSecretsCheck,
+  committedEnvFilesCheck,
+  missingGitignoreCheck,
+  hardcodedSecretsCheck,
+  dockerfileRisksCheck,
+  debugModeOnCheck,
+  dependencyHygieneCheck,
   unprotectedServerActionsCheck,
   openAdminRoutesCheck,
   unverifiedWebhooksCheck,
