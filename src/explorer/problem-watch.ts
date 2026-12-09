@@ -11,6 +11,11 @@ export interface WatchedProblem {
   readonly detail: string;
 }
 
+/** The distinct problem details on one line, for evidence: `500 POST /signup; seeded click crash`. */
+export function summarizeProblems(problems: readonly WatchedProblem[]): string {
+  return problems.map((problem) => problem.detail).join('; ');
+}
+
 export interface ProblemWatch {
   /** Stops listening and returns each distinct problem once, in the order they happened. */
   stop(): readonly WatchedProblem[];
