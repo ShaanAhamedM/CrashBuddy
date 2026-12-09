@@ -2,7 +2,7 @@
 
 # 💥 CrashBuddy
 
-### **Find every hidden bug in your Next.js app — and hand the exact fix list straight to your AI.**
+### **Find every hidden bug in your web app — and hand the exact fix list straight to your AI.**
 
 [![Zero Config](https://img.shields.io/badge/Setup-Zero%20Config-0EA5E9?style=for-the-badge)](#quick-start)
 [![48 Real-World Checks](https://img.shields.io/badge/Checks-48%20Real--World-FF4F00?style=for-the-badge)](#what-kind-of-issues-does-it-find)
@@ -104,6 +104,10 @@ List the outside services and databases your app depends on in `crashbuddy.json`
 CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input, and attack-style probes. Run it only on projects you own or have written permission to test. By default it runs your app on your own computer, and it refuses to send heavy load to a non-local address unless you add `--allow-remote-load`.
 
 ---
+
+## Works With
+
+CrashBuddy detects your stack from your files and starts your project on your own computer: Node (Express, Fastify, Koa, Hono, NestJS, Nuxt, Remix, SvelteKit, Astro, Vite, Angular, Create React App), Python (Django, Flask, FastAPI), PHP (Laravel, Symfony), Ruby on Rails, Go, ASP.NET, Spring Boot, and plain HTML sites. Next.js gets a few extra checks (the "Cage" memory and filesystem checks and Server Action checks). If your project needs a special start command, put it in a small `crashbuddy.json` file. If it cannot be started, the file checks still run.
 
 ## Quick Start
 

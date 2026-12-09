@@ -10,7 +10,7 @@
     "url": "https://github.com/ShaanAhamedM/CrashBuddy/issues"
   },
   "homepage": "https://github.com/ShaanAhamedM/CrashBuddy#readme",
-  "description": "Zero-config launch-day production crucible, serverless cage, chaos fuzzer, IDOR auditor, and MCP server for Next.js applications",
+  "description": "Zero-config launch-day production crucible, serverless cage, chaos fuzzer, IDOR auditor, and MCP server for web applications",
   "keywords": [
     "nextjs",
     "vercel",

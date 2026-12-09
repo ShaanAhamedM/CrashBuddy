@@ -171,7 +171,7 @@ export function createCli(): Command {
   program
     .name('crashbuddy')
     .description(
-      'Production-readiness auditing, load-testing, and browser chaos CLI for Vercel/Next.js apps',
+      'Launch-readiness auditing, load-testing, and chaos CLI for web apps on any stack',
     )
     .version(CRASHBUDDY_VERSION)
     .configureOutput(redactedOutputConfig);
@@ -202,9 +202,9 @@ export function createCli(): Command {
       'Optional running local or preview application URL (http:// or https://)',
       parseUrlOption,
     )
-    .option('--no-server', 'Skip starting the local Next.js production server')
+    .option('--no-server', 'Skip starting your app locally')
     .option('--force-build', 'Force a fresh next build before starting the server')
-    .option('-p, --port <number>', 'Explicit local port for the Next.js server', parsePortOption)
+    .option('-p, --port <number>', 'Explicit local port for your app', parsePortOption)
     .option(
       '--ignore-routes <paths>',
       'Comma-separated route paths or trailing prefixes (e.g., /api/reset,/api/internal/*) excluded from runtime probes',

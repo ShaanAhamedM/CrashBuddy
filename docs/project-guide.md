@@ -8,10 +8,10 @@ Last reviewed: 2026-12-08 (version 0.1.0).
 
 ## 1. What CrashBuddy is
 
-CrashBuddy is a command-line tool and an MCP server that **audits a Next.js app before launch**. You point it at a project folder. It then:
+CrashBuddy is a command-line tool and an MCP server that **audits a web app before launch**. It works on any stack it can start (Node, Python, PHP, Rails, Go, ASP.NET, Spring Boot, plain HTML); Next.js gets a few extra checks. You point it at a project folder. It then:
 
-1. **Reads your code** (without running it) to find routes, Server Actions, env var names and your proxy/middleware file.
-2. **Builds and starts your app** locally in production mode (`next build` and `next start`), inside a protective "Cage" (see section 7).
+1. **Reads your code** (without running it) to detect your stack and, for Next.js, find routes, Server Actions, env var names and your proxy/middleware file.
+2. **Starts your app** locally. Next.js is built and started in production mode (`next build` and `next start`) inside a protective "Cage" (see section 7). Other stacks are started with their usual command, or the one in `crashbuddy.json`.
 3. **Attacks your running app** with 48 checks (6 of them read any project folder, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
