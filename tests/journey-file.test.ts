@@ -156,6 +156,20 @@ describe('parseJourneyFile', () => {
     expect(messageOf({ accounts: badAccounts, journeys: [signUp] })).toContain(expected);
   });
 
+  it('reads how many visitors a journey should be replayed with', () => {
+    const step = { action: 'goto', path: '/' };
+    const file = parseJourneyFile({ journeys: [{ name: 'Busy', visitors: 8, steps: [step] }] });
+    expect(file.journeys[0]?.visitors).toBe(8);
+    expect(
+      parseJourneyFile({ journeys: [{ name: 'Calm', steps: [step] }] }).journeys[0],
+    ).not.toHaveProperty('visitors');
+    for (const bad of [1, 21, 2.5, '5']) {
+      expect(messageOf({ journeys: [{ name: 'X', visitors: bad, steps: [step] }] })).toContain(
+        '"visitors" must be a whole number between 2 and 20',
+      );
+    }
+  });
+
   it('enforces the size limits', () => {
     const many = Array.from({ length: MAX_JOURNEYS + 1 }, (_v, i) => ({
       name: `J${String(i)}`,

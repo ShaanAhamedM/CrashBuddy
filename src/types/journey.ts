@@ -19,6 +19,8 @@ export type JourneyStep =
 export interface Journey {
   readonly name: string;
   readonly steps: readonly JourneyStep[];
+  /** How many visitors replay this journey at the same time in the load check (2 to 20). */
+  readonly visitors?: number;
 }
 
 /**

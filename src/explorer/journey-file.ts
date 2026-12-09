@@ -19,6 +19,9 @@ export const MAX_STEPS_PER_JOURNEY = 40;
 export const MAX_ACCOUNTS = 10;
 export const MAX_ACCOUNT_FIELDS = 10;
 export const MAX_WAIT_MS = 5_000;
+export const MIN_VISITORS = 2;
+export const MAX_VISITORS = 20;
+export const DEFAULT_VISITORS = 5;
 
 const MAX_NAME_LENGTH = 80;
 const MAX_TEXT_LENGTH = 300;
@@ -196,6 +199,25 @@ function parseStep(
   }
 }
 
+function parseVisitors(journey: Json, where: string): number | undefined {
+  const visitors = journey['visitors'];
+  if (visitors === undefined) {
+    return undefined;
+  }
+  if (
+    typeof visitors !== 'number' ||
+    !Number.isInteger(visitors) ||
+    visitors < MIN_VISITORS ||
+    visitors > MAX_VISITORS
+  ) {
+    return fail(
+      where,
+      `"visitors" must be a whole number between ${String(MIN_VISITORS)} and ${String(MAX_VISITORS)}.`,
+    );
+  }
+  return visitors;
+}
+
 function parseJourney(
   raw: unknown,
   accounts: Readonly<Record<string, TestAccountTemplate>>,
@@ -205,7 +227,7 @@ function parseJourney(
   if (!isRecord(raw)) {
     return fail(`${label}: `, 'it must be an object with a "name" and "steps".');
   }
-  rejectUnknownKeys(raw, ['name', 'steps'], `${label}: `);
+  rejectUnknownKeys(raw, ['name', 'steps', 'visitors'], `${label}: `);
   const name = requireText(raw, 'name', `${label}: `, MAX_NAME_LENGTH);
   const where = `journey ${String(index + 1)} ("${name}"): `;
   const rawSteps = raw['steps'];
@@ -218,7 +240,8 @@ function parseJourney(
   const steps = rawSteps.map((step: unknown, stepIndex) =>
     parseStep(step, accounts, `${where}step ${String(stepIndex + 1)}: `),
   );
-  return { name, steps };
+  const visitors = parseVisitors(raw, where);
+  return { name, steps, ...(visitors !== undefined ? { visitors } : {}) };
 }
 
 /** Validates already-parsed JSON. Exported for tests; `loadJourneyFile` is the normal entry. */
