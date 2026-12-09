@@ -54,6 +54,7 @@ export interface HttpProbeResponse {
   readonly url: string;
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
+  readonly setCookies?: readonly string[];
   readonly bodyText: string;
   readonly bodyTruncated: boolean;
   readonly durationMs: number;
@@ -355,6 +356,7 @@ export async function probeHttp(req: HttpProbeRequest): Promise<HttpProbeRespons
       url: targetUrl.toString(),
       status: response.status,
       headers: collectLowercaseHeaders(response.headers),
+      setCookies: response.headers.getSetCookie(),
       bodyText: text,
       bodyTruncated: truncated,
       durationMs: elapsedMs(startedAt),

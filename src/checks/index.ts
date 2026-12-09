@@ -15,7 +15,10 @@ import { apiLoadStabilityCheck } from './load/api-load-stability.js';
 import { doubleSpendRaceCheck } from './load/double-spend-race.js';
 import { missingRateLimitCheck } from './load/missing-rate-limit.js';
 import { unboundedPayloadSizeCheck } from './load/unbounded-payload-size.js';
+import { cookieFlagsCheck } from './runtime/cookie-flags.js';
 import { corsAndHeadersCheck } from './runtime/cors-and-headers.js';
+import { debugPagesCheck } from './runtime/debug-pages.js';
+import { exposedFilesCheck } from './runtime/exposed-files.js';
 import { failOpenProxyBypassCheck } from './runtime/fail-open-proxy-bypass.js';
 import { malformedJsonStackLeakCheck } from './runtime/malformed-json-stack-leak.js';
 import { openAdminRoutesCheck } from './runtime/open-admin-routes.js';
@@ -55,6 +58,9 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   doubleSpendRaceCheck,
   missingRateLimitCheck,
   corsAndHeadersCheck,
+  exposedFilesCheck,
+  cookieFlagsCheck,
+  debugPagesCheck,
   malformedJsonStackLeakCheck,
   abruptTcpDisconnectCheck,
   parserAndRedosBombsCheck,
