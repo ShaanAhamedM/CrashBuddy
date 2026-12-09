@@ -1,6 +1,6 @@
 # Phase 4 design: the explorer ("use the site like a person")
 
-Status: in progress (started 2026-12-09).
+Status: in progress (started 2026-12-09). Build steps 1 to 3 are done (journeys file, fake data and safety rules, explorer engine and its three checks). Steps 4 to 6 remain.
 
 ## Goal
 Find the bugs a real visitor hits: dead links, buttons that throw errors, forms that crash on normal
