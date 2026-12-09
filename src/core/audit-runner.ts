@@ -38,6 +38,8 @@ export interface AuditRunOptions {
   readonly ignoreRoutes?: readonly string[];
   readonly onlyChecks?: readonly string[];
   readonly allowRemoteLoad?: boolean;
+  /** Lets checks send package names and versions to osv.dev. Off by default. */
+  readonly allowOnlineLookups?: boolean;
   readonly auth?: AuthConfig;
   readonly signal?: AbortSignal;
   readonly onLog?: (message: string) => void;
@@ -487,6 +489,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         : {}),
       ...(normalizedIgnoreRoutes.length > 0 ? { ignoredRoutes: normalizedIgnoreRoutes } : {}),
       ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+      ...(options.allowOnlineLookups === true ? { allowOnlineLookups: true } : {}),
       ...(!browserEnabled ? { skipBrowser: true } : {}),
       ...(browserSession !== undefined ? { browserSession } : {}),
       ...(options.auth !== undefined ? { auth: options.auth } : {}),

@@ -40,6 +40,7 @@ interface RunCommandOptions {
   readonly ignoreRoutes: readonly string[];
   readonly only: readonly string[];
   readonly allowRemoteLoad?: boolean;
+  readonly online?: boolean;
   readonly json?: boolean;
   readonly plain?: boolean;
   readonly report: ReportStyle;
@@ -224,6 +225,10 @@ export function createCli(): Command {
       '--allow-remote-load',
       'Allow load, concurrency, and large-payload checks against non-loopback URLs',
     )
+    .option(
+      '--online',
+      'Allow internet lookups: sends package names and versions (nothing else) to osv.dev to find known-vulnerable dependencies',
+    )
     .option('--no-browser', 'Skip headless Chromium browser and frontend chaos checks')
     .option('--no-cage', 'Disable the Serverless Production Cage preload agent and V8 heap limit')
     .option(
@@ -328,6 +333,7 @@ export function createCli(): Command {
             ...(options.ignoreRoutes.length > 0 ? { ignoreRoutes: options.ignoreRoutes } : {}),
             ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
             ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+            ...(options.online === true ? { allowOnlineLookups: true } : {}),
             ...(auth !== undefined ? { auth } : {}),
             onWarn: (message: string) => {
               const safeMsg = message
@@ -365,6 +371,7 @@ export function createCli(): Command {
             ...(options.url !== undefined ? { url: options.url } : {}),
             ...(options.port !== undefined ? { port: options.port } : {}),
             ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+            ...(options.online === true ? { online: true } : {}),
             noServer: !options.server,
             noBrowser: !options.browser,
             noCage: !options.cage,

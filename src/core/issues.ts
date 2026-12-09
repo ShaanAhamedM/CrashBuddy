@@ -121,6 +121,7 @@ export function buildIssues(
       ...(rerun.url !== undefined ? { url: rerun.url } : {}),
       ...(rerun.port !== undefined ? { port: rerun.port } : {}),
       ...(rerun.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+      ...(rerun.online === true ? { online: true } : {}),
       ...(rerun.noServer !== undefined ? { noServer: rerun.noServer } : {}),
       ...(rerun.noBrowser !== undefined ? { noBrowser: rerun.noBrowser } : {}),
       ...(rerun.noCage === true ? { noCage: true } : {}),

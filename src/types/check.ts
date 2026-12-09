@@ -35,6 +35,8 @@ export interface CheckContext {
   readonly ignoredRoutes?: readonly string[];
   /** Allows load, concurrency, and large-payload checks against non-loopback hosts. */
   readonly allowRemoteLoad?: boolean;
+  /** Lets checks look things up on the internet. Off unless the user passes --online. */
+  readonly allowOnlineLookups?: boolean;
   /** Skips headless Chromium browser and frontend chaos checks when true. */
   readonly skipBrowser?: boolean;
   /** Optional shared Chromium browser session reused across browser checks. */

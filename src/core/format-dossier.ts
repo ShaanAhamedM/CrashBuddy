@@ -23,6 +23,7 @@ export interface FixDossierRerunContext {
   readonly url?: string;
   readonly port?: number;
   readonly allowRemoteLoad?: boolean;
+  readonly online?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
   readonly noCage?: boolean;
@@ -240,6 +241,7 @@ export function formatTargetedRerunCommand(options: {
   readonly url?: string;
   readonly port?: number;
   readonly allowRemoteLoad?: boolean;
+  readonly online?: boolean;
   readonly forceBuild?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
@@ -279,6 +281,9 @@ export function formatTargetedRerunCommand(options: {
   }
   if (options.allowRemoteLoad === true) {
     parts.push('--allow-remote-load');
+  }
+  if (options.online === true) {
+    parts.push('--online');
   }
   if (options.noServer === true) {
     parts.push('--no-server');
@@ -419,6 +424,7 @@ export function formatFixDossier(
         ...(rerunContext.url !== undefined ? { url: rerunContext.url } : {}),
         ...(rerunContext.port !== undefined ? { port: rerunContext.port } : {}),
         ...(rerunContext.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
+        ...(rerunContext.online === true ? { online: true } : {}),
         ...(rerunContext.noServer !== undefined ? { noServer: rerunContext.noServer } : {}),
         ...(rerunContext.noBrowser !== undefined ? { noBrowser: rerunContext.noBrowser } : {}),
         ...(rerunContext.noCage === true ? { noCage: true } : {}),
