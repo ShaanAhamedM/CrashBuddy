@@ -1,6 +1,8 @@
 import type { BrowserSession } from '../checks/browser/launcher.js';
 import type { CageController } from '../harness/cage-controller.js';
 import type { ServerLogSpy } from '../harness/log-spy.js';
+import type { RestartOutcome } from '../harness/project-server.js';
+import type { ServiceHarness } from '../services/service-harness.js';
 import type { AuthConfig } from './auth.js';
 import type { DiscoveredProject } from './discovery.js';
 
@@ -38,6 +40,10 @@ export interface CheckContext {
   readonly browserSession?: BrowserSession;
   /** Optional authenticated user identities for cross-account IDOR and private cache checks. */
   readonly auth?: AuthConfig;
+  /** Stand-in services CrashBuddy started for the app, when the project listed any. */
+  readonly services?: ServiceHarness;
+  /** Stops the app CrashBuddy started and starts it again. Absent when CrashBuddy did not start it. */
+  readonly restartApp?: () => Promise<RestartOutcome>;
   /** Optional abort signal fired when an audit is cancelled or the host process shuts down. */
   readonly signal?: AbortSignal;
   /** Static Next.js project discovery metadata. */

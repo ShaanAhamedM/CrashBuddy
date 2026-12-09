@@ -4,11 +4,13 @@ import { readTextFile, type IssueSink } from '../discovery/fs-utils.js';
 import { findFreePort, assertPortAvailable } from '../harness/port.js';
 import { startProjectServer, type ProjectServerHandle } from '../harness/project-server.js';
 import { planStart } from '../harness/start-plan.js';
+import { startServices, type ServiceHarness } from '../services/service-harness.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import {
   DEFAULT_READY_PATH,
   DEFAULT_START_TIMEOUT_SECONDS,
   loadProjectConfig,
+  PROJECT_CONFIG_FILE_NAME,
 } from './project-config.js';
 import { isSignalAborted } from './abort.js';
 
@@ -16,6 +18,8 @@ export type GenericServerOutcome =
   | {
       readonly kind: 'started';
       readonly handle: ProjectServerHandle;
+      /** Stand-in services started for the app. The caller must stop them when the audit ends. */
+      readonly services?: ServiceHarness;
       readonly warnings: readonly string[];
     }
   /** Nothing to start: no stack was recognised and the project gave no start command. */
@@ -81,7 +85,9 @@ async function findNpmCli(): Promise<string | undefined> {
 export async function startGenericServer(
   options: GenericServerOptions,
 ): Promise<GenericServerOutcome> {
-  const { config, warnings } = await loadProjectConfig(options.targetPath);
+  const loaded = await loadProjectConfig(options.targetPath);
+  const { config } = loaded;
+  const warnings = [...loaded.warnings];
 
   if (
     config.start === undefined &&
@@ -114,16 +120,36 @@ export async function startGenericServer(
     return { kind: 'could-not-start', reason: planned.reason, warnings };
   }
 
+  const wantsServices = config.services !== undefined && config.services.length > 0;
+  if (wantsServices && planned.plan.kind === 'static') {
+    warnings.push(
+      `${PROJECT_CONFIG_FILE_NAME}: "services" were ignored because a plain HTML site has no app to connect them to.`,
+    );
+  }
+  // Stand-ins start first so their addresses are in the app's environment when it boots.
+  const services =
+    wantsServices && planned.plan.kind === 'process'
+      ? await startServices(config.services ?? [], { ...process.env, ...config.env })
+      : undefined;
+  if (services !== undefined) {
+    warnings.push(...services.notes);
+  }
+  const plan =
+    services !== undefined
+      ? { ...planned.plan, env: { ...planned.plan.env, ...services.env } }
+      : planned.plan;
+
   try {
     const handle = await startProjectServer({
       rootDir: options.targetPath,
-      plan: planned.plan,
+      plan,
       readyPath: config.readyPath ?? DEFAULT_READY_PATH,
       startupTimeoutMs: (config.startTimeoutSeconds ?? DEFAULT_START_TIMEOUT_SECONDS) * 1000,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
-    return { kind: 'started', handle, warnings };
+    return { kind: 'started', handle, ...(services !== undefined ? { services } : {}), warnings };
   } catch (error: unknown) {
+    await services?.stop();
     if (isSignalAborted(options.signal)) {
       throw error;
     }

@@ -10,6 +10,7 @@ import { DEFAULT_CAGE_MEMORY_MB, validateCageMemoryLimitMb } from '../harness/ca
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
 import { crawlSite } from '../harness/crawl.js';
 import type { ProjectServerHandle } from '../harness/project-server.js';
+import type { ServiceHarness } from '../services/service-harness.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../types/check.js';
@@ -305,6 +306,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
 
   let serverHandle: NextJsServerHandle | undefined;
   let projectServer: ProjectServerHandle | undefined;
+  let serviceHarness: ServiceHarness | undefined;
   let browserSession: BrowserSession | undefined;
   let cleanupFailed = false;
   let effectiveUrl: string | undefined = options.url?.trim();
@@ -386,6 +388,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
           warn(`${scrubWarning(note)}\n`);
         }
         projectServer = outcome.handle;
+        serviceHarness = outcome.services;
         effectiveUrl = projectServer.url;
         emit({
           type: 'stage',
@@ -479,6 +482,8 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       ...(!browserEnabled ? { skipBrowser: true } : {}),
       ...(browserSession !== undefined ? { browserSession } : {}),
       ...(options.auth !== undefined ? { auth: options.auth } : {}),
+      ...(serviceHarness !== undefined ? { services: serviceHarness } : {}),
+      ...(projectServer?.restart !== undefined ? { restartApp: projectServer.restart } : {}),
       ...(signal !== undefined ? { signal } : {}),
       discoveredRoutes: checkRoutes,
       discovery,
@@ -541,6 +546,16 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         const detail = stopError instanceof Error ? stopError.message : String(stopError);
         const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
         warn(`Warning: failed to stop local ${serverName} cleanly: ${safeDetail}\n`);
+        cleanupFailed = true;
+      }
+    }
+    if (serviceHarness !== undefined) {
+      try {
+        await serviceHarness.stop();
+      } catch (stopError: unknown) {
+        const detail = stopError instanceof Error ? stopError.message : String(stopError);
+        const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
+        warn(`Warning: failed to stop the stand-in services cleanly: ${safeDetail}\n`);
         cleanupFailed = true;
       }
     }
