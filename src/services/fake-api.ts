@@ -15,6 +15,10 @@ export const FAKE_API_FAULTS: readonly FakeApiFault[] = [
   'hang',
 ];
 
+export function isFakeApiFault(name: string): name is FakeApiFault {
+  return FAKE_API_FAULTS.some((fault) => fault === name);
+}
+
 /** How long the `slow` fault waits before answering. */
 export const SLOW_FAULT_DELAY_MS = 8_000;
 

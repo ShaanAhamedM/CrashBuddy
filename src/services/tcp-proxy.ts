@@ -5,6 +5,10 @@ export type ProxyFault = 'down' | 'slow';
 
 export const PROXY_FAULTS: readonly ProxyFault[] = ['down', 'slow'];
 
+export function isProxyFault(name: string): name is ProxyFault {
+  return PROXY_FAULTS.some((fault) => fault === name);
+}
+
 /** How long the `slow` fault holds back everything that passes through. */
 export const PROXY_SLOW_DELAY_MS = 3_000;
 
