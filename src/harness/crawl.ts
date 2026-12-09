@@ -1,5 +1,6 @@
 import { isLoopbackHostname } from '../checks/load/local-guard.js';
 import { isRouteIgnored } from '../checks/route-filter.js';
+import { isRiskyPath } from './risky-actions.js';
 
 const MAX_PAGES = 25;
 const MAX_DEPTH = 2;
@@ -11,10 +12,6 @@ const TOTAL_TIMEOUT_MS = 20_000;
 
 const ASSET_EXTENSION_RE =
   /\.(?:css|js|mjs|map|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|eot|pdf|zip|gz|mp[34]|webm|json|xml|txt)$/i;
-
-/** Links that change something just by being visited (log out, delete). The crawl never follows them. */
-const RISKY_PATH_RE =
-  /(?:^|[/_-])(?:log-?out|sign-?out|delete|remove|destroy|unsubscribe|reset|clear)(?:[/_.-]|$)/i;
 
 const LINK_RE = /<(?:a|area)\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
 const FORM_RE = /<form\b[^>]*?\baction\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
@@ -47,7 +44,7 @@ function toSafePath(raw: string, base: URL): string | undefined {
   if (path.length > MAX_PATH_LENGTH || !/^[\x21-\x7e]+$/.test(path) || !path.startsWith('/')) {
     return undefined;
   }
-  if (ASSET_EXTENSION_RE.test(path) || RISKY_PATH_RE.test(path)) {
+  if (ASSET_EXTENSION_RE.test(path) || isRiskyPath(path)) {
     return undefined;
   }
   return path;
