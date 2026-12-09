@@ -1,6 +1,7 @@
 import { throwIfAborted } from '../../core/abort.js';
 import { createUniqueToken } from '../../explorer/placeholders.js';
 import { runJourney } from '../../explorer/journey-runner.js';
+import { summarizeProblems } from '../../explorer/problem-watch.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { withIsolatedPage } from '../browser/launcher.js';
 import { elapsedMs } from '../http-probe.js';
@@ -38,12 +39,17 @@ export const journeysCheck: CheckPlugin = {
         }),
       );
       if (!outcome.ok) {
+        const seen =
+          outcome.problems.length > 0
+            ? ` The app reported: ${summarizeProblems(outcome.problems)}.`
+            : '';
         failures.push(
-          `"${journey.name}" failed at step ${String(outcome.failedStep)} (${outcome.stepLabel}): ${outcome.reason}`,
+          `"${journey.name}" failed at step ${String(outcome.failedStep)} (${outcome.stepLabel}): ${outcome.reason}${seen}`,
         );
       } else if (outcome.problems.length > 0) {
-        const shown = outcome.problems.map((problem) => problem.detail).join('; ');
-        warnings.push(`"${journey.name}" worked, but the app reported: ${shown}`);
+        warnings.push(
+          `"${journey.name}" worked, but the app reported: ${summarizeProblems(outcome.problems)}`,
+        );
       }
     }
 

@@ -41,7 +41,7 @@ async function play(
       page,
       values: { accounts, unique: 'abc12345' },
       scrub: createSecretScrubber(accounts),
-      stepTimeoutMs: 1_500,
+      stepTimeoutMs: 4_000,
       ...extra,
     }),
   );

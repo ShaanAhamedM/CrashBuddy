@@ -15,6 +15,7 @@ import { brokenLinksCheck } from './explorer/broken-links.js';
 import { clickErrorsCheck } from './explorer/click-errors.js';
 import { formSubmissionCheck } from './explorer/form-submission.js';
 import { journeysCheck } from './explorer/journeys.js';
+import { journeysUnderLoadCheck } from './explorer/journeys-under-load.js';
 import { apiLoadStabilityCheck } from './load/api-load-stability.js';
 import { doubleSpendRaceCheck } from './load/double-spend-race.js';
 import { missingRateLimitCheck } from './load/missing-rate-limit.js';
@@ -83,6 +84,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   clickErrorsCheck,
   formSubmissionCheck,
   journeysCheck,
+  journeysUnderLoadCheck,
 ];
 
 /** Registers all built-in CrashBuddy check plugins on the given registry. */
