@@ -20,6 +20,7 @@ import { redactAuthSecretsFromText, redactHeaderSummary } from './auth-config.js
 import { formatDiscoveryOneLiner, formatDiscoverySummary } from './format-discovery.js';
 import { shouldFailCiGate } from './format-report.js';
 import type { AuditProgressEvent, AuditProgressListener } from './progress-events.js';
+import { loadProjectRules } from '../rules/project-rules.js';
 import { CheckRegistry } from './registry.js';
 import { runDiscoverySafely } from './run-discovery.js';
 import { startGenericServer } from './start-generic-server.js';
@@ -235,13 +236,6 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
   const normalizedIgnoreRoutes =
     options.ignoreRoutes !== undefined ? parseIgnoreRoutesOption(options.ignoreRoutes) : [];
 
-  const allPlugins = options.plugins ?? DEFAULT_CHECK_PLUGINS;
-  const selectedPlugins = selectCheckPlugins(allPlugins, options.onlyChecks);
-  const registry = new CheckRegistry();
-  for (const plugin of selectedPlugins) {
-    registry.register(plugin);
-  }
-
   const log = options.onLog;
   const warn =
     options.onWarn ??
@@ -266,6 +260,20 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
   };
 
   const targetPath = await validateTargetDirectory(options.targetDir);
+
+  // A project can add its own checks in crashbuddy.rules.json. Tests that pass their own plugin
+  // list get exactly that list.
+  const projectRules =
+    options.plugins === undefined ? await loadProjectRules(targetPath) : { plugins: [], warnings: [] };
+  for (const problem of projectRules.warnings) {
+    warn(`Warning: ${problem}\n`);
+  }
+  const allPlugins = options.plugins ?? [...DEFAULT_CHECK_PLUGINS, ...projectRules.plugins];
+  const selectedPlugins = selectCheckPlugins(allPlugins, options.onlyChecks);
+  const registry = new CheckRegistry();
+  for (const plugin of selectedPlugins) {
+    registry.register(plugin);
+  }
 
   throwIfAuditAborted(signal);
 

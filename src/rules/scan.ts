@@ -242,22 +242,29 @@ export async function runRuleScan(
   return { hits, filesRead, partial: summary.partial };
 }
 
-const scanCache = new WeakMap<object, Promise<RuleScan>>();
+const scanCache = new WeakMap<object, WeakMap<readonly CompiledRule[], Promise<RuleScan>>>();
 
 /**
  * The rule scan for this audit. The first rule check to ask runs it, and the others share the
  * answer, so the project is read once however many rules there are.
  */
 export function getRuleScan(ctx: CheckContext, rules: readonly CompiledRule[]): Promise<RuleScan> {
-  const cached = scanCache.get(ctx.discovery);
+  // One scan per rule list: the built-in rules and a project's own rules are separate lists.
+  let perList = scanCache.get(ctx.discovery);
+  if (perList === undefined) {
+    perList = new WeakMap();
+    scanCache.set(ctx.discovery, perList);
+  }
+  const cached = perList.get(rules);
   if (cached !== undefined) {
     return cached;
   }
   const started = runRuleScan(ctx, rules);
-  scanCache.set(ctx.discovery, started);
+  perList.set(rules, started);
   // A cancelled or failed scan must not poison the next audit of the same discovery object.
+  const lists = perList;
   started.catch(() => {
-    scanCache.delete(ctx.discovery);
+    lists.delete(rules);
   });
   return started;
 }

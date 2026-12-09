@@ -42,7 +42,7 @@ function checkText(rule: Rule, name: string, value: string, maxLength: number): 
 }
 
 /** Checks one rule and turns its patterns into regular expressions. Throws when it is not valid. */
-export function compileRule(rule: Rule): CompiledRule {
+export function compileRule(rule: Rule, options: { requireExamples?: boolean } = {}): CompiledRule {
   if (!ID_RE.test(rule.id)) {
     fail(rule, 'id must be lower-case words joined by dashes');
   }
@@ -71,7 +71,10 @@ export function compileRule(rule: Rule): CompiledRule {
   if (rule.window !== undefined && rule.window > 0 && rule.unless === undefined) {
     fail(rule, 'window only makes sense together with unless');
   }
-  if (rule.examples.bad.length === 0 || rule.examples.good.length === 0) {
+  if (
+    options.requireExamples !== false &&
+    (rule.examples.bad.length === 0 || rule.examples.good.length === 0)
+  ) {
     fail(rule, 'examples need at least one bad and one good snippet');
   }
 
