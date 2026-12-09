@@ -30,7 +30,7 @@ import {
   type FixDossierRerunContext,
 } from '../core/format-dossier.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
-import { CRASHTEST_VERSION } from '../core/version.js';
+import { CRASHBUDDY_VERSION } from '../core/version.js';
 import { hasControlChar } from '../core/text-guards.js';
 import { discoverNextJsProject } from '../discovery/nextjs.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
@@ -39,9 +39,9 @@ import type { DiscoveredProject } from '../types/discovery.js';
 
 const MCP_SHUTDOWN_DRAIN_TIMEOUT_MS = 3_000;
 
-const CRASHTEST_TOOLS: readonly Tool[] = [
+const CRASHBUDDY_TOOLS: readonly Tool[] = [
   {
-    name: 'crashtest_discover',
+    name: 'crashbuddy_discover',
     description:
       'Discover routes, API endpoints, HTTP methods, Server Actions, proxy/middleware, and env variable key names (never secret values) in a Next.js repository.',
     inputSchema: {
@@ -57,8 +57,8 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
     },
   },
   {
-    name: 'crashtest_list_checks',
-    description: 'List all registered CrashTest audit check IDs, names, categories, and descriptions.',
+    name: 'crashbuddy_list_checks',
+    description: 'List all registered CrashBuddy audit check IDs, names, categories, and descriptions.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -66,9 +66,9 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
     },
   },
   {
-    name: 'crashtest_audit',
+    name: 'crashbuddy_audit',
     description:
-      'Run CrashTest security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashTest skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code. Pass authConfigPath (relative paths are resolved against targetDir) to run authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
+      'Run CrashBuddy security, load (loopback-only), chaos, and browser audits against a Next.js project and return structured JSON findings plus a Markdown Fix Dossier. Because CrashBuddy skips "next build" when .next/BUILD_ID already exists, always pass forceBuild: true when re-running after editing code. Pass authConfigPath (relative paths are resolved against targetDir) to run authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,7 +97,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
         forceBuild: {
           type: 'boolean',
           description:
-            'Force a fresh Next.js production build before launching. CrashTest skips "next build" when .next/BUILD_ID already exists, so you must set forceBuild: true after editing code to audit your changes (not needed for static-only checks).',
+            'Force a fresh Next.js production build before launching. CrashBuddy skips "next build" when .next/BUILD_ID already exists, so you must set forceBuild: true after editing code to audit your changes (not needed for static-only checks).',
         },
         url: {
           type: 'string',
@@ -114,9 +114,9 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
     },
   },
   {
-    name: 'crashtest_verify_check',
+    name: 'crashbuddy_verify_check',
     description:
-      'Re-run a single CrashTest check ID against a target directory to verify a fix and return structured JSON plus a Markdown Fix Dossier. Pass forceBuild: true after editing code so Next.js rebuilds instead of auditing a stale .next build; for checks that require a running server, forceBuild defaults to true automatically unless forceBuild: false is explicitly set. Pass authConfigPath (relative paths are resolved against targetDir) to verify authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
+      'Re-run a single CrashBuddy check ID against a target directory to verify a fix and return structured JSON plus a Markdown Fix Dossier. Pass forceBuild: true after editing code so Next.js rebuilds instead of auditing a stale .next build; for checks that require a running server, forceBuild defaults to true automatically unless forceBuild: false is explicitly set. Pass authConfigPath (relative paths are resolved against targetDir) to verify authenticated checks such as auth/idor-cross-account and auth/private-cache-headers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -126,7 +126,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
         },
         checkId: {
           type: 'string',
-          description: 'Exact CrashTest check ID to run (e.g., "config/leaked-client-secrets").',
+          description: 'Exact CrashBuddy check ID to run (e.g., "config/leaked-client-secrets").',
         },
         ignoreRoutes: {
           type: 'array',
@@ -158,7 +158,7 @@ const CRASHTEST_TOOLS: readonly Tool[] = [
   },
 ];
 
-export interface CrashTestMcpServerHooks {
+export interface CrashBuddyMcpServerHooks {
   readonly onRequestStart?: () => void;
   readonly onRequestEnd?: () => void;
   readonly runAuditImpl?: (options: AuditRunOptions) => Promise<AuditRunResult>;
@@ -172,8 +172,8 @@ function scrubMcpText(text: string, auth?: AuthConfig): string {
 }
 
 /**
- * Abort-aware FIFO serialization queue ensuring concurrent `crashtest_audit` /
- * `crashtest_verify_check` calls never race over `.next/` builds, local server ports,
+ * Abort-aware FIFO serialization queue ensuring concurrent `crashbuddy_audit` /
+ * `crashbuddy_verify_check` calls never race over `.next/` builds, local server ports,
  * or duplicate Chromium processes.
  */
 class AuditExecutionQueue {
@@ -358,11 +358,11 @@ function readOptionalStringArray(
 
 function parseDiscoverArgs(rawArgs: unknown): { readonly targetDir: string } {
   if (!isPlainObject(rawArgs)) {
-    throw new Error('Arguments for "crashtest_discover" must be a JSON object.');
+    throw new Error('Arguments for "crashbuddy_discover" must be a JSON object.');
   }
-  assertAllowedKeys(rawArgs, new Set(['targetDir']), 'crashtest_discover');
+  assertAllowedKeys(rawArgs, new Set(['targetDir']), 'crashbuddy_discover');
   return {
-    targetDir: readRequiredString(rawArgs, 'targetDir', 'crashtest_discover'),
+    targetDir: readRequiredString(rawArgs, 'targetDir', 'crashbuddy_discover'),
   };
 }
 
@@ -371,9 +371,9 @@ function parseListChecksArgs(rawArgs: unknown): void {
     return;
   }
   if (!isPlainObject(rawArgs)) {
-    throw new Error('Arguments for "crashtest_list_checks" must be an empty JSON object.');
+    throw new Error('Arguments for "crashbuddy_list_checks" must be an empty JSON object.');
   }
-  assertAllowedKeys(rawArgs, new Set<string>(), 'crashtest_list_checks');
+  assertAllowedKeys(rawArgs, new Set<string>(), 'crashbuddy_list_checks');
 }
 
 interface ParsedAuditArgs {
@@ -389,7 +389,7 @@ interface ParsedAuditArgs {
 
 function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
   if (!isPlainObject(rawArgs)) {
-    throw new Error('Arguments for "crashtest_audit" must be a JSON object.');
+    throw new Error('Arguments for "crashbuddy_audit" must be a JSON object.');
   }
   assertAllowedKeys(
     rawArgs,
@@ -403,32 +403,32 @@ function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
       'url',
       'authConfigPath',
     ]),
-    'crashtest_audit',
+    'crashbuddy_audit',
   );
 
-  const targetDir = readRequiredString(rawArgs, 'targetDir', 'crashtest_audit');
-  const rawOnlyChecks = readOptionalStringArray(rawArgs, 'onlyChecks', 'crashtest_audit');
+  const targetDir = readRequiredString(rawArgs, 'targetDir', 'crashbuddy_audit');
+  const rawOnlyChecks = readOptionalStringArray(rawArgs, 'onlyChecks', 'crashbuddy_audit');
   let onlyChecks: readonly string[] | undefined;
   if (rawOnlyChecks !== undefined) {
     if (rawOnlyChecks.length === 0) {
       throw new Error(
-        'Optional argument "onlyChecks" for tool "crashtest_audit" must contain at least one check ID when provided.',
+        'Optional argument "onlyChecks" for tool "crashbuddy_audit" must contain at least one check ID when provided.',
       );
     }
     onlyChecks = parseOnlyCheckIds(rawOnlyChecks);
     selectCheckPlugins(DEFAULT_CHECK_PLUGINS, onlyChecks);
   }
-  const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashtest_audit');
+  const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashbuddy_audit');
   const ignoreRoutes =
     rawIgnoreRoutes !== undefined ? parseIgnoreRoutesOption(rawIgnoreRoutes) : undefined;
-  const noServer = readOptionalBoolean(rawArgs, 'noServer', 'crashtest_audit');
-  const noBrowser = readOptionalBoolean(rawArgs, 'noBrowser', 'crashtest_audit');
-  const forceBuild = readOptionalBoolean(rawArgs, 'forceBuild', 'crashtest_audit');
-  const url = readOptionalString(rawArgs, 'url', 'crashtest_audit');
+  const noServer = readOptionalBoolean(rawArgs, 'noServer', 'crashbuddy_audit');
+  const noBrowser = readOptionalBoolean(rawArgs, 'noBrowser', 'crashbuddy_audit');
+  const forceBuild = readOptionalBoolean(rawArgs, 'forceBuild', 'crashbuddy_audit');
+  const url = readOptionalString(rawArgs, 'url', 'crashbuddy_audit');
   if (url !== undefined) {
     parseHttpBaseUrl(url);
   }
-  const authConfigPath = readOptionalString(rawArgs, 'authConfigPath', 'crashtest_audit');
+  const authConfigPath = readOptionalString(rawArgs, 'authConfigPath', 'crashbuddy_audit');
 
   return {
     targetDir,
@@ -454,7 +454,7 @@ interface ParsedVerifyArgs {
 
 function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
   if (!isPlainObject(rawArgs)) {
-    throw new Error('Arguments for "crashtest_verify_check" must be a JSON object.');
+    throw new Error('Arguments for "crashbuddy_verify_check" must be a JSON object.');
   }
   assertAllowedKeys(
     rawArgs,
@@ -467,25 +467,25 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
       'forceBuild',
       'authConfigPath',
     ]),
-    'crashtest_verify_check',
+    'crashbuddy_verify_check',
   );
 
-  const targetDir = readRequiredString(rawArgs, 'targetDir', 'crashtest_verify_check');
-  const rawCheckId = readRequiredString(rawArgs, 'checkId', 'crashtest_verify_check');
+  const targetDir = readRequiredString(rawArgs, 'targetDir', 'crashbuddy_verify_check');
+  const rawCheckId = readRequiredString(rawArgs, 'checkId', 'crashbuddy_verify_check');
   if (rawCheckId.includes(',') || /\s/.test(rawCheckId)) {
     throw new Error(
-      'Argument "checkId" for tool "crashtest_verify_check" must be a single exact check ID without commas or whitespace.',
+      'Argument "checkId" for tool "crashbuddy_verify_check" must be a single exact check ID without commas or whitespace.',
     );
   }
   selectCheckPlugins(DEFAULT_CHECK_PLUGINS, [rawCheckId]);
 
-  const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashtest_verify_check');
+  const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashbuddy_verify_check');
   const ignoreRoutes =
     rawIgnoreRoutes !== undefined ? parseIgnoreRoutesOption(rawIgnoreRoutes) : undefined;
-  const noServer = readOptionalBoolean(rawArgs, 'noServer', 'crashtest_verify_check');
-  const noBrowser = readOptionalBoolean(rawArgs, 'noBrowser', 'crashtest_verify_check');
-  const forceBuild = readOptionalBoolean(rawArgs, 'forceBuild', 'crashtest_verify_check');
-  const authConfigPath = readOptionalString(rawArgs, 'authConfigPath', 'crashtest_verify_check');
+  const noServer = readOptionalBoolean(rawArgs, 'noServer', 'crashbuddy_verify_check');
+  const noBrowser = readOptionalBoolean(rawArgs, 'noBrowser', 'crashbuddy_verify_check');
+  const forceBuild = readOptionalBoolean(rawArgs, 'forceBuild', 'crashbuddy_verify_check');
+  const authConfigPath = readOptionalString(rawArgs, 'authConfigPath', 'crashbuddy_verify_check');
 
   return {
     targetDir,
@@ -680,7 +680,7 @@ async function handleToolCall(
   rawArgs: unknown,
   execCtx: ToolExecutionContext,
 ): Promise<CallToolResult> {
-  if (name === 'crashtest_discover') {
+  if (name === 'crashbuddy_discover') {
     const { targetDir } = parseDiscoverArgs(rawArgs);
     const resolvedDir = await validateTargetDirectory(targetDir);
     const discovery = await discoverNextJsProject(resolvedDir);
@@ -690,7 +690,7 @@ async function handleToolCall(
     };
   }
 
-  if (name === 'crashtest_list_checks') {
+  if (name === 'crashbuddy_list_checks') {
     parseListChecksArgs(rawArgs);
     const catalog = getRegisteredCheckCatalog();
     return {
@@ -698,12 +698,12 @@ async function handleToolCall(
     };
   }
 
-  if (name === 'crashtest_audit') {
+  if (name === 'crashbuddy_audit') {
     const args = parseAuditArgs(rawArgs);
     return executeMcpAuditTool(args, execCtx);
   }
 
-  if (name === 'crashtest_verify_check') {
+  if (name === 'crashbuddy_verify_check') {
     const args = parseVerifyCheckArgs(rawArgs);
     const effectiveForceBuild =
       args.forceBuild ?? (args.noServer !== true && checkRequiresServer(args.checkId));
@@ -722,14 +722,14 @@ async function handleToolCall(
     );
   }
 
-  throw new Error(`Unknown CrashTest MCP tool "${sanitizeForTerminal(name)}".`);
+  throw new Error(`Unknown CrashBuddy MCP tool "${sanitizeForTerminal(name)}".`);
 }
 
 /**
- * Creates a configured CrashTest MCP Server instance with FIFO audit serialization and
+ * Creates a configured CrashBuddy MCP Server instance with FIFO audit serialization and
  * disconnect/cancellation abort propagation to guarantee zero orphaned child processes.
  */
-export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Server {
+export function createCrashBuddyMcpServer(hooks?: CrashBuddyMcpServerHooks): Server {
   const shutdownController = new AbortController();
   const auditQueue = new AuditExecutionQueue();
   const activeAuditTasks = new Set<Promise<unknown>>();
@@ -749,15 +749,15 @@ export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Serve
 
   const server = new Server(
     {
-      name: 'crashtest',
-      version: CRASHTEST_VERSION,
+      name: 'crashbuddy',
+      version: CRASHBUDDY_VERSION,
     },
     {
       capabilities: {
         tools: {},
       },
       instructions:
-        'When fixing issues and re-testing with CrashTest, pass forceBuild: true to crashtest_audit (and crashtest_verify_check for server-dependent checks) after editing code so Next.js rebuilds instead of reusing a stale .next build. Static source-file checks (requiresServer: false in crashtest_list_checks) do not require a rebuild.',
+        'When fixing issues and re-testing with CrashBuddy, pass forceBuild: true to crashbuddy_audit (and crashbuddy_verify_check for server-dependent checks) after editing code so Next.js rebuilds instead of reusing a stale .next build. Static source-file checks (requiresServer: false in crashbuddy_list_checks) do not require a rebuild.',
     },
   );
 
@@ -786,7 +786,7 @@ export function createCrashTestMcpServer(hooks?: CrashTestMcpServerHooks): Serve
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     hooks?.onRequestStart?.();
     try {
-      return { tools: [...CRASHTEST_TOOLS] };
+      return { tools: [...CRASHBUDDY_TOOLS] };
     } finally {
       hooks?.onRequestEnd?.();
     }
@@ -911,7 +911,7 @@ export function installStdioStdoutGuard(
 }
 
 /**
- * Starts the local CrashTest MCP server over stdio. Reserving raw fd 1 exclusively for
+ * Starts the local CrashBuddy MCP server over stdio. Reserving raw fd 1 exclusively for
  * `StdioServerTransport` via a dedicated Writable stream guarantees that neither `console.*`
  * nor accidental `process.stdout.write` calls can ever corrupt JSON-RPC framing.
  */
@@ -927,7 +927,7 @@ export async function runStdioMcpServer(): Promise<void> {
     resolveDone = res;
   });
 
-  const server = createCrashTestMcpServer({
+  const server = createCrashBuddyMcpServer({
     onRequestStart: () => {
       activeRequests += 1;
     },

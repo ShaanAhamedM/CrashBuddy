@@ -10,7 +10,7 @@ function formatThrownError(error: unknown): string {
   return `Non-Error value thrown: ${String(error)}`;
 }
 
-const CHECK_ABORT_MESSAGE = 'CrashTest check execution aborted.';
+const CHECK_ABORT_MESSAGE = 'CrashBuddy check execution aborted.';
 
 export class CheckRegistry {
   private readonly plugins = new Map<string, CheckPlugin>();

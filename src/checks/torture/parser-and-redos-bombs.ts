@@ -23,10 +23,10 @@ const MUTABLE_METHODS = ['POST', 'PUT', 'PATCH'] as const;
 const SEARCH_GET_KEYWORD_RE =
   /(?:search|filter|query|lookup|find|match|validate|check|notes|users|items|products)/i;
 
-const NULL_UNICODE_STRING = 'crashtest\u0000null\u202Ertl\u{1F680}';
+const NULL_UNICODE_STRING = 'crashbuddy\u0000null\u202Ertl\u{1F680}';
 const REDOS_REPEAT_STRING = `${'a'.repeat(25_000)}!`;
 const REDOS_EMAIL_STRING = `a@${'a.'.repeat(2_000)}!`;
-const PROTO_CANARY_MARKER = 'crashtestPolluted';
+const PROTO_CANARY_MARKER = 'crashbuddyPolluted';
 
 interface MutableBombTarget {
   readonly method: string;
@@ -113,7 +113,7 @@ function buildNullUnicodeJsonBody(): string {
 
 /**
  * Constructs a raw JSON string preserving literal `__proto__` and `constructor` keys
- * alongside a nested JSON object without ever mutating CrashTest's own `Object.prototype`.
+ * alongside a nested JSON object without ever mutating CrashBuddy's own `Object.prototype`.
  */
 export function buildDeepProtoJsonBomb(depth: number = JSON_NESTING_DEPTH): string {
   if (!Number.isSafeInteger(depth) || depth < 1 || depth > MAX_JSON_NESTING_DEPTH) {
@@ -302,8 +302,8 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
     const deepProtoBody = buildDeepProtoJsonBomb(JSON_NESTING_DEPTH);
     const redosBodies = buildRedosJsonBodies();
     const cleanFollowUpBody = JSON.stringify({
-      probe: 'crashtest-clean-followup',
-      query: 'crashtest',
+      probe: 'crashbuddy-clean-followup',
+      query: 'crashbuddy',
       email: 'user@example.com',
     });
 
@@ -527,7 +527,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
 
       const cleanGetBefore = await readCleanProbe({
         method: 'GET',
-        path: `${getPath}?q=crashtest&email=user%40example.com&search=crashtest`,
+        path: `${getPath}?q=crashbuddy&email=user%40example.com&search=crashbuddy`,
       });
       if (cleanGetBefore.ok && cleanGetBefore.status >= 500) {
         brokenBaselines.push(`${targetLabel} (HTTP ${cleanGetBefore.status} on a clean request)`);
@@ -547,7 +547,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
       try {
         const baseline = await measureWarmBaselineMs({
           method: 'GET',
-          path: `${getPath}?q=crashtest&email=user%40example.com&search=crashtest`,
+          path: `${getPath}?q=crashbuddy&email=user%40example.com&search=crashbuddy`,
         });
         baselineDurationMs = baseline.durationMs;
       } catch (baselineErr: unknown) {

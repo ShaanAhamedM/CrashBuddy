@@ -16,8 +16,8 @@ import { requireLoadTargetUrl } from './local-guard.js';
 const CHECK_ID = 'concurrency/double-spend-race';
 const DEFAULT_CONCURRENCY = 10;
 const GENERIC_PROBE_AMOUNT = 25;
-export const DOUBLE_SPEND_PROBE_CODE = 'CRASHTEST-DS-COUPON-1';
-const DOUBLE_SPEND_PROBE_USER = 'crashtest-user-1';
+export const DOUBLE_SPEND_PROBE_CODE = 'CRASHBUDDY-DS-COUPON-1';
+const DOUBLE_SPEND_PROBE_USER = 'crashbuddy-user-1';
 
 const TRANSACTIONAL_SEGMENT_RE =
   /(?:^|[-_])(?:redeem|checkout|claim|coupon|transfer|withdraw|purchase|spend|credit)(?:$|[-_])/i;

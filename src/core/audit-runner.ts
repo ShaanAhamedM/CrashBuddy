@@ -55,7 +55,7 @@ export interface AuditRunResult {
   readonly durationMs: number;
 }
 
-const AUDIT_ABORT_MESSAGE = 'CrashTest audit aborted.';
+const AUDIT_ABORT_MESSAGE = 'CrashBuddy audit aborted.';
 
 function throwIfAuditAborted(signal: AbortSignal | undefined): void {
   throwIfAborted(signal, AUDIT_ABORT_MESSAGE);
@@ -124,7 +124,7 @@ export function parseOnlyCheckIds(rawValues: readonly string[]): readonly string
 
   if (parsed.length === 0) {
     throw new Error(
-      '--only requires at least one non-empty check ID. Run "crashtest list" to see available checks.',
+      '--only requires at least one non-empty check ID. Run "crashbuddy list" to see available checks.',
     );
   }
 
@@ -146,7 +146,7 @@ export function selectCheckPlugins(
   const unknownIds = onlyCheckIds.filter((id) => !knownIds.has(id));
   if (unknownIds.length > 0) {
     throw new Error(
-      `Unknown check ID(s): ${unknownIds.map((id) => sanitizeForTerminal(id)).join(', ')}. Run "crashtest list" to see available check IDs.`,
+      `Unknown check ID(s): ${unknownIds.map((id) => sanitizeForTerminal(id)).join(', ')}. Run "crashbuddy list" to see available check IDs.`,
     );
   }
 
@@ -200,7 +200,7 @@ function formatAuthContextBanner(auth: AuthConfig): string {
 }
 
 /**
- * Executes the complete CrashTest audit lifecycle (discovery -> server harness -> browser session -> checks -> cleanup).
+ * Executes the complete CrashBuddy audit lifecycle (discovery -> server harness -> browser session -> checks -> cleanup).
  */
 export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult> {
   const startedAt = performance.now();

@@ -612,7 +612,7 @@ describe('Step 4A checks integration against test-fixtures/victim-app', () => {
         expect(leakedSecrets.severity).toBe('critical');
         expect(leakedSecrets.evidence).toContain('NEXT_PUBLIC_STRIPE_SECRET_KEY');
         expect(leakedSecrets.evidence).toContain('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY');
-        expect(JSON.stringify(results)).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+        expect(JSON.stringify(results)).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
         // Bug 11: Bad CORS & Missing Security Headers
         const corsHeaders = findResult(results, 'config/cors-and-headers');

@@ -168,14 +168,14 @@ function isAbortError(error: unknown, signal: AbortSignal | undefined): boolean 
 function createSyntheticChaosResponse(status: 429 | 503): Response {
   const body =
     status === 503
-      ? JSON.stringify({ error: 'CrashTest injected synthetic upstream 503 Service Unavailable' })
-      : JSON.stringify({ error: 'CrashTest injected synthetic upstream 429 Too Many Requests' });
+      ? JSON.stringify({ error: 'CrashBuddy injected synthetic upstream 503 Service Unavailable' })
+      : JSON.stringify({ error: 'CrashBuddy injected synthetic upstream 429 Too Many Requests' });
   return new Response(body, {
     status,
     statusText: status === 503 ? 'Service Unavailable' : 'Too Many Requests',
     headers: {
       'content-type': 'application/json',
-      'x-crashtest-chaos': `status-${status}`,
+      'x-crashbuddy-chaos': `status-${status}`,
     },
   });
 }
@@ -271,7 +271,7 @@ export function createControlStateReader(
       if (!reportedUnexpectedError) {
         reportedUnexpectedError = true;
         const msg = readError instanceof Error ? readError.message : String(readError);
-        process.stderr.write(`CrashTest cage control read warning: ${msg}\n`);
+        process.stderr.write(`CrashBuddy cage control read warning: ${msg}\n`);
       }
       return { mode: 'passthrough' };
     }
@@ -351,7 +351,7 @@ export function patchGlobalFetch(
   readControlState: () => CageControlState,
   emitTelemetry: TelemetryEmitter,
 ): void {
-  globalThis.fetch = async function crashtestCageFetch(
+  globalThis.fetch = async function crashbuddyCageFetch(
     input: Parameters<typeof fetch>[0],
     init?: Parameters<typeof fetch>[1],
   ): Promise<Response> {
@@ -581,8 +581,8 @@ function normalizeNodeRequestOptions(
 function createSyntheticIncomingMessage(status: 429 | 503): IncomingMessage {
   const payload =
     status === 503
-      ? '{"error":"CrashTest injected synthetic upstream 503 Service Unavailable"}'
-      : '{"error":"CrashTest injected synthetic upstream 429 Too Many Requests"}';
+      ? '{"error":"CrashBuddy injected synthetic upstream 503 Service Unavailable"}'
+      : '{"error":"CrashBuddy injected synthetic upstream 429 Too Many Requests"}';
   const statusMessage = status === 503 ? 'Service Unavailable' : 'Too Many Requests';
   const chaosTag = `status-${status}`;
 
@@ -601,9 +601,9 @@ function createSyntheticIncomingMessage(status: 429 | 503): IncomingMessage {
     statusMessage,
     headers: {
       'content-type': 'application/json',
-      'x-crashtest-chaos': chaosTag,
+      'x-crashbuddy-chaos': chaosTag,
     },
-    rawHeaders: ['content-type', 'application/json', 'x-crashtest-chaos', chaosTag],
+    rawHeaders: ['content-type', 'application/json', 'x-crashbuddy-chaos', chaosTag],
     complete: true,
     trailers: {},
     rawTrailers: [],

@@ -204,7 +204,7 @@ export async function resolveNextCommand(rootDir: string): Promise<NextCommand> 
   }
 
   throw new Error(
-    `Next.js CLI not found under "${join(resolvedRoot, 'node_modules')}". Run "npm install" in "${resolvedRoot}" before starting the CrashTest harness.`,
+    `Next.js CLI not found under "${join(resolvedRoot, 'node_modules')}". Run "npm install" in "${resolvedRoot}" before starting the CrashBuddy harness.`,
   );
 }
 
@@ -228,7 +228,7 @@ async function cleanDotNextDirectory(rootDir: string): Promise<void> {
 
     const cacheDir = join(rootDir, 'node_modules', '.cache');
     await mkdir(cacheDir, { recursive: true });
-    await rename(dotNextPath, join(cacheDir, `crashtest-stale-next-${Date.now()}-${randomUUID()}`));
+    await rename(dotNextPath, join(cacheDir, `crashbuddy-stale-next-${Date.now()}-${randomUUID()}`));
   }
 }
 

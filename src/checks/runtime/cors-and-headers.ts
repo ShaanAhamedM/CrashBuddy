@@ -5,7 +5,7 @@ import { elapsedMs, materializeRoutePath, probeHttp, requireLocalUrl } from '../
 import { isRouteIgnored } from '../route-filter.js';
 
 const CHECK_ID = 'config/cors-and-headers';
-const EVIL_ORIGIN = 'https://evil.crashtest.invalid';
+const EVIL_ORIGIN = 'https://evil.crashbuddy.invalid';
 
 interface CorsTarget {
   readonly method: 'GET' | 'OPTIONS';

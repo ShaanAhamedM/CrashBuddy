@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
 import { runAudit, type AuditRunOptions, type AuditRunResult } from '../src/core/audit-runner.js';
 import { quoteShellArgIfNeeded } from '../src/core/format-dossier.js';
-import { createCrashTestMcpServer, installStdioStdoutGuard } from '../src/mcp/server.js';
+import { createCrashBuddyMcpServer, installStdioStdoutGuard } from '../src/mcp/server.js';
 import { createEmptyDiscovery } from '../src/types/discovery.js';
 import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 import { isPlainRecord, parseJsonRecord } from './helpers/json.js';
@@ -89,9 +89,9 @@ afterEach(async () => {
   }
 });
 
-describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
-  it('lists tools and executes crashtest_list_checks, crashtest_discover, crashtest_verify_check, and loopback-enforced crashtest_audit', async () => {
-    const server = createCrashTestMcpServer();
+describe('Step 6 CrashBuddy MCP server (InMemoryTransport)', () => {
+  it('lists tools and executes crashbuddy_list_checks, crashbuddy_discover, crashbuddy_verify_check, and loopback-enforced crashbuddy_audit', async () => {
+    const server = createCrashBuddyMcpServer();
     const client = new Client({ name: 'test-client', version: '0.1.0' });
     activeClients.push(client);
 
@@ -101,13 +101,13 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     try {
       const listed = await client.listTools();
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
-        'crashtest_audit',
-        'crashtest_discover',
-        'crashtest_list_checks',
-        'crashtest_verify_check',
+        'crashbuddy_audit',
+        'crashbuddy_discover',
+        'crashbuddy_list_checks',
+        'crashbuddy_verify_check',
       ]);
 
-      const checksRes = await client.callTool({ name: 'crashtest_list_checks', arguments: {} });
+      const checksRes = await client.callTool({ name: 'crashbuddy_list_checks', arguments: {} });
       expect(checksRes.isError).not.toBe(true);
       const checksJson = parseJsonRecord(extractTextBlocks(checksRes)[0] ?? '{}');
       const checksArr = checksJson['checks'];
@@ -117,7 +117,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       }
 
       const discoverRes = await client.callTool({
-        name: 'crashtest_discover',
+        name: 'crashbuddy_discover',
         arguments: { targetDir: VICTIM_APP_DIR },
       });
       expect(discoverRes.isError).not.toBe(true);
@@ -130,10 +130,10 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       if (Array.isArray(envFiles) && isPlainRecord(envFiles[0])) {
         expect(envFiles[0]['keys']).toContain('NEXT_PUBLIC_STRIPE_SECRET_KEY');
       }
-      expect(discoverText).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+      expect(discoverText).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
       const verifyRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'config/leaked-client-secrets',
@@ -159,14 +159,14 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
         expect(verifyResult['passed']).toBe(false);
         expect(verifyResult['evidence']).toContain('NEXT_PUBLIC_STRIPE_SECRET_KEY');
       }
-      expect(verifyBlocks[0]).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
-      expect(verifyBlocks[1]).toContain('# CrashTest Fix Dossier');
+      expect(verifyBlocks[0]).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
+      expect(verifyBlocks[1]).toContain('# CrashBuddy Fix Dossier');
       expect(verifyBlocks[1]).toContain('--only config/leaked-client-secrets');
       expect(verifyBlocks[1]).not.toContain('--force-build');
 
       // Ensure remote load checks remain strictly blocked even when remote URL supplied via MCP
       const auditRemoteRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['concurrency/missing-rate-limit'],
@@ -190,7 +190,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       }
 
       const badRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: { targetDir: VICTIM_APP_DIR, checkId: 'unknown/check-id' },
       });
       expect(badRes.isError).toBe(true);
@@ -206,7 +206,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     const regularFile = join(tmpDir, 'file.txt');
     const missingDir = join(tmpDir, 'no-such-dir');
 
-    const server = createCrashTestMcpServer();
+    const server = createCrashBuddyMcpServer();
     const client = new Client({ name: 'validation-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -214,49 +214,49 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
     try {
       const missingDiscover = await client.callTool({
-        name: 'crashtest_discover',
+        name: 'crashbuddy_discover',
         arguments: { targetDir: missingDir },
       });
       expect(missingDiscover.isError).toBe(true);
       expect(extractTextBlocks(missingDiscover)[0]).toContain('does not exist');
 
       const fileDiscover = await client.callTool({
-        name: 'crashtest_discover',
+        name: 'crashbuddy_discover',
         arguments: { targetDir: regularFile },
       });
       expect(fileDiscover.isError).toBe(true);
       expect(extractTextBlocks(fileDiscover)[0]).toContain('not a directory');
 
       const nulTarget = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: { targetDir: `${tmpDir}\0evil` },
       });
       expect(nulTarget.isError).toBe(true);
       expect(extractTextBlocks(nulTarget)[0]).toContain('control or NUL');
 
       const trailingCommaCheckId = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: { targetDir: VICTIM_APP_DIR, checkId: 'config/leaked-client-secrets,' },
       });
       expect(trailingCommaCheckId.isError).toBe(true);
       expect(extractTextBlocks(trailingCommaCheckId)[0]).toContain('without commas or whitespace');
 
       const emptyOnlyChecks = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: { targetDir: VICTIM_APP_DIR, onlyChecks: [] },
       });
       expect(emptyOnlyChecks.isError).toBe(true);
       expect(extractTextBlocks(emptyOnlyChecks)[0]).toContain('at least one check ID');
 
       const fileUrlRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: { targetDir: VICTIM_APP_DIR, url: 'file:///etc/passwd', noServer: true },
       });
       expect(fileUrlRes.isError).toBe(true);
       expect(extractTextBlocks(fileUrlRes)[0]).toContain('Unsupported protocol');
 
       const metadataUrlRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           url: 'http://169.254.169.254/latest/meta-data/',
@@ -267,7 +267,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(extractTextBlocks(metadataUrlRes)[0]).toContain('blocked cloud metadata host');
 
       const credUrlRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           url: 'http://alice:mcp_secret_url_pw_999@127.0.0.1:3000/?api_key=mcp_qp_secret_888',
@@ -355,7 +355,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       }
     };
 
-    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const server = createCrashBuddyMcpServer({ runAuditImpl: mockRunAudit });
     const client = new Client({ name: 'concurrency-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -364,7 +364,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     try {
       // Launch 3 concurrent calls: call1 holds the queue, call2 is cancelled while queued, call3 runs after call1.
       const call1 = client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'config/leaked-client-secrets',
@@ -374,14 +374,14 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       });
       await firstStartedPromise;
 
-      // Read-only crashtest_list_checks MUST NOT be blocked while an audit holds the queue.
-      const listWhileBusy = await client.callTool({ name: 'crashtest_list_checks', arguments: {} });
+      // Read-only crashbuddy_list_checks MUST NOT be blocked while an audit holds the queue.
+      const listWhileBusy = await client.callTool({ name: 'crashbuddy_list_checks', arguments: {} });
       expect(listWhileBusy.isError).not.toBe(true);
 
       const cancelCall2 = new AbortController();
       const call2 = client.callTool(
         {
-          name: 'crashtest_verify_check',
+          name: 'crashbuddy_verify_check',
           arguments: {
             targetDir: VICTIM_APP_DIR,
             checkId: 'config/cors-and-headers',
@@ -394,7 +394,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       );
 
       const call3 = client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'config/workspace-sanity',
@@ -421,7 +421,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       const hangStartedPromise = new Promise<void>((res) => {
         hangStarted = res;
       });
-      const disconnectServer = createCrashTestMcpServer({
+      const disconnectServer = createCrashBuddyMcpServer({
         runAuditImpl: async (options: AuditRunOptions): Promise<AuditRunResult> => {
           hangStarted?.();
           await new Promise<void>((_resolve, reject) => {
@@ -443,7 +443,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       const inflight = disconnectClient
         .callTool({
-          name: 'crashtest_verify_check',
+          name: 'crashbuddy_verify_check',
           arguments: {
             targetDir: VICTIM_APP_DIR,
             checkId: 'config/workspace-sanity',
@@ -464,7 +464,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     }
   }, 20_000);
 
-  it('documents forceBuild for post-edit rebuilds in MCP tool schemas and defaults crashtest_verify_check rebuilds by check server need', async () => {
+  it('documents forceBuild for post-edit rebuilds in MCP tool schemas and defaults crashbuddy_verify_check rebuilds by check server need', async () => {
     const capturedOptions: AuditRunOptions[] = [];
     const mockRunAudit = async (options: AuditRunOptions): Promise<AuditRunResult> => {
       capturedOptions.push(options);
@@ -490,7 +490,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       };
     };
 
-    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const server = createCrashBuddyMcpServer({ runAuditImpl: mockRunAudit });
     const client = new Client({ name: 'force-build-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -498,8 +498,8 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
     try {
       const listed = await client.listTools();
-      const auditTool = listed.tools.find((t) => t.name === 'crashtest_audit');
-      const verifyTool = listed.tools.find((t) => t.name === 'crashtest_verify_check');
+      const auditTool = listed.tools.find((t) => t.name === 'crashbuddy_audit');
+      const verifyTool = listed.tools.find((t) => t.name === 'crashbuddy_verify_check');
       expect(auditTool).toBeDefined();
       expect(verifyTool).toBeDefined();
 
@@ -529,9 +529,9 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(String(verifyForceBuildProp?.['description'])).toMatch(/forceBuild:\s*true/i);
       expect(String(verifyForceBuildProp?.['description'])).toMatch(/editing code/i);
 
-      // 1. Server-needing check via crashtest_verify_check defaults forceBuild to true and includes --force-build in dossier.
+      // 1. Server-needing check via crashbuddy_verify_check defaults forceBuild to true and includes --force-build in dossier.
       const verifyServerRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'auth/open-admin-routes',
@@ -545,7 +545,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       // 2. Explicit forceBuild: false overrides the rebuild default.
       const verifyOptOutRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'auth/open-admin-routes',
@@ -555,9 +555,9 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(verifyOptOutRes.isError).not.toBe(true);
       expect(capturedOptions[1]?.forceBuild).toBe(false);
 
-      // 3. Static check via crashtest_verify_check defaults forceBuild to false and omits --force-build in dossier.
+      // 3. Static check via crashbuddy_verify_check defaults forceBuild to false and omits --force-build in dossier.
       const verifyStaticRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'config/leaked-client-secrets',
@@ -570,7 +570,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       // 4. Server-needing check with noServer: true defaults forceBuild to false.
       const verifyNoServerRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'auth/open-admin-routes',
@@ -581,9 +581,9 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(capturedOptions[3]?.forceBuild).toBe(false);
       expect(extractTextBlocks(verifyNoServerRes)[1]).not.toContain('--force-build');
 
-      // 5. crashtest_audit leaves forceBuild unset unless requested, and forwards forceBuild: true when provided.
+      // 5. crashbuddy_audit leaves forceBuild unset unless requested, and forwards forceBuild: true when provided.
       const auditDefaultRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['auth/open-admin-routes'],
@@ -593,7 +593,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(capturedOptions[4]?.forceBuild).toBeUndefined();
 
       const auditRebuildRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['auth/open-admin-routes'],
@@ -607,7 +607,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     }
   });
 
-  it('plumbs external url into crashtest_audit Fix Dossier re-check commands without --force-build and scrubs query/fragment', async () => {
+  it('plumbs external url into crashbuddy_audit Fix Dossier re-check commands without --force-build and scrubs query/fragment', async () => {
     const mockRunAudit = async (options: AuditRunOptions): Promise<AuditRunResult> => {
       const checkId = options.onlyChecks?.[0] ?? 'auth/open-admin-routes';
       return {
@@ -632,7 +632,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       };
     };
 
-    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const server = createCrashBuddyMcpServer({ runAuditImpl: mockRunAudit });
     const client = new Client({ name: 'url-dossier-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -640,7 +640,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
     try {
       const cleanUrlRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['auth/open-admin-routes'],
@@ -656,7 +656,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(cleanDossier).not.toContain('--force-build');
 
       const queryUrlRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['auth/open-admin-routes'],
@@ -678,7 +678,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(queryDossier).not.toContain('--force-build');
 
       const noUrlRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['auth/open-admin-routes'],
@@ -785,7 +785,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       };
     };
 
-    const server = createCrashTestMcpServer({ runAuditImpl: mockRunAudit });
+    const server = createCrashBuddyMcpServer({ runAuditImpl: mockRunAudit });
     const client = new Client({ name: 'auth-config-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -794,7 +794,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     try {
       // Tool schemas and descriptions must advertise authConfigPath and relative resolution against targetDir.
       const listed = await client.listTools();
-      for (const toolName of ['crashtest_audit', 'crashtest_verify_check'] as const) {
+      for (const toolName of ['crashbuddy_audit', 'crashbuddy_verify_check'] as const) {
         const tool = listed.tools.find((item) => item.name === toolName);
         expect(tool).toBeDefined();
         expect(tool?.description).toMatch(/authConfigPath/i);
@@ -809,9 +809,9 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
         expect(String(authProp?.['description'])).toMatch(/relative paths.*targetDir/i);
       }
 
-      // 1. Call crashtest_audit with a RELATIVE authConfigPath resolved against targetDir.
+      // 1. Call crashbuddy_audit with a RELATIVE authConfigPath resolved against targetDir.
       const auditRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: tmpDir,
           onlyChecks: ['auth/idor-cross-account'],
@@ -830,9 +830,9 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
         'mcp_secret_custom_hdr_beta_5555',
       );
 
-      // 2. Call crashtest_verify_check with an ABSOLUTE authConfigPath.
+      // 2. Call crashbuddy_verify_check with an ABSOLUTE authConfigPath.
       const verifyRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: tmpDir,
           checkId: 'auth/idor-cross-account',
@@ -859,7 +859,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       // 3. Post-load error thrown during runAudit must also be scrubbed using loaded auth secrets.
       shouldThrowLeakingError = true;
       const errRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: tmpDir,
           checkId: 'auth/idor-cross-account',
@@ -904,7 +904,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       'subdir/placeholder.txt': 'dir marker',
     });
 
-    const server = createCrashTestMcpServer();
+    const server = createCrashBuddyMcpServer();
     const client = new Client({ name: 'auth-error-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -914,11 +914,11 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       // Argument-level validation on both tools
       for (const call of [
         {
-          name: 'crashtest_audit',
+          name: 'crashbuddy_audit',
           arguments: { targetDir: tmpDir, authConfigPath: '   ' },
         },
         {
-          name: 'crashtest_verify_check',
+          name: 'crashbuddy_verify_check',
           arguments: {
             targetDir: tmpDir,
             checkId: 'auth/idor-cross-account',
@@ -933,7 +933,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       // Malformed JSON syntax: names file path and problem, never echoes file contents or secrets.
       for (const call of [
         {
-          name: 'crashtest_audit',
+          name: 'crashbuddy_audit',
           arguments: {
             targetDir: tmpDir,
             onlyChecks: ['auth/idor-cross-account'],
@@ -942,7 +942,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
           },
         },
         {
-          name: 'crashtest_verify_check',
+          name: 'crashbuddy_verify_check',
           arguments: {
             targetDir: tmpDir,
             checkId: 'auth/idor-cross-account',
@@ -962,7 +962,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       // Broken schema (empty header value alongside a secret header): names file path and problem, never echoes secrets.
       const badSchemaRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: tmpDir,
           checkId: 'auth/idor-cross-account',
@@ -978,7 +978,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       // Missing auth file: names resolved path and ENOENT / read problem.
       const missingRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: tmpDir,
           onlyChecks: ['auth/idor-cross-account'],
@@ -993,7 +993,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       // Directory passed instead of file: names resolved path and read problem.
       const dirRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: tmpDir,
           checkId: 'auth/idor-cross-account',
@@ -1074,13 +1074,13 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     }
     const localUrl = `http://127.0.0.1:${String(address.port)}`;
 
-    const server = createCrashTestMcpServer();
+    const server = createCrashBuddyMcpServer();
     const client = new Client({ name: 'real-auth-checks-client', version: '0.1.0' });
     activeClients.push(client);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
-    // Second server delegating to real runAudit with url injected so crashtest_verify_check exercises real plugins too.
-    const verifyServer = createCrashTestMcpServer({
+    // Second server delegating to real runAudit with url injected so crashbuddy_verify_check exercises real plugins too.
+    const verifyServer = createCrashBuddyMcpServer({
       runAuditImpl: (opts) => runAudit({ ...opts, url: localUrl, server: false, browser: false }),
     });
     const verifyClient = new Client({ name: 'real-auth-verify-client', version: '0.1.0' });
@@ -1097,7 +1097,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     try {
       // Baseline WITHOUT authConfigPath: both auth checks are skipped for lack of auth.
       const unauthAuditRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: tmpDir,
           url: localUrl,
@@ -1116,7 +1116,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
       // WITH authConfigPath (relative to targetDir): neither check is skipped and both detect the planted bugs.
       const authAuditRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: tmpDir,
           url: localUrl,
@@ -1153,9 +1153,9 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       }
       expect(authAuditBlocks[1]).toContain('--auth-config');
 
-      // crashtest_verify_check with authConfigPath executes real auth/idor-cross-account without skipping.
+      // crashbuddy_verify_check with authConfigPath executes real auth/idor-cross-account without skipping.
       const verifyIdorRes = await verifyClient.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: tmpDir,
           checkId: 'auth/idor-cross-account',
@@ -1199,7 +1199,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
     }
   });
 
-  it('returns the same full JSON audit shape from crashtest_verify_check and crashtest_audit while preserving verify_check fields', async () => {
+  it('returns the same full JSON audit shape from crashbuddy_verify_check and crashbuddy_audit while preserving verify_check fields', async () => {
     const fixedAudit: AuditRunResult = {
       targetPath: VICTIM_APP_DIR,
       effectiveUrl: 'http://127.0.0.1:4567',
@@ -1234,7 +1234,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       durationMs: 42,
     };
 
-    const server = createCrashTestMcpServer({
+    const server = createCrashBuddyMcpServer({
       runAuditImpl: async () => fixedAudit,
     });
     const client = new Client({ name: 'shape-parity-client', version: '0.1.0' });
@@ -1244,7 +1244,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
 
     try {
       const auditRes = await client.callTool({
-        name: 'crashtest_audit',
+        name: 'crashbuddy_audit',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           onlyChecks: ['auth/open-admin-routes'],
@@ -1252,7 +1252,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
         },
       });
       const verifyRes = await client.callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: VICTIM_APP_DIR,
           checkId: 'auth/open-admin-routes',
@@ -1289,7 +1289,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
       expect(verifyPayload['cageTelemetry']).toEqual(fixedAudit.cageTelemetry);
       expect(verifyPayload['results']).toEqual(fixedAudit.results);
 
-      // Removing verify_check's two extra fields must leave the exact same payload as crashtest_audit.
+      // Removing verify_check's two extra fields must leave the exact same payload as crashbuddy_audit.
       const { checkId: _checkId, result: _result, ...sharedVerifyFields } = verifyPayload;
       expect(sharedVerifyFields).toEqual(auditPayload);
     } finally {
@@ -1298,7 +1298,7 @@ describe('Step 6 CrashTest MCP server (InMemoryTransport)', () => {
   });
 });
 
-describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
+describe('Step 6 CrashBuddy CLI MCP stdio end-to-end tests', () => {
   it('communicates over StdioClientTransport on dist/cli.js mcp and exits cleanly', async () => {
     const client = new Client({ name: 'stdio-e2e-client', version: '0.1.0' });
     activeClients.push(client);
@@ -1313,10 +1313,10 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
     await client.connect(transport);
 
     const listed = await client.listTools();
-    expect(listed.tools.map((t) => t.name)).toContain('crashtest_verify_check');
+    expect(listed.tools.map((t) => t.name)).toContain('crashbuddy_verify_check');
 
     const discoverRes = await client.callTool({
-      name: 'crashtest_discover',
+      name: 'crashbuddy_discover',
       arguments: { targetDir: VICTIM_APP_DIR },
     });
     expect(discoverRes.isError).not.toBe(true);
@@ -1324,7 +1324,7 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
     expect(discoverParsed['isNextJs']).toBe(true);
 
     const verifyRes = await client.callTool({
-      name: 'crashtest_verify_check',
+      name: 'crashbuddy_verify_check',
       arguments: {
         targetDir: VICTIM_APP_DIR,
         checkId: 'config/leaked-client-secrets',
@@ -1335,7 +1335,7 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
     expect(verifyRes.isError).not.toBe(true);
     const verifyText = extractTextBlocks(verifyRes)[0] ?? '';
     expect(verifyText).toContain('NEXT_PUBLIC_STRIPE_SECRET_KEY');
-    expect(verifyText).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+    expect(verifyText).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
     await client.close();
     activeClients.pop();
@@ -1446,7 +1446,7 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
       expect(parsed['jsonrpc']).toBe('2.0');
       expect(parsed['id']).toBe(1);
     }
-    expect(outcome.stderr).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+    expect(outcome.stderr).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
   }, 20_000);
 
   it('cleans up detached child Next.js processes without orphaning when MCP stdio client disconnects mid-audit', async () => {
@@ -1486,7 +1486,7 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
     // Kick off an audit that starts our synthetic Next.js server, then wait for its PID file.
     const auditCall = client
       .callTool({
-        name: 'crashtest_verify_check',
+        name: 'crashbuddy_verify_check',
         arguments: {
           targetDir: fakeNextDir,
           checkId: 'config/workspace-sanity',
@@ -1532,11 +1532,11 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
     }
   }, 25_000);
 
-  it('supports crashtest list and crashtest run --only --json --dossier over CLI subprocess and keeps --json stdout pure on fatal errors', async () => {
+  it('supports crashbuddy list and crashbuddy run --only --json --dossier over CLI subprocess and keeps --json stdout pure on fatal errors', async () => {
     const listOutcome = await execFileAsync(process.execPath, [DIST_CLI_PATH, 'list'], {
       cwd: ROOT_DIR,
     });
-    expect(listOutcome.stdout).toContain(`Registered CrashTest Checks (${String(DEFAULT_CHECK_PLUGINS.length)}):`);
+    expect(listOutcome.stdout).toContain(`Registered CrashBuddy Checks (${String(DEFAULT_CHECK_PLUGINS.length)}):`);
     expect(listOutcome.stdout).toContain('config/leaked-client-secrets');
 
     const tmpDir = await createTempDir();
@@ -1563,13 +1563,13 @@ describe('Step 6 CrashTest CLI MCP stdio end-to-end tests', () => {
       expect(results[0]['id']).toBe('config/leaked-client-secrets');
       expect(results[0]['passed']).toBe(false);
     }
-    expect(runOutcome.stdout).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
-    expect(runOutcome.stderr).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+    expect(runOutcome.stdout).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
+    expect(runOutcome.stderr).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
     const dossierContent = await readFile(dossierPath, 'utf8');
-    expect(dossierContent).toContain('# CrashTest Fix Dossier');
+    expect(dossierContent).toContain('# CrashBuddy Fix Dossier');
     expect(dossierContent).toContain('--only config/leaked-client-secrets');
-    expect(dossierContent).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+    expect(dossierContent).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
     // Fatal errors under --json must emit ZERO bytes on stdout and redact secrets on stderr.
     const fatalMissingDir = await runCliSubprocess([

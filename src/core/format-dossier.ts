@@ -252,7 +252,7 @@ export function formatTargetedRerunCommand(options: {
     !hasExternalUrl &&
     (options.forceBuild ?? checkRequiresServer(options.checkId, options.plugins));
   const parts: string[] = [
-    'crashtest',
+    'crashbuddy',
     'run',
     quote(cleanTarget),
     '--only',
@@ -353,7 +353,7 @@ export function formatFixDossier(
   const gateStatus = audit.launchGatePassed ? 'PASS' : 'FAIL';
 
   const sections: string[] = [
-    '# CrashTest Fix Dossier',
+    '# CrashBuddy Fix Dossier',
     '',
     `- **Target**: ${formatInlineCode(safeTargetPath)}`,
     `- **Launch Gate**: ${gateStatus}`,

@@ -39,7 +39,7 @@ function supportsChmodReadLock(): boolean {
   if (isRoot) {
     return false;
   }
-  const probeDir = mkdtempSync(join(tmpdir(), 'crashtest-chmod-probe-'));
+  const probeDir = mkdtempSync(join(tmpdir(), 'crashbuddy-chmod-probe-'));
   const probeSubDir = join(probeDir, 'dir');
   const probeFile = join(probeDir, 'file');
   let subDirLocked = false;
@@ -112,7 +112,7 @@ function supportsChmodReadLock(): boolean {
 }
 
 function supportsSymlinks(): boolean {
-  const probeDir = mkdtempSync(join(tmpdir(), 'crashtest-symlink-probe-'));
+  const probeDir = mkdtempSync(join(tmpdir(), 'crashbuddy-symlink-probe-'));
   const targetDir = join(probeDir, 'target-dir');
   const targetFile = join(probeDir, 'target-file');
   try {

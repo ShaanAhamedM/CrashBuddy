@@ -24,7 +24,7 @@ const NON_BRUTEFORCE_TERMINAL_SEGMENTS = new Set([
 ]);
 
 const AUTH_PROBE_BODY = JSON.stringify({
-  email: 'probe@crashtest.invalid',
+  email: 'probe@crashbuddy.invalid',
   password: 'wrong-password',
 });
 

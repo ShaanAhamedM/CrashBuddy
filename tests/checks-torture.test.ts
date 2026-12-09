@@ -179,7 +179,7 @@ describe('Step 8 raw-socket checks', () => {
     expect(remoteSkipped.passed).toBe(true);
     expect(remoteSkipped.skipped).toBe(true);
 
-    const fixtureRoot = await mkdtemp(join(tmpdir(), 'crashtest-sp-race-'));
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'crashbuddy-sp-race-'));
     tempDirs.push(fixtureRoot);
     const routeFile = join(fixtureRoot, 'src/app/api/redeem/route.ts');
     await mkdir(dirname(routeFile), { recursive: true });
@@ -246,7 +246,7 @@ describe('Step 8 raw-socket checks', () => {
   it('uses distinct coupon codes in single-packet-race and double-spend-race so back-to-back single-use coupon checks never contaminate each other', async () => {
     expect(SINGLE_PACKET_PROBE_CODE).not.toBe(DOUBLE_SPEND_PROBE_CODE);
 
-    const fixtureRoot = await mkdtemp(join(tmpdir(), 'crashtest-coupon-isolation-'));
+    const fixtureRoot = await mkdtemp(join(tmpdir(), 'crashbuddy-coupon-isolation-'));
     tempDirs.push(fixtureRoot);
     const routeFile = join(fixtureRoot, 'src/app/api/coupon/route.ts');
     await mkdir(dirname(routeFile), { recursive: true });
@@ -421,7 +421,7 @@ describe('Step 8 parser, ReDoS, and RSC over-fetch checks', () => {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify(
-            protoPollutedState ? { ok: true, crashtestPolluted: true } : { ok: true },
+            protoPollutedState ? { ok: true, crashbuddyPolluted: true } : { ok: true },
           ),
         );
         return;
@@ -471,7 +471,7 @@ describe('Step 8 parser, ReDoS, and RSC over-fetch checks', () => {
     expect(failRes.affectedTarget).toContain('/api/null-crash');
     expect(failRes.affectedTarget).toContain('/api/proto-target');
     expect(failRes.affectedTarget).toContain('/api/redos-search');
-    expect(failRes.evidence).toContain('crashtestPolluted');
+    expect(failRes.evidence).toContain('crashbuddyPolluted');
   }, 15_000);
 
   it('does not blame the bombs for a route that already fails on a clean request, and says so', async () => {
@@ -893,7 +893,7 @@ describe('Step 8 review regression tests', () => {
     expect(() => buildDeepProtoJsonBomb(20_000)).toThrow(RangeError);
     const bomb = buildDeepProtoJsonBomb(250);
     expect(bomb).toContain('"__proto__"');
-    expect('crashtestPolluted' in ({} as Record<string, unknown>)).toBe(false);
+    expect('crashbuddyPolluted' in ({} as Record<string, unknown>)).toBe(false);
 
     // 2. evaluateRedosStall rejects unrelated Cage lag spikes on fast responses & slow baseline endpoints,
     //    while still catching true synchronous ReDoS freezes.
@@ -1237,7 +1237,7 @@ describe('Step 8 torture checks integration against test-fixtures/victim-app', (
         const serializedAll = JSON.stringify(results);
         expect(serializedAll).not.toContain('fakeVictimBcryptHash');
         expect(serializedAll).not.toContain('cus_FAKE_VICTIM_CUSTOMER_888');
-        expect(serializedAll).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+        expect(serializedAll).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
         const resetAfter = await fetch(`${server.url}/api/reset`, { method: 'POST' });
         expect(resetAfter.status).toBe(200);

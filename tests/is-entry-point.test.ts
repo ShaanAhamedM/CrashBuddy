@@ -18,7 +18,7 @@ const UNSUPPORTED_SYMLINK_ERROR_CODES = new Set([
 ]);
 
 function supportsFileSymlinks(): boolean {
-  const probeDir = mkdtempSync(join(tmpdir(), 'crashtest-entry-symlink-probe-'));
+  const probeDir = mkdtempSync(join(tmpdir(), 'crashbuddy-entry-symlink-probe-'));
   const targetFile = join(probeDir, 'target.js');
   try {
     writeFileSync(targetFile, '', 'utf8');
@@ -79,7 +79,7 @@ describe('isEntryPoint', () => {
       await mkdir(binDir, { recursive: true });
 
       const realCliPath = join(root, 'pkg', 'dist', 'cli.js');
-      const binSymlinkPath = join(binDir, 'crashtest');
+      const binSymlinkPath = join(binDir, 'crashbuddy');
       await symlink(realCliPath, binSymlinkPath, 'file');
 
       expect(isEntryPoint(pathToFileURL(realCliPath).href, binSymlinkPath)).toBe(true);
@@ -93,7 +93,7 @@ describe('isEntryPoint', () => {
       'dist/cli.js': 'export {};\n',
     });
     const realCliPath = join(root, 'dist', 'cli.js');
-    const virtualBinPath = join(root, 'bin', 'crashtest');
+    const virtualBinPath = join(root, 'bin', 'crashbuddy');
 
     const stubRealpath = (candidate: string): string => {
       if (candidate === virtualBinPath || candidate === realCliPath) {
@@ -408,7 +408,7 @@ describe('isEntryPoint', () => {
       const { createCli } = await import('../src/cli.js');
       await Promise.resolve();
       const program = createCli();
-      expect(program.name()).toBe('crashtest');
+      expect(program.name()).toBe('crashbuddy');
       expect(stdoutSpy).not.toHaveBeenCalled();
       expect(stderrSpy).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(exitCodeBefore);

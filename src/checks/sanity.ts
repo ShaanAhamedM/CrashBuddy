@@ -20,7 +20,7 @@ export const sanityCheckPlugin: CheckPlugin = {
           summary: 'Target path exists but is not a directory.',
           evidence: `Resolved targetPath "${ctx.targetPath}" is not a directory.`,
           affectedTarget: ctx.targetPath,
-          fixHint: 'Pass a valid project directory path to `crashtest run [path]`.',
+          fixHint: 'Pass a valid project directory path to `crashbuddy run [path]`.',
           durationMs,
         };
       }
@@ -29,7 +29,7 @@ export const sanityCheckPlugin: CheckPlugin = {
         id: 'config/workspace-sanity',
         passed: true,
         severity: 'info',
-        summary: 'Target directory is accessible and CrashTest pipeline is operational.',
+        summary: 'Target directory is accessible and CrashBuddy pipeline is operational.',
         evidence: `Verified readable directory at "${ctx.targetPath}" (isNextJs=${String(ctx.discovery.isNextJs)}, router=${ctx.discovery.routerType}).`,
         affectedTarget: ctx.targetPath,
         durationMs,

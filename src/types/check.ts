@@ -20,7 +20,7 @@ export interface CheckContext {
   readonly targetPath: string;
   /** Optional running local or preview URL for active checks. */
   readonly localUrl?: string;
-  /** Captured stdout/stderr log buffer when CrashTest manages a local server. */
+  /** Captured stdout/stderr log buffer when CrashBuddy manages a local server. */
   readonly serverLogs?: ServerLogSpy;
   /** Optional active Production Cage controller attached to the local Next.js server. */
   readonly cage?: CageController;

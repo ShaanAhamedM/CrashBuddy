@@ -59,7 +59,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   clientStateTortureCheck,
 ];
 
-/** Registers all built-in CrashTest check plugins on the given registry. */
+/** Registers all built-in CrashBuddy check plugins on the given registry. */
 export function registerDefaultChecks(registry: CheckRegistry): void {
   for (const plugin of DEFAULT_CHECK_PLUGINS) {
     registry.register(plugin);

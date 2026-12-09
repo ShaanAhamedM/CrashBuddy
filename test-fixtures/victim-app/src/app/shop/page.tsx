@@ -23,7 +23,7 @@ export default function ShopPage() {
 
   return (
     <main style={{ fontFamily: 'sans-serif', padding: '2rem' }}>
-      <h1>CrashTest Victim Shop</h1>
+      <h1>CrashBuddy Victim Shop</h1>
       <p suppressHydrationWarning={false}>Server/Client Clock: {new Date().toISOString()}</p>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src="/does-not-exist.png" alt="Broken product preview" width={180} height={180} />

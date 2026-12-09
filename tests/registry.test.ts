@@ -164,7 +164,7 @@ describe('CheckRegistry', () => {
   });
 
   it('redacts secret-shaped keys, Authorization headers, URL tokens, and ctx.auth secrets in Cage reset stderr warnings', async () => {
-    const tmpDir = await createTempDir('crashtest-registry-warn-');
+    const tmpDir = await createTempDir('crashbuddy-registry-warn-');
     const cage = await CageController.create({ rootDir: tmpDir });
     const stderrChunks: string[] = [];
     const stderrSpy = vi

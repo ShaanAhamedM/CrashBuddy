@@ -116,9 +116,9 @@ describe('Step 4C helpers: hydration detection, secret redaction, and route sele
   });
 
   it('redacts secret signatures thoroughly, scrubs secrets embedded in sources, and avoids JS code false positives', () => {
-    expect(redactSecret('sk_live_FAKE_CRASHTEST_KEY_12345')).toBe('sk_live_***45');
+    expect(redactSecret('sk_live_FAKE_CRASHBUDDY_KEY_12345')).toBe('sk_live_***45');
     expect(redactSecret('sk_live_1234567')).toBe('sk_live_***');
-    expect(redactSecret('supabase_service_role_FAKE_CRASHTEST_KEY_67890')).toBe(
+    expect(redactSecret('supabase_service_role_FAKE_CRASHBUDDY_KEY_67890')).toBe(
       'supabase_service_role_***90',
     );
     expect(redactSecret('-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc')).toBe(
@@ -573,8 +573,8 @@ describe('Step 4C browser checks integration against test-fixtures/victim-app', 
         expect(bundleLeaks.evidence).toContain('supabase_service_role_***90');
 
         const serializedAll = JSON.stringify(results);
-        expect(serializedAll).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
-        expect(serializedAll).not.toContain('supabase_service_role_FAKE_CRASHTEST_KEY_67890');
+        expect(serializedAll).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
+        expect(serializedAll).not.toContain('supabase_service_role_FAKE_CRASHBUDDY_KEY_67890');
 
         // Mobile & API 503 resilience check executes cleanly without hanging or leaking errors
         const mobileChaos = findResult(results, 'browser/mobile-and-network-chaos');

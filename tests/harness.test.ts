@@ -68,7 +68,7 @@ afterEach(async () => {
 
 describe('resolveNextCommand and ensureNextProductionBuild', () => {
   it('resolves the JS entrypoint directly without a shell and rejects path-traversal bin entries', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'crashtest-traversal-'));
+    const root = await mkdtemp(join(tmpdir(), 'crashbuddy-traversal-'));
     tempDirs.push(root);
     const nextPkgDir = join(root, 'node_modules', 'next');
     await mkdir(nextPkgDir, { recursive: true });
@@ -83,7 +83,7 @@ describe('resolveNextCommand and ensureNextProductionBuild', () => {
   });
 
   it('walks up parent directories for hoisted monorepos while preferring project-local next when present', async () => {
-    const monorepoRoot = await createSyntheticNextProject('crashtest-monorepo-', 'process.exit(0);\n');
+    const monorepoRoot = await createSyntheticNextProject('crashbuddy-monorepo-', 'process.exit(0);\n');
     const hoistedEntry = join(monorepoRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
     const workspaceApp = join(monorepoRoot, 'apps', 'storefront');
     await mkdir(workspaceApp, { recursive: true });
@@ -115,7 +115,7 @@ describe('resolveNextCommand and ensureNextProductionBuild', () => {
 
   it('enforces buildTimeoutMs and terminates hung build processes cleanly', async () => {
     const root = await createSyntheticNextProject(
-      'crashtest-build-timeout-',
+      'crashbuddy-build-timeout-',
       'if (process.argv[2] === "build") { process.stderr.write("still building...\\n"); setInterval(() => {}, 1000); }',
     );
     const nextCommand = await resolveNextCommand(root);
@@ -158,7 +158,7 @@ describe('startNextJsServer', () => {
   });
 
   it('fails clearly when target project dependencies are not installed', async () => {
-    const emptyDir = await mkdtemp(join(tmpdir(), 'crashtest-no-next-'));
+    const emptyDir = await mkdtemp(join(tmpdir(), 'crashbuddy-no-next-'));
     tempDirs.push(emptyDir);
 
     await expect(startNextJsServer({ rootDir: emptyDir })).rejects.toThrowError(/npm install/);
@@ -184,7 +184,7 @@ describe('startNextJsServer', () => {
     });
 
     const project = await createSyntheticNextProject(
-      'crashtest-occupied-port-',
+      'crashbuddy-occupied-port-',
       'process.exit(1);',
     );
     await mkdir(join(project, '.next'), { recursive: true });
@@ -219,7 +219,7 @@ describe('startNextJsServer', () => {
       '}',
     ].join('\n');
 
-    const root = await createSyntheticNextProject('crashtest dir with spaces & $chars (1)-', script);
+    const root = await createSyntheticNextProject('crashbuddy dir with spaces & $chars (1)-', script);
     let handle: NextJsServerHandle | undefined;
     try {
       handle = await startNextJsServer({
@@ -244,7 +244,7 @@ describe('startNextJsServer', () => {
   });
 
   it('fails fast on early server crash even when a grandchild keeps stdout open, and reaps the grandchild', async () => {
-    const markerFile = join(tmpdir(), `crashtest-gpid-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const markerFile = join(tmpdir(), `crashbuddy-gpid-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     tempDirs.push(markerFile);
 
     const script = [
@@ -257,7 +257,7 @@ describe('startNextJsServer', () => {
       'process.exit(1);',
     ].join('\n');
 
-    const root = await createSyntheticNextProject('crashtest-early-crash-', script);
+    const root = await createSyntheticNextProject('crashbuddy-early-crash-', script);
     await mkdir(join(root, '.next'), { recursive: true });
     await writeFile(join(root, '.next', 'BUILD_ID'), 'build-id\n', 'utf8');
 
@@ -281,7 +281,7 @@ describe('startNextJsServer', () => {
   });
 
   it('retries with a fresh ephemeral port when the first auto-assigned port hits EADDRINUSE', async () => {
-    const attemptFile = join(tmpdir(), `crashtest-retry-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const attemptFile = join(tmpdir(), `crashbuddy-retry-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     tempDirs.push(attemptFile);
 
     const script = [
@@ -299,7 +299,7 @@ describe('startNextJsServer', () => {
       'process.on("SIGTERM", () => server.close(() => process.exit(0)));',
     ].join('\n');
 
-    const root = await createSyntheticNextProject('crashtest-port-retry-', script);
+    const root = await createSyntheticNextProject('crashbuddy-port-retry-', script);
     await mkdir(join(root, '.next'), { recursive: true });
     await writeFile(join(root, '.next', 'BUILD_ID'), 'build-id\n', 'utf8');
 
@@ -337,7 +337,7 @@ describe('startNextJsServer', () => {
         const homeResponse = await fetch(`${server.url}/`);
         expect(homeResponse.status).toBe(200);
         const homeHtml = await homeResponse.text();
-        expect(homeHtml).toContain('CrashTest Victim App');
+        expect(homeHtml).toContain('CrashBuddy Victim App');
 
         const feedbackResponse = await fetch(`${server.url}/api/feedback`, {
           method: 'POST',

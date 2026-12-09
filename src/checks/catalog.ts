@@ -94,11 +94,11 @@ export function checkRequiresServer(
 }
 
 /**
- * Formats all registered checks for `crashtest list` CLI output.
+ * Formats all registered checks for `crashbuddy list` CLI output.
  */
 export function formatCheckCatalog(entries: readonly CheckCatalogEntry[]): string {
   const maxIdWidth = entries.reduce((max, item) => Math.max(max, item.id.length), 0);
-  const header = `Registered CrashTest Checks (${String(entries.length)}):`;
+  const header = `Registered CrashBuddy Checks (${String(entries.length)}):`;
   const lines = entries.map((entry) => {
     const safeId = sanitizeForTerminal(entry.id).padEnd(maxIdWidth);
     const categoryTag = `[${entry.category.toUpperCase()}]`.padEnd(15);

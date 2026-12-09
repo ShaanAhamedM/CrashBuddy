@@ -14,7 +14,7 @@ import {
 import { formatAuditReport } from './core/format-report.js';
 import { isEntryPoint } from './core/is-entry-point.js';
 import { sanitizeForTerminal } from './core/terminal-text.js';
-import { CRASHTEST_VERSION } from './core/version.js';
+import { CRASHBUDDY_VERSION } from './core/version.js';
 import {
   DEFAULT_CAGE_MEMORY_MB,
   MAX_CAGE_MEMORY_MB,
@@ -146,6 +146,10 @@ async function withConsoleRedirectedToStderr<T>(fn: () => Promise<T>): Promise<T
   }
 }
 
+/** Shown at the start of every `run`: CrashBuddy sends hostile traffic, so only point it at your own project. */
+export const OWNERSHIP_NOTICE =
+  'CrashBuddy stress-tests and attacks the project you point it at. Only run it on projects you own or have permission to test.\n\n';
+
 export function createCli(): Command {
   const program = new Command();
 
@@ -160,16 +164,16 @@ export function createCli(): Command {
   };
 
   program
-    .name('crashtest')
+    .name('crashbuddy')
     .description(
       'Production-readiness auditing, load-testing, and browser chaos CLI for Vercel/Next.js apps',
     )
-    .version(CRASHTEST_VERSION)
+    .version(CRASHBUDDY_VERSION)
     .configureOutput(redactedOutputConfig);
 
   program
     .command('list')
-    .description('List all registered CrashTest check IDs, categories, and descriptions')
+    .description('List all registered CrashBuddy check IDs, categories, and descriptions')
     .configureOutput(redactedOutputConfig)
     .action(() => {
       process.stdout.write(`${formatCheckCatalog(getRegisteredCheckCatalog())}\n`);
@@ -177,7 +181,7 @@ export function createCli(): Command {
 
   program
     .command('mcp')
-    .description('Start the local CrashTest Model Context Protocol (MCP) server over stdio')
+    .description('Start the local CrashBuddy Model Context Protocol (MCP) server over stdio')
     .configureOutput(redactedOutputConfig)
     .action(async () => {
       await runStdioMcpServer();
@@ -185,7 +189,7 @@ export function createCli(): Command {
 
   program
     .command('run')
-    .description('Execute registered CrashTest checks against a target project')
+    .description('Execute registered CrashBuddy checks against a target project')
     .configureOutput(redactedOutputConfig)
     .argument('[target]', 'Path to target repository', '.')
     .option(
@@ -244,6 +248,9 @@ export function createCli(): Command {
       [],
     )
     .action(async (target: string, options: RunCommandOptions) => {
+      // On stderr so --json output on stdout stays machine-readable.
+      process.stderr.write(OWNERSHIP_NOTICE);
+
       if (options.dossier !== undefined) {
         await validateDossierFilePath(options.dossier);
       }
@@ -343,7 +350,7 @@ if (isEntryPoint(import.meta.url, process.argv[1])) {
       .split('\n')
       .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
       .join('\n');
-    process.stderr.write(`crashtest: fatal error: ${safeDetail}\n`);
+    process.stderr.write(`crashbuddy: fatal error: ${safeDetail}\n`);
     process.exitCode = 1;
   });
 }

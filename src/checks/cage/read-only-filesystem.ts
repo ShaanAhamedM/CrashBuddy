@@ -127,7 +127,7 @@ async function triggerStandaloneRoutesIfEmpty(ctx: CheckContext): Promise<readon
         path: postRoute,
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ crashtestProbe: 'ro-fs-check' }),
+        body: JSON.stringify({ crashbuddyProbe: 'ro-fs-check' }),
         timeoutMs: 3_000,
         ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
       });

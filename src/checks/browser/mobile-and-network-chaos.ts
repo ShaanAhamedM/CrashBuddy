@@ -248,7 +248,7 @@ async function testApi503Resilience(
         await routeHandler.fulfill({
           status: 503,
           contentType: 'application/json',
-          body: JSON.stringify({ error: 'Service Unavailable (CrashTest API 503 chaos injection)' }),
+          body: JSON.stringify({ error: 'Service Unavailable (CrashBuddy API 503 chaos injection)' }),
         });
       } catch (routeError: unknown) {
         const detail = routeError instanceof Error ? routeError.message : String(routeError);

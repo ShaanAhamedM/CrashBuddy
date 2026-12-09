@@ -289,7 +289,7 @@ async function readBoundedBody(
           totalBytes += remaining;
         }
         truncated = true;
-        await cancelReaderSafely(reader, 'Response exceeded CrashTest probe body cap', signal);
+        await cancelReaderSafely(reader, 'Response exceeded CrashBuddy probe body cap', signal);
         break;
       }
 

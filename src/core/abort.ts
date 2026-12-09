@@ -1,5 +1,5 @@
 /**
- * Shared AbortSignal helpers used across CrashTest checks and probe utilities.
+ * Shared AbortSignal helpers used across CrashBuddy checks and probe utilities.
  */
 
 const DEFAULT_ABORT_MESSAGE = 'Operation aborted.';

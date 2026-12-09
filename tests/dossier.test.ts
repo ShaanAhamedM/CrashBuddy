@@ -66,7 +66,7 @@ describe('Step 6 audit filtering and check catalog', () => {
 
     expect(() =>
       selectCheckPlugins(DEFAULT_CHECK_PLUGINS, ['auth/does-not-exist']),
-    ).toThrow(/Unknown check ID\(s\): auth\/does-not-exist.*crashtest list/);
+    ).toThrow(/Unknown check ID\(s\): auth\/does-not-exist.*crashbuddy list/);
   });
 
   it('lists all registered checks with categories and descriptions', () => {
@@ -78,7 +78,7 @@ describe('Step 6 audit filtering and check catalog', () => {
     }
 
     const formatted = formatCheckCatalog(catalog);
-    expect(formatted).toContain(`Registered CrashTest Checks (${String(DEFAULT_CHECK_PLUGINS.length)}):`);
+    expect(formatted).toContain(`Registered CrashBuddy Checks (${String(DEFAULT_CHECK_PLUGINS.length)}):`);
     expect(formatted).toContain('config/leaked-client-secrets');
     expect(formatted).toContain('auth/idor-cross-account');
     expect(formatted).toContain('browser/page-health-and-hydration');
@@ -97,7 +97,7 @@ describe('Step 6 audit filtering and check catalog', () => {
     expect(audit.results[0]?.passed).toBe(false);
     expect(audit.results[0]?.severity).toBe('critical');
     expect(audit.launchGatePassed).toBe(false);
-    expect(JSON.stringify(audit)).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+    expect(JSON.stringify(audit)).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
   });
 });
 
@@ -234,7 +234,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       platform: 'linux',
     });
     expect(cmd).toBe(
-      "crashtest run '/tmp/demo app' --only auth/idor-cross-account --force-build --port 4321 --allow-remote-load --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
+      "crashbuddy run '/tmp/demo app' --only auth/idor-cross-account --force-build --port 4321 --allow-remote-load --no-browser --ignore-routes /api/reset --auth-config './my auth.json'",
     );
 
     const hostQuotedTarget = quoteShellArgIfNeeded('C:\\Projects\\My App');
@@ -249,7 +249,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       auth,
     });
     expect(hostCmd).toBe(
-      `crashtest run ${hostQuotedTarget} --only concurrency/double-spend-race --url https://staging.example.com --port 3005 --allow-remote-load --auth-config ${hostQuotedAuthCfg}`,
+      `crashbuddy run ${hostQuotedTarget} --only concurrency/double-spend-race --url https://staging.example.com --port 3005 --allow-remote-load --auth-config ${hostQuotedAuthCfg}`,
     );
     expect(hostCmd).not.toContain('--user-a-header');
     expect(hostCmd).not.toContain('--user-b-header');
@@ -276,7 +276,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
 
     expect(markdown).not.toContain('config/workspace-sanity');
     expect(markdown).toContain(
-      'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --port 4100 --allow-remote-load --no-browser --ignore-routes /api/reset',
+      'crashbuddy run test-fixtures/victim-app --only auth/idor-cross-account --force-build --port 4100 --allow-remote-load --no-browser --ignore-routes /api/reset',
     );
     expect(markdown).toContain('````text');
 
@@ -316,19 +316,19 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         targetInput: '.',
         checkId: 'auth/open-admin-routes',
       }),
-    ).toBe('crashtest run . --only auth/open-admin-routes --force-build');
+    ).toBe('crashbuddy run . --only auth/open-admin-routes --force-build');
     expect(
       formatTargetedRerunCommand({
         targetInput: '.',
         checkId: 'browser/page-health-and-hydration',
       }),
-    ).toBe('crashtest run . --only browser/page-health-and-hydration --force-build');
+    ).toBe('crashbuddy run . --only browser/page-health-and-hydration --force-build');
     expect(
       formatTargetedRerunCommand({
         targetInput: '.',
         checkId: 'cage/read-only-filesystem',
       }),
-    ).toBe('crashtest run . --only cage/read-only-filesystem --force-build');
+    ).toBe('crashbuddy run . --only cage/read-only-filesystem --force-build');
 
     // Static source-file checks do not need a build and omit --force-build.
     expect(
@@ -336,19 +336,19 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         targetInput: '.',
         checkId: 'config/leaked-client-secrets',
       }),
-    ).toBe('crashtest run . --only config/leaked-client-secrets');
+    ).toBe('crashbuddy run . --only config/leaked-client-secrets');
     expect(
       formatTargetedRerunCommand({
         targetInput: '.',
         checkId: 'auth/unprotected-server-actions',
       }),
-    ).toBe('crashtest run . --only auth/unprotected-server-actions');
+    ).toBe('crashbuddy run . --only auth/unprotected-server-actions');
     expect(
       formatTargetedRerunCommand({
         targetInput: '.',
         checkId: 'config/workspace-sanity',
       }),
-    ).toBe('crashtest run . --only config/workspace-sanity');
+    ).toBe('crashbuddy run . --only config/workspace-sanity');
 
     // When --no-server is requested, --force-build is omitted even for server-needing checks.
     expect(
@@ -357,7 +357,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         checkId: 'auth/open-admin-routes',
         noServer: true,
       }),
-    ).toBe('crashtest run . --only auth/open-admin-routes --no-server');
+    ).toBe('crashbuddy run . --only auth/open-admin-routes --no-server');
 
     // Derives behavior dynamically from plugin metadata rather than a hardcoded ID list.
     const customPlugins: readonly CheckPlugin[] = [
@@ -386,14 +386,14 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         checkId: 'custom/runtime-probe',
         plugins: customPlugins,
       }),
-    ).toBe('crashtest run . --only custom/runtime-probe --force-build');
+    ).toBe('crashbuddy run . --only custom/runtime-probe --force-build');
     expect(
       formatTargetedRerunCommand({
         targetInput: '.',
         checkId: 'custom/static-lint',
         plugins: customPlugins,
       }),
-    ).toBe('crashtest run . --only custom/static-lint');
+    ).toBe('crashbuddy run . --only custom/static-lint');
 
     // Fix Dossier combines both kinds cleanly in the same report.
     const mixedAudit: AuditRunResult = {
@@ -437,9 +437,9 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     };
 
     const dossier = formatFixDossier(mixedAudit, { targetInput: '.' });
-    expect(dossier).toContain('```bash\ncrashtest run . --only auth/open-admin-routes --force-build\n```');
-    expect(dossier).toContain('```bash\ncrashtest run . --only config/leaked-client-secrets\n```');
-    expect(dossier).toContain('```bash\ncrashtest run . --only auth/unprotected-server-actions\n```');
+    expect(dossier).toContain('```bash\ncrashbuddy run . --only auth/open-admin-routes --force-build\n```');
+    expect(dossier).toContain('```bash\ncrashbuddy run . --only config/leaked-client-secrets\n```');
+    expect(dossier).toContain('```bash\ncrashbuddy run . --only auth/unprotected-server-actions\n```');
     expect(dossier).not.toContain('config/leaked-client-secrets --force-build');
     expect(dossier).not.toContain('auth/unprotected-server-actions --force-build');
   });
@@ -452,7 +452,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         checkId: 'auth/open-admin-routes',
         url: 'http://localhost:3000',
       }),
-    ).toBe('crashtest run . --only auth/open-admin-routes --url http://localhost:3000');
+    ).toBe('crashbuddy run . --only auth/open-admin-routes --url http://localhost:3000');
 
     expect(
       formatTargetedRerunCommand({
@@ -462,7 +462,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         forceBuild: true,
         noBrowser: true,
       }),
-    ).toBe('crashtest run . --only auth/open-admin-routes --url http://127.0.0.1:4123 --no-browser');
+    ).toBe('crashbuddy run . --only auth/open-admin-routes --url http://127.0.0.1:4123 --no-browser');
 
     expect(
       formatTargetedRerunCommand({
@@ -470,7 +470,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         checkId: 'config/leaked-client-secrets',
         url: 'https://preview.example.com/app',
       }),
-    ).toBe('crashtest run . --only config/leaked-client-secrets --url https://preview.example.com/app');
+    ).toBe('crashbuddy run . --only config/leaked-client-secrets --url https://preview.example.com/app');
 
     // URL with userinfo credentials, query string (key=value and bare), fragment, and auth secret must be scrubbed and shell-quoted.
     const auth: AuthConfig = {
@@ -486,7 +486,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       platform: 'linux',
     });
     expect(scrubbedCmd).toBe(
-      "crashtest run . --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/[REDACTED]?token=[REDACTED]&[REDACTED]#[REDACTED]'",
+      "crashbuddy run . --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/[REDACTED]?token=[REDACTED]&[REDACTED]#[REDACTED]'",
     );
     expect(scrubbedCmd).not.toContain('alice');
     expect(scrubbedCmd).not.toContain('url_pass_secret_333');
@@ -505,7 +505,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         platform: 'linux',
       }),
     ).toBe(
-      "crashtest run . --only auth/open-admin-routes --url 'https://preview.example.com/my app/it'\\''s'",
+      "crashbuddy run . --only auth/open-admin-routes --url 'https://preview.example.com/my app/it'\\''s'",
     );
 
     // No URL (or blank URL) preserves existing behavior including --force-build for server-needing checks.
@@ -514,14 +514,14 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
         targetInput: '.',
         checkId: 'auth/open-admin-routes',
       }),
-    ).toBe('crashtest run . --only auth/open-admin-routes --force-build');
+    ).toBe('crashbuddy run . --only auth/open-admin-routes --force-build');
     expect(
       formatTargetedRerunCommand({
         targetInput: '.',
         checkId: 'auth/open-admin-routes',
         url: '   ',
       }),
-    ).toBe('crashtest run . --only auth/open-admin-routes --force-build');
+    ).toBe('crashbuddy run . --only auth/open-admin-routes --force-build');
 
     // formatFixDossier plumbs rerunContext.url into every re-check command and omits --force-build,
     // while omitting --url when audit.effectiveUrl came from a local server (rerunContext.url unset).
@@ -534,7 +534,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       platform: 'linux',
     });
     expect(externalUrlDossier).toContain(
-      "crashtest run test-fixtures/victim-app --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/?token=[REDACTED]#[REDACTED]' --no-browser",
+      "crashbuddy run test-fixtures/victim-app --only auth/idor-cross-account --url 'https://[REDACTED]@preview.example.com/?token=[REDACTED]#[REDACTED]' --no-browser",
     );
     expect(externalUrlDossier).not.toContain('--force-build');
     expect(externalUrlDossier).not.toContain('url_pass_secret_333');
@@ -547,7 +547,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       auth: sampleAuth,
     });
     expect(localServerDossier).toContain(
-      'crashtest run test-fixtures/victim-app --only auth/idor-cross-account --force-build --no-browser',
+      'crashbuddy run test-fixtures/victim-app --only auth/idor-cross-account --force-build --no-browser',
     );
     expect(localServerDossier).not.toContain('--url');
     expect(localServerDossier).not.toContain('--port');
@@ -555,7 +555,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
   });
 
   it('plumbs --port and --allow-remote-load through CLI dossier output while never emitting secret header flags', async () => {
-    const projectDir = await createTempDir('crashtest dossier dir ');
+    const projectDir = await createTempDir('crashbuddy dossier dir ');
     await writeFixtureFiles(projectDir, {
       'package.json': JSON.stringify({ dependencies: { next: '16.0.0' } }),
       '.env': 'NEXT_PUBLIC_STRIPE_SECRET_KEY=sk_live_FAKE_CLI_TEST_123\n',
@@ -569,7 +569,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
       const cli = createCli();
       await cli.parseAsync([
         'node',
-        'crashtest',
+        'crashbuddy',
         'run',
         projectDir,
         '--only',
@@ -595,7 +595,7 @@ describe('Step 6 JSON report and Markdown Fix Dossier formatting', () => {
     const writtenDossier = await readFile(dossierPath, 'utf8');
     const expectedTargetArg = quoteShellArgIfNeeded(projectDir);
     expect(writtenDossier).toContain(
-      `crashtest run ${expectedTargetArg} --only config/leaked-client-secrets --port 4567 --allow-remote-load --no-server`,
+      `crashbuddy run ${expectedTargetArg} --only config/leaked-client-secrets --port 4567 --allow-remote-load --no-server`,
     );
     expect(writtenDossier).not.toContain('--user-a-header');
     expect(writtenDossier).not.toContain('--user-b-header');

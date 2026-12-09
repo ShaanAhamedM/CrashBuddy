@@ -318,7 +318,7 @@ export function patchReadOnlyFsTraps(
     if (!isCallable(original)) {
       return;
     }
-    const wrapped = function crashtestFsTrap(this: unknown, ...args: unknown[]): unknown {
+    const wrapped = function crashbuddyFsTrap(this: unknown, ...args: unknown[]): unknown {
       for (const pathArgIndex of pathArgIndexes) {
         inspectWriteTarget(opName, args[pathArgIndex]);
       }
@@ -333,7 +333,7 @@ export function patchReadOnlyFsTraps(
     if (!isCallable(original)) {
       return;
     }
-    const wrapped = function crashtestFsOpenTrap(this: unknown, ...args: unknown[]): unknown {
+    const wrapped = function crashbuddyFsOpenTrap(this: unknown, ...args: unknown[]): unknown {
       const candidateFlags = typeof args[1] === 'function' ? undefined : args[1];
       if (isWriteOpenFlags(candidateFlags, config.constants)) {
         inspectWriteTarget(opName, args[0]);

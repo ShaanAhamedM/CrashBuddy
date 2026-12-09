@@ -246,7 +246,7 @@ export function validateCageMemoryLimitMb(value: number): number {
 }
 
 /**
- * Host-side controller for a child Next.js process running inside CrashTest's Serverless
+ * Host-side controller for a child Next.js process running inside CrashBuddy's Serverless
  * Production Cage. Manages atomic chaos control transitions, bounded chunked incremental NDJSON
  * telemetry parsing, monotonic outbound cursors, and signal-safe temporary directory cleanup.
  */
@@ -312,7 +312,7 @@ export class CageController {
     const memoryLimitMb = validateCageMemoryLimitMb(
       options.memoryLimitMb ?? DEFAULT_CAGE_MEMORY_MB,
     );
-    const tempDir = await mkdtemp(join(tmpdir(), 'crashtest-cage-'));
+    const tempDir = await mkdtemp(join(tmpdir(), 'crashbuddy-cage-'));
     const telemetryPath = join(tempDir, 'telemetry.ndjson');
     const controlPath = join(tempDir, 'control.json');
 
@@ -336,9 +336,9 @@ export class CageController {
   /** Environment variables passed to the sandboxed child Next.js server process. */
   public getEnvVars(): Readonly<Record<string, string>> {
     return {
-      CRASHTEST_CAGE_TELEMETRY_PATH: this.telemetryPath,
-      CRASHTEST_CAGE_CONTROL_PATH: this.controlPath,
-      CRASHTEST_CAGE_ROOT_DIR: this.rootDir,
+      CRASHBUDDY_CAGE_TELEMETRY_PATH: this.telemetryPath,
+      CRASHBUDDY_CAGE_CONTROL_PATH: this.controlPath,
+      CRASHBUDDY_CAGE_ROOT_DIR: this.rootDir,
     };
   }
 

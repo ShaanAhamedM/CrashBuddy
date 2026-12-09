@@ -28,8 +28,8 @@ const CHECK_ID = 'concurrency/single-packet-race';
 const DEFAULT_SINGLE_PACKET_SOCKETS = 15;
 const PRE_FLUSH_SETTLE_MS = 15;
 const SOCKET_TIMEOUT_MS = 5_000;
-export const SINGLE_PACKET_PROBE_CODE = 'CRASHTEST-SP-COUPON-1';
-const SINGLE_PACKET_PROBE_USER = 'crashtest-sp-user-1';
+export const SINGLE_PACKET_PROBE_CODE = 'CRASHBUDDY-SP-COUPON-1';
+const SINGLE_PACKET_PROBE_USER = 'crashbuddy-sp-user-1';
 
 export interface SinglePacketRaceOptions {
   readonly concurrency?: number;

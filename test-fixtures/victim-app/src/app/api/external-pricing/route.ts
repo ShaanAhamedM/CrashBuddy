@@ -11,7 +11,7 @@ export async function GET() {
   let upstreamResponse: Response;
   try {
     // Missing AbortSignal.timeout(): stalls indefinitely when upstream latency spikes!
-    upstreamResponse = await fetch('https://pricing.crashtest.invalid/v1/rates');
+    upstreamResponse = await fetch('https://pricing.crashbuddy.invalid/v1/rates');
   } catch {
     return NextResponse.json({
       source: 'offline-cache-fallback',

@@ -147,7 +147,7 @@ export function formatAuditReport(
 
   const survival = computeLaunchSurvivalVerdict(results);
   const verdictLines = [
-    'CRASHTEST LAUNCH-DAY VERDICT:',
+    'CRASHBUDDY LAUNCH-DAY VERDICT:',
     `  Survival Score: ${survival.survivalScore}/100  [${survival.verdict}]`,
   ];
 

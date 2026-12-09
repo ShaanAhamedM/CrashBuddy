@@ -39,7 +39,7 @@ const ASSET_RESOURCE_TYPES = new Set(['document', 'script', 'stylesheet']);
  * a standard `DOMException(..., 'QuotaExceededError')`.
  */
 export const STORAGE_QUOTA_INIT_SCRIPT = `(() => {
-  const crashtestQuotaFull = function crashtestQuotaFull() {
+  const crashbuddyQuotaFull = function crashbuddyQuotaFull() {
     let storageKind = 'Storage';
     try {
       if (typeof window !== 'undefined' && this === window.sessionStorage) {
@@ -58,7 +58,7 @@ export const STORAGE_QUOTA_INIT_SCRIPT = `(() => {
 
   if (typeof Storage !== 'undefined' && Storage.prototype) {
     Object.defineProperty(Storage.prototype, 'setItem', {
-      value: crashtestQuotaFull,
+      value: crashbuddyQuotaFull,
       configurable: true,
       writable: true,
     });
@@ -69,7 +69,7 @@ export const STORAGE_QUOTA_INIT_SCRIPT = `(() => {
       const store = globalThis[name];
       if (store && Object.prototype.hasOwnProperty.call(store, 'setItem')) {
         Object.defineProperty(store, 'setItem', {
-          value: crashtestQuotaFull,
+          value: crashbuddyQuotaFull,
           configurable: true,
           writable: true,
         });

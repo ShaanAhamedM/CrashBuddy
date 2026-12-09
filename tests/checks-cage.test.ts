@@ -114,7 +114,7 @@ describe('Step 7 CageController telemetry, atomic control, and cleanup', () => {
   });
 
   it('parses incremental NDJSON safely, survives trailing partial/malformed lines, switches chaos atomically, and cleans up idempotently', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-cage-unit-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-cage-unit-'));
     tempDirs.push(projectDir);
 
     const controller = await CageController.create({
@@ -125,9 +125,9 @@ describe('Step 7 CageController telemetry, atomic control, and cleanup', () => {
 
     expect(existsSync(controller.tempDir)).toBe(true);
     expect(controller.getEnvVars()).toEqual({
-      CRASHTEST_CAGE_TELEMETRY_PATH: controller.telemetryPath,
-      CRASHTEST_CAGE_CONTROL_PATH: controller.controlPath,
-      CRASHTEST_CAGE_ROOT_DIR: projectDir,
+      CRASHBUDDY_CAGE_TELEMETRY_PATH: controller.telemetryPath,
+      CRASHBUDDY_CAGE_CONTROL_PATH: controller.controlPath,
+      CRASHBUDDY_CAGE_ROOT_DIR: projectDir,
     });
 
     await controller.setChaosMode('status-503');
@@ -368,7 +368,7 @@ describe('Step 7 Launch Survival Score & Verdict banners', () => {
     };
 
     const reportText = formatAuditReport(results, { cageTelemetry });
-    expect(reportText).toContain('CRASHTEST LAUNCH-DAY VERDICT:');
+    expect(reportText).toContain('CRASHBUDDY LAUNCH-DAY VERDICT:');
     expect(reportText).toContain('Survival Score: 55/100  [DO NOT SHIP]');
     expect(reportText).toContain('Peak Heap 142.3 MB / 512 MB | Max Event-Loop p99 Lag 245.6 ms');
     expect(reportText).toContain('What kills you first in production:');
@@ -408,7 +408,7 @@ describe('Step 7 Launch Survival Score & Verdict banners', () => {
         checkId: 'cage/memory-and-event-loop',
         cageMemoryMb: 1024,
       }),
-    ).toBe('crashtest run ./sample-app --only cage/memory-and-event-loop --force-build --cage-memory-mb 1024');
+    ).toBe('crashbuddy run ./sample-app --only cage/memory-and-event-loop --force-build --cage-memory-mb 1024');
   });
 });
 
@@ -435,7 +435,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
   });
 
   it('flags N+1 outbound waterfalls cleanly (high >= 10, medium >= 8, pass below threshold)', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-nplus1-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-nplus1-'));
     tempDirs.push(projectDir);
     const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
     controllersToCleanup.push(cage);
@@ -501,7 +501,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
   });
 
   it('does not call many DIFFERENT outbound calls an N+1; only repeats of the same call count', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-nplus1-distinct-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-nplus1-distinct-'));
     tempDirs.push(projectDir);
     const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
     controllersToCleanup.push(cage);
@@ -551,7 +551,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
   });
 
   it('passes cage/outbound-api-chaos for a resilient route using AbortSignal.timeout() and graceful 503/429 handling, and resets chaos mode', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-resilient-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-resilient-'));
     tempDirs.push(projectDir);
     const serverScript = join(projectDir, 'resilient-server.mjs');
     await writeFile(
@@ -562,7 +562,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
         'const server = createServer(async (req, res) => {',
         "  if (req.url === '/api/resilient') {",
         '    try {',
-        "      const upstream = await fetch('https://pricing.crashtest.invalid/v1/rates', {",
+        "      const upstream = await fetch('https://pricing.crashbuddy.invalid/v1/rates', {",
         '        signal: AbortSignal.timeout(400),',
         '      });',
         '      if (!upstream.ok) {',
@@ -645,7 +645,7 @@ describe('Step 7 Cage Checks unit & resilient verification', () => {
 
 describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, GC sawtooth, N+1 noise, crash safety)', () => {
   it('permits /tmp, canonical os.tmpdir(), and .next/cache while catching copyFile/rename traps and resisting re-entrancy', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-fstrap-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-fstrap-'));
     tempDirs.push(projectDir);
     await mkdir(join(projectDir, '.next', 'cache'), { recursive: true });
 
@@ -727,7 +727,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
   });
 
   it('also traps deletes, truncation and rename sources, and ignores letter case only on Windows and macOS', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-fstrap-del-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-fstrap-del-'));
     tempDirs.push(projectDir);
 
     // Pretend nothing exists on disk so the host file system's own case rules cannot influence the result.
@@ -822,7 +822,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     expect(isCageLoopbackHost('169.254.169.254')).toBe(false);
 
     // 2. Rapid back-to-back control state updates (same millisecond) must never read stale state.
-    const tmpDir = await mkdtemp(join(tmpdir(), 'crashtest-ctl-'));
+    const tmpDir = await mkdtemp(join(tmpdir(), 'crashbuddy-ctl-'));
     tempDirs.push(tmpDir);
     const controller = await CageController.create({ rootDir: tmpDir, memoryLimitMb: 512 });
     controllersToCleanup.push(controller);
@@ -1134,7 +1134,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
   });
 
   it('catches new server crash logs in outboundApiChaosCheck even when ServerLogSpy ring buffer is already wrapped', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-wrap-chaos-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-wrap-chaos-'));
     tempDirs.push(projectDir);
     const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
     controllersToCleanup.push(cage);
@@ -1219,7 +1219,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
   });
 
   it('does not call a handled, logged upstream error a crash in outboundApiChaosCheck', async () => {
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-handled-chaos-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-handled-chaos-'));
     tempDirs.push(projectDir);
     const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
     controllersToCleanup.push(cage);
@@ -1337,7 +1337,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
     expect(realLeakAnalysis?.sustainedLeak).toBe(true);
 
     // 4. N+1 check ignores stale `delay` stragglers and one-time cold-start bursts (confirmed on 2nd probe).
-    const projectDir = await mkdtemp(join(tmpdir(), 'crashtest-n1-noise-'));
+    const projectDir = await mkdtemp(join(tmpdir(), 'crashbuddy-n1-noise-'));
     tempDirs.push(projectDir);
     const cage = await CageController.create({ rootDir: projectDir, memoryLimitMb: 512 });
     controllersToCleanup.push(cage);
@@ -1473,7 +1473,7 @@ describe('Step 7 hostile-review regression tests (FS symlinks, outbound traps, G
   });
 
   it('attaches cage-agent cleanly from paths with spaces and skips duplicate metrics inside worker_threads', async () => {
-    const spacedBase = await mkdtemp(join(tmpdir(), 'crashtest spaced cage '));
+    const spacedBase = await mkdtemp(join(tmpdir(), 'crashbuddy spaced cage '));
     tempDirs.push(spacedBase);
     const workerTestScript = join(spacedBase, 'worker-host.mjs');
     await writeFile(
@@ -1596,7 +1596,7 @@ describe('Step 7 Production Cage integration against test-fixtures/victim-app', 
         expect(outboundChaos.evidence).toContain('AbortSignal.timeout()');
 
         const serializedAll = JSON.stringify(results);
-        expect(serializedAll).not.toContain('sk_live_FAKE_CRASHTEST_KEY_12345');
+        expect(serializedAll).not.toContain('sk_live_FAKE_CRASHBUDDY_KEY_12345');
 
         const resetAfter = await fetch(`${server.url}/api/reset`, { method: 'POST' });
         expect(resetAfter.status).toBe(200);

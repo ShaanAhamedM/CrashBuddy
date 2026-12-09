@@ -1,6 +1,6 @@
 # Victim App Bug Manifest (Answer Key)
 
-This app (`test-fixtures/victim-app`) is a deliberately vulnerable Next.js App Router target used to prove CrashTest's checks find real bugs.
+This app (`test-fixtures/victim-app`) is a deliberately vulnerable Next.js App Router target used to prove CrashBuddy's checks find real bugs.
 
 > **Resetting state between tests:** Send `POST /api/reset` (`src/app/api/reset/route.ts`) to reset the in-memory store (`walletBalance: 100`, users, orders, coupons, and login attempt count).
 
@@ -83,7 +83,7 @@ This app (`test-fixtures/victim-app`) is a deliberately vulnerable Next.js App R
 ## Bug 15: Unhandled External API Outage & Missing Timeout
 - **Where:** `GET /api/external-pricing` (`src/app/api/external-pricing/route.ts`)
 - **Bug Type:** External Outbound Fault Vulnerability (`cage`)
-- **How to Trigger:** Calls `fetch('https://pricing.crashtest.invalid/v1/rates')` with no `AbortSignal.timeout()` and no `!res.ok` HTTP status guard. Falls back when offline in local dev, but stalls for the full upstream timeout under latency injection and crashes with an unhandled HTTP `500 TypeError` when upstream returns `503` or `429`.
+- **How to Trigger:** Calls `fetch('https://pricing.crashbuddy.invalid/v1/rates')` with no `AbortSignal.timeout()` and no `!res.ok` HTTP status guard. Falls back when offline in local dev, but stalls for the full upstream timeout under latency injection and crashes with an unhandled HTTP `500 TypeError` when upstream returns `503` or `429`.
 
 ## Bug 16: RSC Flight Wire Over-Fetch Leak
 - **Where:** `/account-preview` (`src/app/account-preview/page.tsx` + `src/components/AccountPreviewCard.tsx`)

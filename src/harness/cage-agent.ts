@@ -15,7 +15,7 @@ const HISTOGRAM_RESOLUTION_MS = 20;
 const TEARDOWN_TELEMETRY_ERR_CODES = new Set(['ENOENT', 'ENOTDIR', 'EPIPE', 'EBADF', 'EPERM']);
 
 declare global {
-  var __crashtestCageInstalled: boolean | undefined;
+  var __crashbuddyCageInstalled: boolean | undefined;
 }
 
 function roundTwoDecimals(value: number): number {
@@ -49,24 +49,24 @@ function isNodeHttpModule(value: unknown): value is NodeHttpLikeModule {
 }
 
 /**
- * Installs CrashTest's Serverless Production Cage hooks into the running child Node.js process.
+ * Installs CrashBuddy's Serverless Production Cage hooks into the running child Node.js process.
  * Idempotent and quiet on stdout/stderr; exits as a no-op when telemetry env vars are absent.
  */
 export function installCageAgent(): void {
-  const telemetryPath = process.env['CRASHTEST_CAGE_TELEMETRY_PATH']?.trim();
-  const rootDir = process.env['CRASHTEST_CAGE_ROOT_DIR']?.trim();
-  const controlPath = process.env['CRASHTEST_CAGE_CONTROL_PATH']?.trim();
+  const telemetryPath = process.env['CRASHBUDDY_CAGE_TELEMETRY_PATH']?.trim();
+  const rootDir = process.env['CRASHBUDDY_CAGE_ROOT_DIR']?.trim();
+  const controlPath = process.env['CRASHBUDDY_CAGE_CONTROL_PATH']?.trim();
 
   if (
     telemetryPath === undefined ||
     telemetryPath === '' ||
     rootDir === undefined ||
     rootDir === '' ||
-    globalThis.__crashtestCageInstalled === true
+    globalThis.__crashbuddyCageInstalled === true
   ) {
     return;
   }
-  globalThis.__crashtestCageInstalled = true;
+  globalThis.__crashbuddyCageInstalled = true;
 
   const require = createRequire(import.meta.url);
   const rawFsUnknown: unknown = require('node:fs');
@@ -111,7 +111,7 @@ export function installCageAgent(): void {
         reportedUnexpectedTelemetryError = true;
         const msg =
           telemetryError instanceof Error ? telemetryError.message : String(telemetryError);
-        process.stderr.write(`CrashTest cage telemetry write warning: ${msg}\n`);
+        process.stderr.write(`CrashBuddy cage telemetry write warning: ${msg}\n`);
       }
     }
   };

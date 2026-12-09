@@ -59,7 +59,7 @@ function resolveCageAgentPath(): string {
     }
   }
   throw new Error(
-    `CrashTest Production Cage preload agent not found (${candidates[1]}). Run "npm run build" to generate dist/cage-agent.mjs.`,
+    `CrashBuddy Production Cage preload agent not found (${candidates[1]}). Run "npm run build" to generate dist/cage-agent.mjs.`,
   );
 }
 

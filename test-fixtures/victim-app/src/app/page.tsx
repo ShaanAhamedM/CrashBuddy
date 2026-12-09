@@ -3,8 +3,8 @@ import Link from 'next/link';
 export default function HomePage() {
   return (
     <main style={{ fontFamily: 'sans-serif', padding: '2rem' }}>
-      <h1>CrashTest Victim App</h1>
-      <p>Deliberately vulnerable Next.js fixture app for testing CrashTest.</p>
+      <h1>CrashBuddy Victim App</h1>
+      <p>Deliberately vulnerable Next.js fixture app for testing CrashBuddy.</p>
       <ul>
         <li>
           <Link href="/shop">Shop</Link>
