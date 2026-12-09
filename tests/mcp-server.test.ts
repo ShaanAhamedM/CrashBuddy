@@ -103,8 +103,11 @@ describe('Step 6 CrashBuddy MCP server (InMemoryTransport)', () => {
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
         'crashbuddy_audit',
         'crashbuddy_discover',
+        'crashbuddy_get_issue',
         'crashbuddy_list_checks',
+        'crashbuddy_list_issues',
         'crashbuddy_verify_check',
+        'crashbuddy_verify_fix',
       ]);
 
       const checksRes = await client.callTool({ name: 'crashbuddy_list_checks', arguments: {} });

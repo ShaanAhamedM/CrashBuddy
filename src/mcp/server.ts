@@ -30,12 +30,23 @@ import {
   type FixDossierRerunContext,
 } from '../core/format-dossier.js';
 import { sanitizeForTerminal } from '../core/terminal-text.js';
+import { SCORE_AREAS, type ScoreAreaId } from '../core/score-summary.js';
 import { CRASHBUDDY_VERSION } from '../core/version.js';
 import { hasControlChar } from '../core/text-guards.js';
 import { discoverNextJsProject } from '../discovery/nextjs.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { DiscoveredProject } from '../types/discovery.js';
+import { IssueStore, rerunContextOf, type AuditSettings, type IssueSnapshot } from './issue-store.js';
+import {
+  findIssue,
+  ISSUE_AREAS,
+  ISSUE_SEVERITIES,
+  listIssuesPayload,
+  MAX_ISSUE_LIMIT,
+  verifyFixPayload,
+  type IssueFilter,
+} from './issue-tools.js';
 
 const MCP_SHUTDOWN_DRAIN_TIMEOUT_MS = 3_000;
 
@@ -153,6 +164,83 @@ const CRASHBUDDY_TOOLS: readonly Tool[] = [
         },
       },
       required: ['targetDir', 'checkId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'crashbuddy_list_issues',
+    description:
+      'List the open issues from the latest crashbuddy_audit of a project, worst first, with the score and verdict. Each issue has an id, severity, area, title, and the files and lines it points at. Run crashbuddy_audit first. Use crashbuddy_get_issue for the proof and a ready-to-paste fix prompt.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetDir: {
+          type: 'string',
+          description: 'Path to the project directory that was audited.',
+        },
+        minSeverity: {
+          type: 'string',
+          enum: [...ISSUE_SEVERITIES],
+          description: 'Only show issues at this severity or worse.',
+        },
+        area: {
+          type: 'string',
+          enum: [...ISSUE_AREAS],
+          description: 'Only show issues in this score area.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_ISSUE_LIMIT,
+          description: 'Most issues to return. Defaults to 25.',
+        },
+      },
+      required: ['targetDir'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'crashbuddy_get_issue',
+    description:
+      'Get one open issue in full: what is wrong, where (files and lines), the evidence, a fix hint, a ready-to-paste fixPrompt, and the command that checks it again. Use an id from crashbuddy_list_issues.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetDir: {
+          type: 'string',
+          description: 'Path to the project directory that was audited.',
+        },
+        issueId: {
+          type: 'string',
+          description: 'Issue id from crashbuddy_list_issues (it is the check id).',
+        },
+      },
+      required: ['targetDir', 'issueId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'crashbuddy_verify_fix',
+    description:
+      'After fixing an issue, run just its check again the same way the audit ran, and report whether it is fixed, the score before and after, and the next issue to work on. Does not change any files. Pass forceBuild: true after editing a Next.js project that needs a rebuild.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetDir: {
+          type: 'string',
+          description: 'Path to the project directory that was audited.',
+        },
+        issueId: {
+          type: 'string',
+          description: 'Issue id from crashbuddy_list_issues (it is the check id).',
+        },
+        forceBuild: {
+          type: 'boolean',
+          description:
+            'Force a fresh Next.js production build first. Defaults to true for Next.js checks that need a running server.',
+        },
+      },
+      required: ['targetDir', 'issueId'],
       additionalProperties: false,
     },
   },
@@ -374,6 +462,68 @@ function parseListChecksArgs(rawArgs: unknown): void {
     throw new Error('Arguments for "crashbuddy_list_checks" must be an empty JSON object.');
   }
   assertAllowedKeys(rawArgs, new Set<string>(), 'crashbuddy_list_checks');
+}
+
+function parseListIssuesArgs(rawArgs: unknown): {
+  readonly targetDir: string;
+  readonly filter: IssueFilter;
+} {
+  const tool = 'crashbuddy_list_issues';
+  if (!isPlainObject(rawArgs)) {
+    throw new Error(`Arguments for "${tool}" must be a JSON object.`);
+  }
+  assertAllowedKeys(rawArgs, new Set(['targetDir', 'minSeverity', 'area', 'limit']), tool);
+  const targetDir = readRequiredString(rawArgs, 'targetDir', tool);
+  const minSeverity = readOptionalString(rawArgs, 'minSeverity', tool);
+  const area = readOptionalString(rawArgs, 'area', tool);
+  const rawLimit = rawArgs['limit'];
+  let limit: number | undefined;
+  if (rawLimit !== undefined) {
+    if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1) {
+      throw new Error(`Optional argument "limit" for tool "${tool}" must be a positive integer.`);
+    }
+    limit = Math.min(rawLimit, MAX_ISSUE_LIMIT);
+  }
+  const severity = ISSUE_SEVERITIES.find((candidate) => candidate === minSeverity);
+  if (minSeverity !== undefined && severity === undefined) {
+    throw new Error(
+      `Optional argument "minSeverity" for tool "${tool}" must be one of: ${ISSUE_SEVERITIES.join(', ')}.`,
+    );
+  }
+  const areaId: ScoreAreaId | undefined = SCORE_AREAS.find((candidate) => candidate.id === area)?.id;
+  if (area !== undefined && areaId === undefined) {
+    throw new Error(
+      `Optional argument "area" for tool "${tool}" must be one of: ${ISSUE_AREAS.join(', ')}.`,
+    );
+  }
+  return {
+    targetDir,
+    filter: {
+      ...(severity !== undefined ? { minSeverity: severity } : {}),
+      ...(areaId !== undefined ? { area: areaId } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    },
+  };
+}
+
+function parseIssueArgs(
+  rawArgs: unknown,
+  tool: 'crashbuddy_get_issue' | 'crashbuddy_verify_fix',
+): { readonly targetDir: string; readonly issueId: string; readonly forceBuild?: boolean } {
+  if (!isPlainObject(rawArgs)) {
+    throw new Error(`Arguments for "${tool}" must be a JSON object.`);
+  }
+  assertAllowedKeys(
+    rawArgs,
+    new Set(tool === 'crashbuddy_verify_fix' ? ['targetDir', 'issueId', 'forceBuild'] : ['targetDir', 'issueId']),
+    tool,
+  );
+  const forceBuild = readOptionalBoolean(rawArgs, 'forceBuild', tool);
+  return {
+    targetDir: readRequiredString(rawArgs, 'targetDir', tool),
+    issueId: readRequiredString(rawArgs, 'issueId', tool),
+    ...(forceBuild !== undefined ? { forceBuild } : {}),
+  };
 }
 
 interface ParsedAuditArgs {
@@ -619,6 +769,7 @@ interface ToolExecutionContext {
   readonly auditQueue: AuditExecutionQueue;
   readonly runAuditImpl: (options: AuditRunOptions) => Promise<AuditRunResult>;
   readonly trackActiveTask: <T>(task: Promise<T>) => Promise<T>;
+  readonly issueStore: IssueStore;
   readonly onAuthLoaded?: (auth: AuthConfig | undefined) => void;
 }
 
@@ -634,10 +785,17 @@ interface McpAuditToolInvocation {
   readonly authConfigPath?: string;
 }
 
-async function executeMcpAuditTool(
+interface McpAuditRun {
+  readonly audit: AuditRunResult;
+  readonly settings: AuditSettings;
+  readonly rerunContext: FixDossierRerunContext;
+}
+
+/** Runs one audit through the queue and remembers its results for the issue tools. */
+async function runMcpAudit(
   invocation: McpAuditToolInvocation,
   execCtx: ToolExecutionContext,
-): Promise<CallToolResult> {
+): Promise<McpAuditRun> {
   const resolvedDir = await validateTargetDirectory(invocation.targetDir);
   const { resolvedAuthConfigPath, auth } = await loadMcpAuthConfig(
     resolvedDir,
@@ -670,19 +828,97 @@ async function executeMcpAuditTool(
     ),
   );
 
+  const settings: AuditSettings = {
+    targetInput: invocation.targetDir,
+    ...(invocation.url !== undefined ? { url: invocation.url } : {}),
+    noServer: invocation.noServer === true,
+    noBrowser: invocation.noBrowser === true,
+    ...(invocation.ignoreRoutes !== undefined ? { ignoreRoutes: invocation.ignoreRoutes } : {}),
+    ...(resolvedAuthConfigPath !== undefined ? { authConfigPath: resolvedAuthConfigPath } : {}),
+    ...(auth !== undefined ? { auth } : {}),
+  };
+  execCtx.issueStore.record(resolvedDir, audit, settings, invocation.onlyChecks !== undefined);
+  return { audit, settings, rerunContext: rerunContextOf(settings) };
+}
+
+async function executeMcpAuditTool(
+  invocation: McpAuditToolInvocation,
+  execCtx: ToolExecutionContext,
+): Promise<CallToolResult> {
+  const { audit, rerunContext } = await runMcpAudit(invocation, execCtx);
   return formatMcpAuditCallResult({
     audit,
     ...(invocation.verifyCheckId !== undefined ? { verifyCheckId: invocation.verifyCheckId } : {}),
-    rerunContext: {
-      targetInput: invocation.targetDir,
-      ...(invocation.url !== undefined ? { url: invocation.url } : {}),
-      noServer: invocation.noServer === true,
-      noBrowser: invocation.noBrowser === true,
-      ...(invocation.ignoreRoutes !== undefined ? { ignoreRoutes: invocation.ignoreRoutes } : {}),
-      ...(resolvedAuthConfigPath !== undefined ? { authConfigPath: resolvedAuthConfigPath } : {}),
-      ...(auth !== undefined ? { auth } : {}),
-    },
+    rerunContext,
   });
+}
+
+function jsonResult(payload: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+}
+
+async function requireSnapshot(
+  targetDir: string,
+  execCtx: ToolExecutionContext,
+): Promise<{ readonly resolvedDir: string; readonly snapshot: IssueSnapshot }> {
+  const resolvedDir = await validateTargetDirectory(targetDir);
+  const snapshot = execCtx.issueStore.snapshot(resolvedDir);
+  if (snapshot === undefined) {
+    throw new Error(
+      'No audit results are stored for this project yet. Run crashbuddy_audit on it first, then try again.',
+    );
+  }
+  return { resolvedDir, snapshot };
+}
+
+function requireIssue(snapshot: IssueSnapshot, issueId: string): ReturnType<typeof findIssue> {
+  const issue = findIssue(snapshot, issueId);
+  if (issue === undefined) {
+    throw new Error(
+      `There is no open issue "${sanitizeForTerminal(issueId)}" for this project. Call crashbuddy_list_issues to see the open ones.`,
+    );
+  }
+  return issue;
+}
+
+async function verifyIssueFix(
+  args: { readonly targetDir: string; readonly issueId: string; readonly forceBuild?: boolean },
+  execCtx: ToolExecutionContext,
+): Promise<CallToolResult> {
+  const { snapshot: before } = await requireSnapshot(args.targetDir, execCtx);
+  requireIssue(before, args.issueId);
+  selectCheckPlugins(DEFAULT_CHECK_PLUGINS, [args.issueId]);
+
+  const { settings } = before;
+  // A rebuild only means something for Next.js projects that are started from source.
+  const forceBuild =
+    args.forceBuild ??
+    (before.isNextJs &&
+      !settings.noServer &&
+      settings.url === undefined &&
+      checkRequiresServer(args.issueId));
+  const run = await runMcpAudit(
+    {
+      targetDir: settings.targetInput,
+      onlyChecks: [args.issueId],
+      forceBuild,
+      noServer: settings.noServer,
+      noBrowser: settings.noBrowser,
+      ...(settings.url !== undefined ? { url: settings.url } : {}),
+      ...(settings.ignoreRoutes !== undefined ? { ignoreRoutes: settings.ignoreRoutes } : {}),
+      ...(settings.authConfigPath !== undefined ? { authConfigPath: settings.authConfigPath } : {}),
+    },
+    execCtx,
+  );
+  const { snapshot: after } = await requireSnapshot(args.targetDir, execCtx);
+  return jsonResult(
+    verifyFixPayload({
+      issueId: args.issueId,
+      before,
+      after,
+      ran: run.audit.results.find((result) => result.id === args.issueId),
+    }),
+  );
 }
 
 async function handleToolCall(
@@ -732,6 +968,22 @@ async function handleToolCall(
     );
   }
 
+  if (name === 'crashbuddy_list_issues') {
+    const { targetDir, filter } = parseListIssuesArgs(rawArgs);
+    const { snapshot } = await requireSnapshot(targetDir, execCtx);
+    return jsonResult(listIssuesPayload(snapshot, filter));
+  }
+
+  if (name === 'crashbuddy_get_issue') {
+    const args = parseIssueArgs(rawArgs, 'crashbuddy_get_issue');
+    const { snapshot } = await requireSnapshot(args.targetDir, execCtx);
+    return jsonResult(requireIssue(snapshot, args.issueId));
+  }
+
+  if (name === 'crashbuddy_verify_fix') {
+    return verifyIssueFix(parseIssueArgs(rawArgs, 'crashbuddy_verify_fix'), execCtx);
+  }
+
   throw new Error(`Unknown CrashBuddy MCP tool "${sanitizeForTerminal(name)}".`);
 }
 
@@ -742,6 +994,7 @@ async function handleToolCall(
 export function createCrashBuddyMcpServer(hooks?: CrashBuddyMcpServerHooks): Server {
   const shutdownController = new AbortController();
   const auditQueue = new AuditExecutionQueue();
+  const issueStore = new IssueStore();
   const activeAuditTasks = new Set<Promise<unknown>>();
   const runAuditImpl = hooks?.runAuditImpl ?? runAudit;
 
@@ -767,7 +1020,7 @@ export function createCrashBuddyMcpServer(hooks?: CrashBuddyMcpServerHooks): Ser
         tools: {},
       },
       instructions:
-        'When fixing issues and re-testing with CrashBuddy, pass forceBuild: true to crashbuddy_audit (and crashbuddy_verify_check for server-dependent checks) after editing code so Next.js rebuilds instead of reusing a stale .next build. Static source-file checks (requiresServer: false in crashbuddy_list_checks) do not require a rebuild.',
+        'When fixing issues and re-testing with CrashBuddy, pass forceBuild: true to crashbuddy_audit (and crashbuddy_verify_check for server-dependent checks) after editing code so Next.js rebuilds instead of reusing a stale .next build. Static source-file checks (requiresServer: false in crashbuddy_list_checks) do not require a rebuild. After crashbuddy_audit, work through the findings with crashbuddy_list_issues, crashbuddy_get_issue (it returns a ready-to-paste fixPrompt) and crashbuddy_verify_fix.',
     },
   );
 
@@ -811,6 +1064,7 @@ export function createCrashBuddyMcpServer(hooks?: CrashBuddyMcpServerHooks): Ser
       return await handleToolCall(toolName, request.params.arguments, {
         signal: combinedSignal,
         auditQueue,
+        issueStore,
         runAuditImpl,
         trackActiveTask,
         onAuthLoaded: (auth) => {
