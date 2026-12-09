@@ -1,6 +1,6 @@
 # Phase 4 design: the explorer ("use the site like a person")
 
-Status: in progress (started 2026-12-09). Build steps 1 to 5 are done (journeys file, fake data and safety rules, explorer engine and its three checks, journey runner and check, load replay and check). Step 6 remains (a sample app, an end-to-end run and final docs). The journeys file is described in `docs/journeys.md`.
+Status: first wave done (2026-12-09). The journeys file is described in `docs/journeys.md`.
 
 ## Goal
 Find the bugs a real visitor hits: dead links, buttons that throw errors, forms that crash on normal
@@ -70,6 +70,19 @@ One exploration is shared by all the explorer checks (it is slow), cached on the
 | `explorer/form-submission` | Forms that crash or return a server error on realistic input |
 | `explorer/journeys` | A user's own journey that fails, with the failing step |
 | `explorer/journeys-under-load` | A journey that works alone but fails or becomes very slow with many visitors |
+
+## Added on the way
+- `loginJourney`: the explorer plays a named login journey first and explores as that user.
+- A per-journey `visitors` setting (2 to 20) for the load replay.
+- Errors the app reported are shown next to a failing journey step (for example `500 POST /signup`).
+- Error de-duplication: an uncaught error already reported by an older browser check is not blamed twice.
+
+## Honest limits
+- The explorer clicks at most 4 buttons and submits at most 2 forms per page, on at most 12 pages, in 45 seconds. Run modes (quick, standard, crazy) will change these numbers later.
+- Not explored yet: content inside iframes, drag and drop, file uploads, multi-step wizards that need real data, and anything behind a control the safety rules skip.
+- Forms with a password field are skipped by the explorer. Sign-up and login are covered by journeys.
+- The load replay uses a few real browsers (up to 20). It checks that flows keep working together; it is not a high-volume traffic test.
+- Outside services (payments, email) are not faked yet. That is Phase 5.
 
 ## Build order (a commit after each)
 1. Design, types, journeys file parser, placeholders.

@@ -79,7 +79,7 @@ Status: the minimalist live screen, score with four areas, coverage line and JSO
 - Level 2 checks that need only a URL: security headers, cookie flags, CORS, exposed files, rate limiting, load ramp, malformed input, slow network.
 - Done when: the same stress and attack checks run on at least three different stacks and report results.
 
-### Phase 4: The explorer ("use the site like a person")
+### Phase 4: The explorer ("use the site like a person") (FIRST WAVE DONE 2026-12-09, see docs/phase4-design.md and docs/journeys.md)
 - Automatic exploring: crawl, click, fill forms with fake data, follow links, watch for errors, broken pages and failed requests.
 - Optional journeys file: the user lists key flows ("sign up, add to cart, pay") with what success looks like, and the tool replays them, then repeats them under stress with many users at once.
 - Test accounts from the config file for logged-in areas.
