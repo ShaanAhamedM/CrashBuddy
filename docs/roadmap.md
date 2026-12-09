@@ -60,14 +60,16 @@ Each phase is small enough to finish and verify on its own.
 - Added the "only test projects you own" notice to the README and to the start of every `run` (on stderr, so `--json` stays clean).
 - Still to do by the owner: create an npm account and publish the name, and optionally buy a domain such as `crashbuddy.dev`.
 
-### Phase 1: The face of the product (CLI look, score, report)
+### Phase 1: The face of the product (CLI look, score, report) (MOSTLY DONE 2026-12-09)
+Status: the minimalist live screen, score with four areas, coverage line and JSON v1 are built and pushed. Still open: the interactive "Where is your project?" prompt, and the friendly versus technical report styles.
+
 - Polished terminal output: banner, detected stack, live progress with spinners, final score gauge, issues grouped by severity.
 - Interactive start: running the command with no path asks for the folder.
 - Score with four area sub-scores (Security, Reliability, Speed, Quality) and a coverage line.
 - Two report styles (friendly and technical) and a stable JSON result format with a version number.
 - Done when: the existing 27 checks run through the new look, tests pass, and a screen recording looks good.
 
-### Phase 2: Detect the stack, and checks that work on any folder
+### Phase 2: Detect the stack, and checks that work on any folder (IN PROGRESS, see docs/phase2-design.md)
 - Stack detection from files (`package.json` dependencies, `requirements.txt`, `composer.json`, `Gemfile`, `go.mod`, `pom.xml`, `Dockerfile`, plain HTML).
 - First wave of Level 1 checks: committed `.env` files, leaked secrets in files and history, vulnerable dependencies, risky Dockerfile settings, missing `.gitignore`, hard-coded keys, debug mode left on.
 - Done when: running on a Django, a Laravel, an Express and a plain-HTML sample project gives sensible Level 1 findings with zero crashes.
