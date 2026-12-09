@@ -109,3 +109,23 @@ They count under **Reliability**.
 - No graceful-shutdown check yet. On Windows CrashBuddy stops apps by force, so the check could not
   be tested there.
 - CrashBuddy does not start databases. Point it at a test database you already run.
+
+## Status: first wave done (2026-12-10)
+
+Built, tested and pushed: the fake service and the pass-through, the `services` setting, starting
+the stand-ins with the app, `restart()` on the app server, the seven checks above, and
+`docs/services.md`. It was also run end to end with the built CLI on a sample shop that handles its
+database well and crashes when its payment service fails: it flagged the crash, the missing
+timeout and a page that hangs, and passed the database checks.
+
+Added on the way:
+
+- `FaultTimings` (`src/checks/underneath/timings.ts`): how long each step waits. The defaults are
+  the numbers in this note. The run modes (quick, standard, crazy) will change them, and tests use
+  much shorter ones.
+- If the app dies and cannot be started again, the faults not yet tried are skipped with that
+  reason instead of being reported as passed.
+- The restart check works without any `services` listed.
+
+Still to do: Next.js projects (they use the Production Cage for outside API failures), faults
+during forms and journeys, and the graceful-shutdown check.

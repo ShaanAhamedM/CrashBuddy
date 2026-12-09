@@ -85,7 +85,7 @@ Status: the minimalist live screen, score with four areas, coverage line and JSO
 - Test accounts from the config file for logged-in areas.
 - Done when: the explorer finds seeded bugs in a sample app, and a journey file runs under load.
 
-### Phase 5: Things breaking underneath
+### Phase 5: Things breaking underneath (FIRST WAVE DONE 2026-12-10, see docs/phase5-design.md and docs/services.md)
 - Fake the outside services, and simulate failures: database down, API returning errors, slow responses, restart during use.
 - Done when: a sample app that mishandles each failure gets flagged, and a well-built one passes.
 

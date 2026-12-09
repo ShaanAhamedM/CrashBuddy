@@ -5,14 +5,14 @@
 ### **Find every hidden bug in your Next.js app — and hand the exact fix list straight to your AI.**
 
 [![Zero Config](https://img.shields.io/badge/Setup-Zero%20Config-0EA5E9?style=for-the-badge)](#quick-start)
-[![41 Real-World Checks](https://img.shields.io/badge/Checks-41%20Real--World-FF4F00?style=for-the-badge)](#what-kind-of-issues-does-it-find)
+[![48 Real-World Checks](https://img.shields.io/badge/Checks-48%20Real--World-FF4F00?style=for-the-badge)](#what-kind-of-issues-does-it-find)
 [![Built for AI Coding Tools](https://img.shields.io/badge/AI%20Agents-Fix%20Loop%20Ready-7C3AED?style=for-the-badge)](#2-easy-ways-to-let-your-ai-fix-everything)
 
 <br />
 
 When you build an app (especially with AI), everything looks great when **you** click around nicely.<br />
 Real people don't click nicely — they mash buttons, use slow phone Wi-Fi, and poke at private links.<br />
-**CrashBuddy** starts your app on your computer, tries 41 ways to break it, and writes down **every single issue** in plain words so you or your AI can fix them fast.
+**CrashBuddy** starts your app on your computer, tries 48 ways to break it, and writes down **every single issue** in plain words so you or your AI can fix them fast.
 
 </div>
 
@@ -95,6 +95,10 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 
 Write the important flows (sign up, add to cart) in a small `crashbuddy.journeys.json` file. CrashBuddy plays them in a real browser, then again with several visitors at once. See [`docs/journeys.md`](docs/journeys.md).
 
+## Break What's Underneath (Optional)
+
+List the outside services and databases your app depends on in `crashbuddy.json`. CrashBuddy stands in for them on your own machine, then makes them fail on purpose (errors, silence, a database that disappears) and checks your app copes. It also stops your app and starts it again. See [`docs/services.md`](docs/services.md).
+
 ## Only Test Projects You Own
 
 CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input, and attack-style probes. Run it only on projects you own or have written permission to test. By default it runs your app on your own computer, and it refuses to send heavy load to a non-local address unless you add `--allow-remote-load`.
@@ -135,7 +139,7 @@ npx crashbuddy run . --report technical
 npx crashbuddy run . --json
 npx crashbuddy run . --plain
 
-# See all 41 checks / see all options
+# See all 48 checks / see all options
 npx crashbuddy list
 npx crashbuddy run --help
 ```
@@ -174,7 +178,7 @@ claude mcp add crashbuddy -- npx -y crashbuddy mcp
 
 ## Learn More
 
-The full handbook (how every part works, the 41 checks in detail, the Cage, development rules, how to add a check, and known limitations) is in [`docs/project-guide.md`](docs/project-guide.md).
+The full handbook (how every part works, the 48 checks in detail, the Cage, development rules, how to add a check, and known limitations) is in [`docs/project-guide.md`](docs/project-guide.md).
 
 ## License
 
