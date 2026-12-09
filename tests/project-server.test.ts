@@ -134,6 +134,99 @@ describe('startProjectServer with a real process', () => {
   });
 });
 
+describe('restarting the app', () => {
+  const BOOT_COUNTING_SERVER =
+    "console.log('booted');require('http').createServer((q,s)=>s.end('hello from app')).listen(process.env.PORT,'127.0.0.1')";
+  // Starts the first time and refuses the second, like an app that leaves a lock file behind.
+  const LOCK_FILE_SERVER = `
+    const fs = require('fs'), path = require('path');
+    const marker = path.join(process.env.MARKER_DIR, 'started');
+    if (fs.existsSync(marker)) { console.error('lock file exists, refusing to start'); process.exit(1); }
+    fs.writeFileSync(marker, '1');
+    require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1');
+  `;
+
+  it('starts the same app again on the same port', async () => {
+    const rootDir = await createTempDir();
+    const port = await findFreePort();
+    const server = await startProjectServer({
+      rootDir,
+      plan: processPlan(port, BOOT_COUNTING_SERVER),
+      startupTimeoutMs: 15_000,
+    });
+    running.push(server);
+    expect((await rawGet(port, '/')).body).toBe('hello from app');
+
+    const outcome = await server.restart?.();
+    expect(outcome?.ok).toBe(true);
+    expect(outcome?.ok && outcome.readyAfterMs).toBeGreaterThan(0);
+    expect(server.url).toBe(`http://127.0.0.1:${String(port)}`);
+    expect((await rawGet(port, '/')).body).toBe('hello from app');
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    server.logs.flush();
+    const boots = server.logs.getLines().filter((entry) => entry.line.includes('booted'));
+    expect(boots).toHaveLength(2);
+  });
+
+  it('can restart more than once and still stops the running process at the end', async () => {
+    const rootDir = await createTempDir();
+    const port = await findFreePort();
+    const server = await startProjectServer({
+      rootDir,
+      plan: processPlan(port, BOOT_COUNTING_SERVER),
+      startupTimeoutMs: 15_000,
+    });
+    running.push(server);
+    expect((await server.restart?.())?.ok).toBe(true);
+    expect((await server.restart?.())?.ok).toBe(true);
+    await server.stop();
+    await expect(rawGet(port, '/')).rejects.toThrow();
+  });
+
+  it('says so, with the app output, when the app cannot start the second time', async () => {
+    const rootDir = await createTempDir();
+    const markerDir = await createTempDir();
+    const port = await findFreePort();
+    const server = await startProjectServer({
+      rootDir,
+      plan: {
+        ...processPlan(port, LOCK_FILE_SERVER),
+        env: { PORT: String(port), MARKER_DIR: markerDir },
+      },
+      startupTimeoutMs: 10_000,
+    });
+    running.push(server);
+    expect((await rawGet(port, '/')).body).toBe('ok');
+
+    const outcome = await server.restart?.();
+    expect(outcome?.ok).toBe(false);
+    expect(!outcome?.ok && outcome?.message).toContain('lock file exists');
+    await expect(rawGet(port, '/')).rejects.toThrow();
+  });
+
+  it('is not offered for the built-in file server', async () => {
+    const root = await createTempDir();
+    await writeFixtureFiles(root, { 'index.html': 'hi' });
+    const port = await findFreePort();
+    const server = await startProjectServer({
+      rootDir: root,
+      plan: {
+        kind: 'static',
+        source: 'static',
+        label: 'static file server',
+        command: '',
+        args: [],
+        cwdRel: '',
+        env: {},
+        port,
+      },
+    });
+    running.push(server);
+    expect(server.restart).toBeUndefined();
+  });
+});
+
 describe('static file server', () => {
   async function serveFolder(
     files: Record<string, string>,
