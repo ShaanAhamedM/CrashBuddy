@@ -1,7 +1,6 @@
-import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MAX_SOURCE_FILE_BYTES } from '../discovery/fs-utils.js';
 import { validatePort } from '../harness/port.js';
+import { readOptionalJsonFile } from './read-json-file.js';
 
 /** Name of the optional settings file in the project root. */
 export const PROJECT_CONFIG_FILE_NAME = 'crashbuddy.json';
@@ -175,38 +174,14 @@ export function parseProjectConfig(raw: unknown): LoadedProjectConfig {
  * the user wrote would be worse than stopping.
  */
 export async function loadProjectConfig(rootDir: string): Promise<LoadedProjectConfig> {
-  const filePath = join(rootDir, PROJECT_CONFIG_FILE_NAME);
-  let text: string;
-  try {
-    const stats = await stat(filePath);
-    if (!stats.isFile()) {
-      return { config: {}, warnings: [], found: false };
-    }
-    if (stats.size > MAX_SOURCE_FILE_BYTES) {
-      return fail('the file is larger than 1 MB.');
-    }
-    text = await readFile(filePath, 'utf8');
-  } catch (error: unknown) {
-    if (
-      error instanceof Error &&
-      'code' in error &&
-      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-    ) {
-      return { config: {}, warnings: [], found: false };
-    }
-    if (error instanceof Error && error.message.startsWith(PROJECT_CONFIG_FILE_NAME)) {
-      throw error;
-    }
-    return fail('the file could not be read (check its permissions).');
+  const file = await readOptionalJsonFile(
+    join(rootDir, PROJECT_CONFIG_FILE_NAME),
+    PROJECT_CONFIG_FILE_NAME,
+  );
+  if (!file.found) {
+    return { config: {}, warnings: [], found: false };
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return fail('the file is not valid JSON.');
-  }
-  return parseProjectConfig(parsed);
+  return parseProjectConfig(file.value);
 }
 
 const SHELL_OPERATOR_RE = /&&|\|\||[;|<>`]|\$\(/;
