@@ -89,6 +89,18 @@ describe('runJourney', () => {
     });
   }, 120_000);
 
+  it('clicks the button, not a heading that has the same words', async () => {
+    const site = await startJourneySite();
+    const outcome = await play(site, [
+      { action: 'goto', path: '/login' },
+      { action: 'fill', target: text('Email'), value: 'tester@example.test' },
+      { action: 'click', target: text('Log in') },
+      { action: 'expect', expectation: { kind: 'urlContains', text: '/account' } },
+      { action: 'expect', expectation: { kind: 'text', text: 'Your account' } },
+    ]);
+    expect(outcome.ok).toBe(true);
+  }, 120_000);
+
   it('fails a click on something that is not on the page', async () => {
     const site = await startJourneySite();
     const outcome = await play(site, [
@@ -99,7 +111,7 @@ describe('runJourney', () => {
       ok: false,
       failedStep: 2,
       stepLabel: 'click "Buy now"',
-      reason: 'it was not found, or not ready to use, in time.',
+      reason: 'it was not found on the page.',
     });
   }, 120_000);
 

@@ -85,7 +85,7 @@ describe('explorer/journeys', () => {
     expect(result.severity).toBe('high');
     expect(result.summary).toBe('1 of 2 journey(s) failed.');
     expect(result.evidence).toBe(
-      '"Checkout" failed at step 3 (click "Pay now"): it was not found, or not ready to use, in time.',
+      '"Checkout" failed at step 3 (click "Pay now"): it was not found on the page.',
     );
     expect(result.fixHint).toBeTruthy();
     expect(JSON.stringify(result)).not.toContain(password);

@@ -61,25 +61,51 @@ export function describeStep(step: JourneyStep): string {
   }
 }
 
-/** Finds the thing a person means: a button, link or visible text; a form field by label or placeholder. */
-function locate(page: Page, target: JourneyTarget, forInput: boolean): Locator {
-  if (target.kind === 'selector') {
-    return page.locator(target.selector).first();
-  }
-  const { text } = target;
-  return forInput
-    ? page.getByLabel(text).or(page.getByPlaceholder(text)).first()
-    : page
-        .getByRole('button', { name: text })
-        .or(page.getByRole('link', { name: text }))
-        .or(page.getByText(text))
-        .first();
-}
-
 class StepFailure extends Error {}
 
 function failStep(message: string): never {
   throw new StepFailure(message);
+}
+
+const CLICKABLE_POLL_MS = 100;
+
+/** The field a person means: found by its label or its placeholder text. */
+function locateField(page: Page, target: JourneyTarget): Locator {
+  return target.kind === 'selector'
+    ? page.locator(target.selector).first()
+    : page.getByLabel(target.text).or(page.getByPlaceholder(target.text)).first();
+}
+
+/**
+ * The thing a person means to click. A button is preferred over a link, and a link over plain
+ * text, because the same words are often also a heading ("Log in" is both the title and the
+ * button). Waits for the page to show a match, up to `timeoutMs`.
+ */
+async function locateClickable(
+  page: Page,
+  target: JourneyTarget,
+  timeoutMs: number,
+): Promise<Locator> {
+  if (target.kind === 'selector') {
+    return page.locator(target.selector).first();
+  }
+  const candidates = [
+    page.getByRole('button', { name: target.text }),
+    page.getByRole('link', { name: target.text }),
+    page.getByText(target.text),
+  ];
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    for (const candidate of candidates) {
+      if ((await candidate.count()) > 0) {
+        return candidate.first();
+      }
+    }
+    if (performance.now() >= deadline) {
+      return failStep('it was not found on the page.');
+    }
+    await page.waitForTimeout(CLICKABLE_POLL_MS);
+  }
 }
 
 function isTimeout(error: unknown): boolean {
@@ -105,11 +131,11 @@ async function runStep(input: JourneyRunInput, step: JourneyStep, timeout: numbe
       return;
     }
     case 'click':
-      await locate(page, step.target, false).click({ timeout });
+      await (await locateClickable(page, step.target, timeout)).click({ timeout });
       await waitForNetworkIdleBounded(page, 2_000);
       return;
     case 'fill':
-      await locate(page, step.target, true).fill(renderTemplate(step.value, input.values), {
+      await locateField(page, step.target).fill(renderTemplate(step.value, input.values), {
         timeout,
       });
       return;
