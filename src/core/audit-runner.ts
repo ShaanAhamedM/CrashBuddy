@@ -185,6 +185,14 @@ export function scrubCheckResult(result: CheckResult, auth?: AuthConfig): CheckR
     ...(result.affectedTarget !== undefined
       ? { affectedTarget: scrubSingleLineText(result.affectedTarget, auth) }
       : {}),
+    ...(result.locations !== undefined
+      ? {
+          locations: result.locations.map((location) => ({
+            ...location,
+            file: scrubSingleLineText(location.file, auth),
+          })),
+        }
+      : {}),
     ...(result.fixHint !== undefined ? { fixHint: scrubMultilineText(result.fixHint, auth) } : {}),
   };
 }

@@ -53,6 +53,13 @@ export interface CheckContext {
   readonly discovery: DiscoveredProject;
 }
 
+/** A place in the project's files that a finding points to. Paths are relative to the project. */
+export interface FindingLocation {
+  readonly file: string;
+  /** 1-based line number, when the check knows it. */
+  readonly line?: number;
+}
+
 export interface CheckResult {
   /** Unique identifier matching the executing CheckPlugin. */
   readonly id: string;
@@ -68,6 +75,8 @@ export interface CheckResult {
   readonly evidence: string;
   /** Specific file path or route affected by the finding, if applicable. */
   readonly affectedTarget?: string;
+  /** Exact files (and lines) behind the finding, for checks that read project files. */
+  readonly locations?: readonly FindingLocation[];
   /** Actionable remediation guidance when a check fails. */
   readonly fixHint?: string;
   /** Execution wall-clock time in milliseconds. */

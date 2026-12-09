@@ -4,6 +4,7 @@ import { compareOrdinal } from '../../discovery/fs-utils.js';
 import type { CheckContext, CheckPlugin, CheckResult, CheckSeverity } from '../../types/check.js';
 import { isPlaceholderSecret, scanTextForSecrets } from '../browser/secret-scanner.js';
 import { elapsedMs } from '../http-probe.js';
+import { toLocations } from './findings.js';
 import {
   filterProjectFiles,
   forEachBoundedFile,
@@ -236,6 +237,7 @@ export const committedEnvFilesCheck: CheckPlugin = {
         partial,
       ),
       affectedTarget,
+      locations: toLocations(findings),
       fixHint:
         'Add .env and .env.* to your root .gitignore (keeping !.env.example if needed), untrack any committed .env files with git rm --cached, and rotate any exposed secrets.',
       durationMs: elapsedMs(startedAt),

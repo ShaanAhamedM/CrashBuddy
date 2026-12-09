@@ -443,6 +443,17 @@ export function formatFixDossier(
         '',
         `- **Summary**: ${summaryLine}`,
         `- **Affected Target**: ${targetLine}`,
+        ...(item.locations !== undefined && item.locations.length > 0
+          ? [
+              `- **Locations**: ${item.locations
+                .map((location) =>
+                  formatInlineCode(
+                    location.line !== undefined ? `${location.file}:${String(location.line)}` : location.file,
+                  ),
+                )
+                .join(', ')}`,
+            ]
+          : []),
         `- **Fix Hint**: ${fixHintLine}`,
         '- **Proof**:',
         `  ${proofFence}text`,
