@@ -89,3 +89,35 @@ A rule that cries wolf gets the whole tool switched off. Before you add one:
    for a **word** (`query`).
 
 When you are done: `npm run typecheck && npm run lint && npm test -- rules`.
+
+## 6. Rules for just your own project
+
+You do not need to change CrashBuddy to add a check for one project. Put a `crashbuddy.rules.json` file in the project
+folder:
+
+```json
+{
+  "rules": [
+    {
+      "id": "no-console-log",
+      "title": "console.log left in code",
+      "severity": "low",
+      "files": [".js", ".ts"],
+      "pattern": "\bconsole\.log\(",
+      "message": "console.log should not ship",
+      "fix": "Remove it or use the project logger.",
+      "examples": { "bad": ["console.log('x');"], "good": ["logger.info('x');"] }
+    }
+  ]
+}
+```
+
+- The fields are the same as in section 2. `area` is optional and defaults to `quality`. `description` defaults to the
+  title. `examples` are optional, but if you add them they are checked on every run: a rule that misses its own bad
+  example, or flags its own good one, is left out with a warning.
+- Each rule becomes a check named `<area>/custom-<id>`, for example `quality/custom-no-console-log`. You can run just
+  that one with `--only quality/custom-no-console-log`, and the MCP "verify fix" tool can re-check it.
+- A rule that is not valid is left out with a plain warning. The other rules and the rest of the audit still run. A file
+  that is not valid JSON, or is bigger than 200 KB, is ignored with a warning. At most 50 rules are used.
+- Rules are patterns only. They never run code. The same skips as built-in rules apply (test folders, comments,
+  `crashbuddy-ignore`, and so on).
