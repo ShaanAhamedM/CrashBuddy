@@ -29,6 +29,7 @@ const AREA_BY_CATEGORY: Readonly<Record<string, ScoreAreaId>> = {
   concurrency: 'reliability',
   cage: 'performance',
   browser: 'quality',
+  explorer: 'quality',
 };
 
 const FALLBACK_AREA: ScoreAreaId = 'reliability';
