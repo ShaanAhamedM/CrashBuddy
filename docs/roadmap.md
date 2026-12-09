@@ -95,7 +95,8 @@ Status: the minimalist live screen, score with four areas, coverage line and JSO
 - Still to do: line numbers for more of the file-reading checks.
 - Done when: an AI assistant can run the audit, read an issue, fix the code and confirm it, in one loop.
 
-### Phase 7: Growing the checks to 250+
+### Phase 7: Growing the checks to 250+ (FIRST WAVE DONE 2026-12-10, see docs/phase7-design.md and docs/rules.md)
+Status: the rule engine and 125 rules are built (173 checks in all), and the one-page contributor guide is written. Still to do: vulnerable-dependency lookup (online, opt-in), git-history secret scan, the optional Semgrep/gitleaks/Lighthouse wrappers, more stack packs, and rules a user can write in their own project.
 - A simple rule-file format so cheap checks can be added as data, not code.
 - Optional wrappers for existing tools (Semgrep, gitleaks, Lighthouse), shown in our look and score. These are extras, never required.
 - More stack packs (Supabase and Firebase rules, Stripe, Vite and React, Express).

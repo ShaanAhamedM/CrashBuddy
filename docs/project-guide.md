@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a web app befo
 
 1. **Reads your code** (without running it) to detect your stack and, for Next.js, find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Starts your app** locally. Next.js is built and started in production mode (`next build` and `next start`) inside a protective "Cage" (see section 7). Other stacks are started with their usual command, or the one in `crashbuddy.json`.
-3. **Attacks your running app** with 48 checks (6 of them read any project folder, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
+3. **Attacks your running app** with 173 checks: 125 cheap file checks written as data (see `docs/rules.md`) and 48 hand-written ones (6 of them read any project folder, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -60,7 +60,7 @@ Key facts:
 
 ```
 crashbuddy run [options] [target]     Audit a project (default target: ".")
-crashbuddy list                       Show all 48 checks
+crashbuddy list                       Show all the checks
 crashbuddy mcp                        Start the MCP server on stdio
 ```
 
@@ -111,7 +111,9 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 
 ---
 
-## 5. The 48 checks
+## 5. The checks
+
+There are two kinds. The **125 rule checks** (JavaScript, Python, PHP, Ruby, Java, Go, C#, GitHub Actions, Terraform, Kubernetes, nginx, SQL and HTML) are each one rule in `src/rules/packs/`. They share one read of your files, skip test and example folders, and are left out of a run when your project has no files of that type. How the engine works and how to add a rule: `docs/rules.md` and `docs/phase7-design.md`. Their ids start with `config/`, `reliability/` or `quality/` and `crashbuddy list` shows them all. The **48 hand-written checks** are described below.
 
 Every check implements the `CheckPlugin` interface in `src/types/check.ts` and lives under `src/checks/<group>/`. "Server" means it needs a running app. "Cage" means it needs the Cage telemetry.
 
@@ -299,7 +301,7 @@ Tools:
 | Tool | What it does |
 | --- | --- |
 | `crashbuddy_discover` | Static discovery only: the detected stacks, and for Next.js the routes, Server Actions and env names |
-| `crashbuddy_list_checks` | The 48-check catalog |
+| `crashbuddy_list_checks` | The full check catalog |
 | `crashbuddy_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
 | `crashbuddy_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
 | `crashbuddy_list_issues` | The open issues from the latest audit, worst first, with the score. Filter by severity or area |
@@ -330,7 +332,8 @@ src/
                          auth config, abort helpers, warning scrubber, version
   discovery/             static project reading: routes, tokenizer, env parser, fs helpers
   harness/               build + start the app, process-tree killer, the Cage, log spy
-  checks/                the 48 plugins (static, any-stack project, auth, runtime, load, torture, cage, browser, explorer, underneath)
+  rules/                 the rule engine and the rule packs (125 file checks written as data)
+  checks/                the 48 hand-written plugins (static, any-stack project, auth, runtime, load, torture, cage, browser, explorer, underneath)
   mcp/server.ts          the MCP server
   types/                 CheckPlugin, CheckContext, auth, cage, discovery types
 tests/                   vitest tests (+ helpers/ with temp dirs and mock servers)
