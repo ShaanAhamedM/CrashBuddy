@@ -41,6 +41,14 @@ function collectTargets(ctx: CheckContext): readonly CorsTarget[] {
   return targets;
 }
 
+/** Fix advice for header findings, worded for the project's own stack. */
+function headerFixAdvice(ctx: CheckContext): string {
+  if (ctx.discovery.isNextJs) {
+    return 'Set poweredByHeader: false and configure X-Content-Type-Options: nosniff, X-Frame-Options, and Content-Security-Policy in next.config.ts.';
+  }
+  return 'Hide the X-Powered-By header and send X-Content-Type-Options: nosniff, X-Frame-Options (or a frame-ancestors rule), and Content-Security-Policy from your framework or web server (for example helmet for Express, the SecurityMiddleware settings for Django, or your server config).';
+}
+
 /** Checks CORS origin/credential rules, X-Powered-By exposure, and core HTTP security headers. */
 export const corsAndHeadersCheck: CheckPlugin = {
   id: CHECK_ID,
@@ -105,11 +113,10 @@ export const corsAndHeadersCheck: CheckPlugin = {
         }
 
         const poweredBy = res.headers['x-powered-by'];
-        if (!poweredByReported && poweredBy !== undefined && /next\.js/i.test(poweredBy)) {
+        if (!poweredByReported && poweredBy !== undefined && poweredBy.trim() !== '') {
           poweredByReported = true;
-          headerFindings.push(
-            `X-Powered-By "${sanitizeForTerminal(poweredBy)}" exposed (set poweredByHeader: false)`,
-          );
+          const nextHint = /next\.js/i.test(poweredBy) ? ' (set poweredByHeader: false)' : '';
+          headerFindings.push(`X-Powered-By "${sanitizeForTerminal(poweredBy)}" exposed${nextHint}`);
           affectedTargets.add(safePath);
         }
 
@@ -149,7 +156,7 @@ export const corsAndHeadersCheck: CheckPlugin = {
         evidence: allEvidence,
         affectedTarget: Array.from(affectedTargets).join(', '),
         fixHint:
-          'Never combine Access-Control-Allow-Origin: * (or arbitrary reflected/null origins) with Access-Control-Allow-Credentials: true; enforce an explicit origin allowlist, set poweredByHeader: false, and add CSP/X-Frame-Options/X-Content-Type-Options.',
+          `Never combine Access-Control-Allow-Origin: * (or arbitrary reflected/null origins) with Access-Control-Allow-Credentials: true; enforce an explicit origin allowlist. ${headerFixAdvice(ctx)}`,
         durationMs: elapsedMs(startedAt),
       };
     }
@@ -159,11 +166,10 @@ export const corsAndHeadersCheck: CheckPlugin = {
         id: CHECK_ID,
         passed: false,
         severity: 'medium',
-        summary: 'Missing core security headers or Next.js powered-by fingerprint exposed.',
+        summary: 'Missing core security headers, or an X-Powered-By framework fingerprint is exposed.',
         evidence: headerFindings.join('; '),
         affectedTarget: Array.from(affectedTargets).join(', '),
-        fixHint:
-          'Set poweredByHeader: false and configure X-Content-Type-Options: nosniff, X-Frame-Options, and Content-Security-Policy in next.config.ts.',
+        fixHint: headerFixAdvice(ctx),
         durationMs: elapsedMs(startedAt),
       };
     }

@@ -494,6 +494,29 @@ describe('runtime check regression tests against isolated mock servers', () => {
     expect(result.evidence).not.toContain('\u009b');
   });
 
+  it('cors-and-headers words its advice for the project stack and flags any X-Powered-By', async () => {
+    const { url } = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'x-powered-by': 'Express' });
+      res.end('home');
+    });
+    const context = (discovery: DiscoveredProject): CheckContext => ({
+      targetPath: '/tmp/app',
+      localUrl: url,
+      discoveredRoutes: ['/'],
+      discovery,
+    });
+
+    const express = await corsAndHeadersCheck.run(context(createEmptyDiscovery('/tmp/app')));
+    expect(express.passed).toBe(false);
+    expect(express.evidence).toContain('X-Powered-By "Express" exposed');
+    expect(express.fixHint).toContain('helmet for Express');
+    expect(express.fixHint).not.toContain('next.config.ts');
+    expect(express.summary).not.toContain('Next.js');
+
+    const next = await corsAndHeadersCheck.run(context(makeDiscovery('/tmp/app')));
+    expect(next.fixHint).toContain('next.config.ts');
+  });
+
   it('surfaces partial network/probe errors instead of falsely returning passed: true', async () => {
     let requestCount = 0;
     const { url } = await startMockServer((req, res) => {
