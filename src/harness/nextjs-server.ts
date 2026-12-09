@@ -105,6 +105,7 @@ function stderrIndicatesPortInUse(logs: ServerLogSpy): boolean {
 async function probeHttpReady(options: {
   readonly host: string;
   readonly port: number;
+  readonly path: string;
   readonly timeoutMs: number;
   readonly exitSignal: AbortSignal;
 }): Promise<void> {
@@ -138,7 +139,7 @@ async function probeHttpReady(options: {
       {
         host: options.host,
         port: options.port,
-        path: '/',
+        path: options.path,
         method: 'GET',
         agent: false,
         headers: {
@@ -171,10 +172,17 @@ async function probeHttpReady(options: {
   });
 }
 
-async function waitForServerReady(options: {
+/**
+ * Polls until the local server answers any HTTP request, the process exits, the caller aborts,
+ * or the startup timeout passes. `label` names the app in error messages (default "Next.js") and
+ * `readyPath` is the path polled (default "/").
+ */
+export async function waitForServerReady(options: {
   readonly host: string;
   readonly port: number;
   readonly url: string;
+  readonly label?: string;
+  readonly readyPath?: string;
   readonly startupTimeoutMs: number;
   readonly logs: ServerLogSpy;
   readonly managed: ManagedProcess;
@@ -230,6 +238,7 @@ async function waitForServerReady(options: {
         await probeHttpReady({
           host: options.host,
           port: options.port,
+          path: options.readyPath ?? '/',
           timeoutMs: Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingBeforeProbe),
           exitSignal: exitAbort.signal,
         });
@@ -271,14 +280,14 @@ async function waitForServerReady(options: {
         ? ` error="${options.managed.state.error.message}"`
         : '';
     throw new Error(
-      `Next.js server exited early before becoming ready (code=${String(options.managed.state.code)}, signal=${String(options.managed.state.signal)}${errorMsg}).\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
+      `${options.label ?? 'Next.js'} server exited early before becoming ready (code=${String(options.managed.state.code)}, signal=${String(options.managed.state.signal)}${errorMsg}).\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
     );
   }
 
   const reason =
     lastError instanceof Error ? ` (${lastError.message})` : lastError !== undefined ? ` (${String(lastError)})` : '';
   throw new Error(
-    `Timed out after ${options.startupTimeoutMs}ms waiting for Next.js at ${options.url}${reason}.\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
+    `Timed out after ${options.startupTimeoutMs}ms waiting for ${options.label ?? 'Next.js'} at ${options.url}${reason}.\nRecent stderr:\n${formatRecentStderr(options.logs)}`,
     lastError !== undefined ? { cause: lastError } : undefined,
   );
 }
