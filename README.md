@@ -83,6 +83,7 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 - ⚡ **Button Mashing & Double-Spending** — 15 people clicking "Buy" or "Redeem" at the exact same instant to get free stuff, or login pages with no spam limit.
 - 🗑️ **Weird Inputs & Server Crashes** — Broken data, huge file uploads, or someone closing their tab halfway through an upload crashing your app.
 - 📦 **Memory Leaks & Outside Outages** — Your app freezing up when lots of people visit, writing files where cloud hosts block them, or crashing when an outside API (like Stripe or OpenAI) is slow or down.
+- 🗝️ **Secrets You Thought Were Gone** — Keys written in your code, and keys you deleted but that are still readable in your git history (rotate them!).
 - 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
 
 > ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashBuddy sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
@@ -187,6 +188,16 @@ Your AI tool can then fix problems in a loop: it runs the audit, lists the open 
 | `crashbuddy_get_issue` | One issue in full, with a fix prompt |
 | `crashbuddy_verify_fix` | Re-check one issue and show the score change |
 | `crashbuddy_verify_check`, `crashbuddy_list_checks`, `crashbuddy_discover` | Re-run one check by id, list all checks, and look at the project |
+
+---
+
+## Use It in CI and Show Your Score
+
+```yaml
+- uses: ShaanAhamedM/CrashBuddy@v1
+```
+
+The GitHub Action runs the audit, puts the score and fix list in the job summary, and fails the job when the launch gate fails. `crashbuddy run --badge badge.json` writes a score badge you can show in your README. Details: [`docs/github-action.md`](docs/github-action.md).
 
 ---
 

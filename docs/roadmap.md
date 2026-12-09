@@ -96,14 +96,15 @@ Status: the minimalist live screen, score with four areas, coverage line and JSO
 - Done when: an AI assistant can run the audit, read an issue, fix the code and confirm it, in one loop.
 
 ### Phase 7: Growing the checks to 250+ (FIRST WAVE DONE 2026-12-10, see docs/phase7-design.md and docs/rules.md)
-Status: the rule engine and 125 rules are built (173 checks in all), and the one-page contributor guide is written. Still to do: vulnerable-dependency lookup (online, opt-in), git-history secret scan, the optional Semgrep/gitleaks/Lighthouse wrappers, more stack packs, and rules a user can write in their own project.
+Status: the rule engine and 125 rules are built (173 checks in all), and the one-page contributor guide is written. Done since: the git-history secret scan (`config/secrets-in-git-history`). Still to do: vulnerable-dependency lookup (online, opt-in), the optional Semgrep/gitleaks/Lighthouse wrappers, more stack packs, and rules a user can write in their own project.
 - A simple rule-file format so cheap checks can be added as data, not code.
 - Optional wrappers for existing tools (Semgrep, gitleaks, Lighthouse), shown in our look and score. These are extras, never required.
 - More stack packs (Supabase and Firebase rules, Stripe, Vite and React, Express).
 - Done when: the catalog passes 150 and a contributor can add a check by following a one-page guide.
 
 ### Phase 8: Launch
-- Demo video, README with the score badge, GitHub Action, and a "Show HN" style post.
+- Done 2026-12-10: `--badge` option, GitHub Action (`action.yml`, `docs/github-action.md`), launch post draft (`docs/launch-post.md`), README section.
+- Needs the owner: publish to npm and tag `v1` (the Action needs it), record the demo video, post.
 
 ## 6. What we are NOT doing yet
 
