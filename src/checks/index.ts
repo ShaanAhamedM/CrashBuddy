@@ -35,6 +35,7 @@ import { debugModeOnCheck } from './project/debug-mode-on.js';
 import { dependencyHygieneCheck } from './project/dependency-hygiene.js';
 import { dockerfileRisksCheck } from './project/dockerfile-risks.js';
 import { hardcodedSecretsCheck } from './project/hardcoded-secrets.js';
+import { secretsInGitHistoryCheck } from './project/secrets-in-git-history.js';
 import { missingGitignoreCheck } from './project/missing-gitignore.js';
 import { leakedClientSecretsCheck } from './static/leaked-client-secrets.js';
 import { unprotectedServerActionsCheck } from './static/unprotected-server-actions.js';
@@ -58,6 +59,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   committedEnvFilesCheck,
   missingGitignoreCheck,
   hardcodedSecretsCheck,
+  secretsInGitHistoryCheck,
   dockerfileRisksCheck,
   debugModeOnCheck,
   dependencyHygieneCheck,
