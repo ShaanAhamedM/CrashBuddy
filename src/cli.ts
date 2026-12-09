@@ -5,7 +5,9 @@ import { parseHttpBaseUrl } from './checks/http-probe.js';
 import { parseIgnoreRoutesOption } from './checks/route-filter.js';
 import { parseOnlyCheckIds, runAudit, type AuditRunResult } from './core/audit-runner.js';
 import { loadAndMergeAuthConfig, redactAuthSecretsFromText } from './core/auth-config.js';
+import { buildBadgePayload, writeBadgeFile } from './core/badge.js';
 import {
+  buildJsonAuditReportPayload,
   formatFixDossier,
   formatJsonAuditReport,
   validateDossierFilePath,
@@ -42,6 +44,7 @@ interface RunCommandOptions {
   readonly plain?: boolean;
   readonly report: ReportStyle;
   readonly dossier?: string;
+  readonly badge?: string;
   readonly authConfig?: string;
   readonly userAHeader: readonly string[];
   readonly userBHeader: readonly string[];
@@ -242,6 +245,10 @@ export function createCli(): Command {
       '--dossier <filePath>',
       'Write a structured Markdown Fix Dossier grouped by severity to <filePath>',
     )
+    .option(
+      '--badge <filePath>',
+      'Write a shields.io badge JSON (score and colour) to <filePath>, to publish as a README badge',
+    )
     .option('--auth-config <path>', 'Path to JSON file configuring userA and userB auth headers')
     .option(
       '--user-a-header <header>',
@@ -371,6 +378,19 @@ export function createCli(): Command {
             savedFiles.push({ label: 'Fix dossier', path: savedPath });
           } else if (!jsonMode) {
             process.stdout.write(`Fix Dossier written to: ${sanitizeForTerminal(savedPath)}\n\n`);
+          }
+        }
+
+        if (options.badge !== undefined) {
+          const report = buildJsonAuditReportPayload(audit, auth);
+          const badgePath = await writeBadgeFile(
+            options.badge,
+            buildBadgePayload(report.survivalScore, report.verdict),
+          );
+          if (screen !== undefined) {
+            savedFiles.push({ label: 'Score badge', path: badgePath });
+          } else if (!jsonMode) {
+            process.stdout.write(`Score badge written to: ${sanitizeForTerminal(badgePath)}\n\n`);
           }
         }
 
