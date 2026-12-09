@@ -298,11 +298,25 @@ Tools:
 
 | Tool | What it does |
 | --- | --- |
-| `crashbuddy_discover` | Static discovery only: routes, Server Actions, env names |
+| `crashbuddy_discover` | Static discovery only: the detected stacks, and for Next.js the routes, Server Actions and env names |
 | `crashbuddy_list_checks` | The 48-check catalog |
 | `crashbuddy_audit` | A full audit; returns a JSON payload plus the Markdown dossier |
 | `crashbuddy_verify_check` | Re-run one check after a fix; defaults to rebuilding for server checks |
+| `crashbuddy_list_issues` | The open issues from the latest audit, worst first, with the score. Filter by severity or area |
+| `crashbuddy_get_issue` | One issue in full: files and lines, proof, fix hint, a ready-to-paste fix prompt and the re-check command |
+| `crashbuddy_verify_fix` | Re-run one issue's check the same way the audit ran. Says `fixed`, `still-failing` or `not-run`, with the score before and after and the next issue |
 
+### The fix loop
+
+An AI assistant works through a project like this:
+
+1. `crashbuddy_audit` runs the audit. The server remembers the results of the latest audit of each project, in memory only (up to 10 projects, nothing is written to disk).
+2. `crashbuddy_list_issues` shows what is open. An issue is a failed check, and its id is the check id, so ids stay the same from audit to audit (`src/core/issues.ts`).
+3. `crashbuddy_get_issue` gives one issue with its `fixPrompt`, which is complete on its own: the problem, the files and lines, the proof, a suggested direction, and the command that confirms the fix.
+4. The assistant edits the code. CrashBuddy never does.
+5. `crashbuddy_verify_fix` re-runs just that check with the same settings (url, ignored routes, auth file, no-server and no-browser). A passing check leaves the list and the score goes up. A check that was skipped is reported as `not-run`, never as fixed, and the earlier answer is kept.
+
+A partial audit (`onlyChecks`) updates only the checks it ran. A full audit replaces everything remembered for that project. Files and lines (`locations`) come from the checks that read project files, such as hard-coded secrets, debug flags and unignored `.env` files. They never contain the secret itself.
 Safety rules built into it: audits run **one at a time** in a queue (so they never fight over `.next`, ports or Chromium), load checks are forced to local-only, secrets are scrubbed from every reply, errors come back as tool errors (never crashes), and cancelling a request really stops the audit. `authConfigPath` lets the AI point at an auth JSON file (relative paths resolve against the project folder). The file is only parsed; its contents are never echoed back.
 
 ---

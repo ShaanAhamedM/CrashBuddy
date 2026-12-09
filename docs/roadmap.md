@@ -89,9 +89,10 @@ Status: the minimalist live screen, score with four areas, coverage line and JSO
 - Fake the outside services, and simulate failures: database down, API returning errors, slow responses, restart during use.
 - Done when: a sample app that mishandles each failure gets flagged, and a well-built one passes.
 
-### Phase 6: MCP upgrade
-- Tools: `run_audit`, `list_issues`, `get_issue`, `verify_fix` (re-run one check).
-- Each issue carries file and line, evidence, a fix hint and a ready-to-paste fix prompt.
+### Phase 6: MCP upgrade (DONE 2026-12-10)
+- Tools: the existing `crashbuddy_audit` (run), plus `crashbuddy_list_issues`, `crashbuddy_get_issue` and `crashbuddy_verify_fix` (re-run one check). `crashbuddy_discover` now works on any stack.
+- Each issue carries file and line (for checks that read files), evidence, a fix hint and a ready-to-paste fix prompt. Checks that look at a running app point at a route instead of a file.
+- Still to do: line numbers for more of the file-reading checks.
 - Done when: an AI assistant can run the audit, read an issue, fix the code and confirm it, in one loop.
 
 ### Phase 7: Growing the checks to 250+

@@ -174,6 +174,16 @@ claude mcp add crashbuddy -- npx -y crashbuddy mcp
 }
 ```
 
+Your AI tool can then fix problems in a loop: it runs the audit, lists the open issues, opens one to get a ready-to-paste fix prompt (with the files and lines involved), edits the code, and asks CrashBuddy to check just that issue again. CrashBuddy itself never edits your code.
+
+| Tool | What it does |
+| --- | --- |
+| `crashbuddy_audit` | Run the audit and remember the results |
+| `crashbuddy_list_issues` | Open issues, worst first, with the score |
+| `crashbuddy_get_issue` | One issue in full, with a fix prompt |
+| `crashbuddy_verify_fix` | Re-check one issue and show the score change |
+| `crashbuddy_verify_check`, `crashbuddy_list_checks`, `crashbuddy_discover` | Re-run one check by id, list all checks, and look at the project |
+
 ---
 
 ## Learn More
