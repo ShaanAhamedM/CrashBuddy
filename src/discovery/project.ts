@@ -13,6 +13,7 @@ import {
   type IssueSink,
 } from './fs-utils.js';
 import { discoverNextJsProject } from './nextjs.js';
+import { extractServerRoutes, mayDeclareRoutes, toApiRoutes } from './server-routes.js';
 import { detectStacks } from './stack-detect.js';
 
 /** Folders that hold dependencies, build output, caches or version-control data, never user code. */
@@ -66,5 +67,34 @@ export async function discoverProject(rootDir: string): Promise<DiscoveredProjec
     readTextFile(join(resolvedRoot, relativePath), issues),
   );
 
-  return { ...base, stacks, projectFiles, projectFilesTruncated: truncated };
+  // Next.js routes come from its folders. Every other stack is read from its route code.
+  const apiRoutes = base.isNextJs
+    ? base.apiRoutes
+    : toApiRoutes(await readServerRoutes(resolvedRoot, projectFiles, issues));
+
+  return { ...base, apiRoutes, stacks, projectFiles, projectFilesTruncated: truncated };
+}
+
+/** Most route files a project has. Past this the rest are left unread, which keeps big repos fast. */
+const MAX_ROUTE_FILES = 800;
+
+async function readServerRoutes(
+  rootDir: string,
+  projectFiles: readonly string[],
+  issues: IssueSink,
+): Promise<ReturnType<typeof extractServerRoutes>> {
+  const contents = new Map<string, string>();
+  for (const relPath of projectFiles) {
+    if (contents.size >= MAX_ROUTE_FILES) {
+      break;
+    }
+    if (!mayDeclareRoutes(relPath)) {
+      continue;
+    }
+    const text = await readTextFile(join(rootDir, relPath), issues);
+    if (text !== undefined) {
+      contents.set(relPath, text);
+    }
+  }
+  return extractServerRoutes(contents);
 }
