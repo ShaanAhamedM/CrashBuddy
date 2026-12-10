@@ -225,6 +225,30 @@ function highestSeverity(findings: readonly DebugFinding[]): CheckSeverity {
   return highest;
 }
 
+const OWN_SERVER_STACK_IDS: ReadonlySet<string> = new Set([
+  'express',
+  'fastify',
+  'koa',
+  'hono',
+  'nestjs',
+  'nuxt',
+  'remix',
+  'sveltekit',
+]);
+
+/**
+ * True when an error page comes from Vite's own preview server rather than from the app. A Vite
+ * front-end is deployed as static files on a host, so that server's error page is not something
+ * a visitor would ever see. Only applies to a Vite project that has no server of its own.
+ */
+export function isToolServerTrace(bodyText: string, stackIds: readonly string[]): boolean {
+  if (!stackIds.includes('vite') || stackIds.some((id) => OWN_SERVER_STACK_IDS.has(id))) {
+    return false;
+  }
+  const text = bodyText.replaceAll('\\', '/');
+  return text.includes('viteHtmlFallbackMiddleware') || text.includes('node_modules/vite/dist/');
+}
+
 /** Probes error triggers and common framework debug endpoints for verbose debug pages or stack traces. */
 export const debugPagesCheck: CheckPlugin = {
   id: CHECK_ID,
@@ -273,7 +297,11 @@ export const debugPagesCheck: CheckPlugin = {
       }
     };
 
+    const stackIds = ctx.discovery.stacks.map((stack) => stack.id);
     const inspectBodyMarkers = (displayPath: string, status: number, bodyText: string): void => {
+      if (isToolServerTrace(bodyText, stackIds)) {
+        return;
+      }
       for (const rule of BODY_MARKER_RULES) {
         if (rule.matches(bodyText)) {
           recordFinding({
