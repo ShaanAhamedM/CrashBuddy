@@ -26,7 +26,7 @@ CrashBuddy is a command-line tool that starts your project on your own machine a
 - **It uses the site like a person**: crawls, clicks, fills forms with fake data, and replays your key journeys
   (sign up, add to cart, pay), also under load.
 - **Reads your code and history** for hard-coded secrets, keys deleted from files but still in git history, debug
-  mode left on, risky Dockerfiles, and 125 pattern rules across JavaScript, Python, PHP, Ruby, Java, Go, C#, GitHub
+  mode left on, risky Dockerfiles, and 131 pattern rules across JavaScript, Python, PHP, Ruby, Java, Go, C#, Firebase, GitHub
   Actions, Terraform, Kubernetes, nginx, SQL and HTML.
 
 You get a 0-100 score (SHIP READY / RISKY / DO NOT SHIP) split into Security, Reliability, Performance and Quality,
