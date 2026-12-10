@@ -56,7 +56,8 @@ const ENV_AND_DEPLOY_RULES: readonly Rule[] = [
 
 const PYTHON_RULES: readonly Rule[] = [
   {
-    pattern: /\.run\s*\([^)\n]*\bdebug\s*=\s*True\b/,
+    // Brackets inside the arguments are allowed, as in port=int(os.environ.get('PORT')).
+    pattern: /\.run\s*\((?:[^()\n]|\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\))*\bdebug\s*=\s*True\b/,
     severity: 'high',
     text: 'Flask app.run(debug=True) enables the interactive debugger',
   },

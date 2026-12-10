@@ -415,6 +415,23 @@ describe('debugModeOnCheck (config/debug-mode-on)', () => {
     }
     expect(result.evidence).not.toContain('.env.local');
   });
+
+  it('sees Flask debug=True after an argument that has brackets in it, and not debug=False', async () => {
+    const bad = await debugModeOnCheck.run(
+      await buildDiscoveredContext({
+        'requirements.txt': 'flask==3.0\n',
+        'app.py': 'app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)\n',
+      }),
+    );
+    expect(bad.passed).toBe(false);
+    const good = await debugModeOnCheck.run(
+      await buildDiscoveredContext({
+        'requirements.txt': 'flask==3.0\n',
+        'app.py': 'app.run(port=int(os.environ.get("PORT", 5000)), debug=False)\nprint(run(a), debug=True)\n',
+      }),
+    );
+    expect(good.passed).toBe(true);
+  });
 });
 
 describe('dependencyHygieneCheck (config/dependency-hygiene)', () => {
