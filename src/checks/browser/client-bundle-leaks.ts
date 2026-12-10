@@ -294,7 +294,7 @@ export const clientBundleLeaksCheck: CheckPlugin = {
         evidence: evidenceLines.join('\n'),
         affectedTarget: affectedSources.join(', '),
         fixHint:
-          'Remove secret keys from client components and NEXT_PUBLIC_* environment variables immediately, rotate the exposed credentials, and access secrets only inside server-only handlers or Server Actions.',
+          'Remove secret keys from everything the browser downloads (including public environment variables such as NEXT_PUBLIC_*, VITE_* or REACT_APP_*), rotate the exposed credentials now, and use secrets only in server-side code.',
         durationMs: elapsedMs(startedAt),
       };
     }

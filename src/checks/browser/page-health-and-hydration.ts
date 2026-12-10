@@ -376,7 +376,7 @@ export const pageHealthAndHydrationCheck: CheckPlugin = {
       ),
       ...(affectedRoutes.length > 0 ? { affectedTarget: affectedRoutes.join(', ') } : {}),
       fixHint:
-        'Ensure SSR and client initial renders produce identical markup (defer Date.now()/random values to useEffect), wrap client trees in Error Boundaries, verify all asset URLs exist in public/, and eliminate uncaught runtime errors.',
+        'Fix each error listed: make sure every script, image and stylesheet address exists, handle errors in click and load handlers, and, for server-rendered apps, make the first server render match the browser render (defer Date.now() and random values until after load).',
       durationMs: elapsedMs(startedAt),
     };
   },
