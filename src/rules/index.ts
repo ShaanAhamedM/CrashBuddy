@@ -6,6 +6,7 @@ import { JAVASCRIPT_RULES } from './packs/javascript.js';
 import { PHP_RULES } from './packs/php.js';
 import { PYTHON_RULES } from './packs/python.js';
 import { RUBY_RULES } from './packs/ruby.js';
+import { WEB_FRAMEWORK_RULES } from './packs/web-frameworks.js';
 import { makeRuleCheck } from './rule-check.js';
 import type { CompiledRule, Rule } from './rule-types.js';
 
@@ -17,6 +18,7 @@ export const ALL_RULES: readonly Rule[] = [
   ...RUBY_RULES,
   ...COMPILED_LANGUAGE_RULES,
   ...INFRASTRUCTURE_RULES,
+  ...WEB_FRAMEWORK_RULES,
 ];
 
 /** All rules, checked and ready. A broken rule throws here, so tests and the first run catch it. */
