@@ -9,6 +9,7 @@ import type { CheckPlugin, CheckResult, CheckSeverity } from '../types/check.js'
 import type { DiscoveredProject } from '../types/discovery.js';
 import { type AuditRunResult, scrubCheckResult } from './audit-runner.js';
 import { redactAuthSecretsFromText, redactRouteForDisplay } from './auth-config.js';
+import type { RunMode } from './run-modes.js';
 import { buildScoreSummary, type AreaScore, type CoverageSummary } from './score-summary.js';
 import { computeLaunchSurvivalVerdict, type LaunchVerdictTier } from './survival-score.js';
 import { sanitizeForTerminal, sanitizeLinesForTerminal } from './terminal-text.js';
@@ -24,6 +25,8 @@ export interface FixDossierRerunContext {
   readonly port?: number;
   readonly allowRemoteLoad?: boolean;
   readonly online?: boolean;
+  /** Only crazy is carried into re-check commands, because it changes how hard a check pushes. */
+  readonly mode?: RunMode;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
   readonly noCage?: boolean;
@@ -242,6 +245,7 @@ export function formatTargetedRerunCommand(options: {
   readonly port?: number;
   readonly allowRemoteLoad?: boolean;
   readonly online?: boolean;
+  readonly mode?: RunMode;
   readonly forceBuild?: boolean;
   readonly noServer?: boolean;
   readonly noBrowser?: boolean;
@@ -284,6 +288,9 @@ export function formatTargetedRerunCommand(options: {
   }
   if (options.online === true) {
     parts.push('--online');
+  }
+  if (options.mode === 'crazy') {
+    parts.push('--mode', 'crazy');
   }
   if (options.noServer === true) {
     parts.push('--no-server');
@@ -425,6 +432,7 @@ export function formatFixDossier(
         ...(rerunContext.port !== undefined ? { port: rerunContext.port } : {}),
         ...(rerunContext.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
         ...(rerunContext.online === true ? { online: true } : {}),
+        ...(rerunContext.mode !== undefined ? { mode: rerunContext.mode } : {}),
         ...(rerunContext.noServer !== undefined ? { noServer: rerunContext.noServer } : {}),
         ...(rerunContext.noBrowser !== undefined ? { noBrowser: rerunContext.noBrowser } : {}),
         ...(rerunContext.noCage === true ? { noCage: true } : {}),

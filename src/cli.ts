@@ -6,6 +6,7 @@ import { parseIgnoreRoutesOption } from './checks/route-filter.js';
 import { parseOnlyCheckIds, runAudit, type AuditRunResult } from './core/audit-runner.js';
 import { loadAndMergeAuthConfig, redactAuthSecretsFromText } from './core/auth-config.js';
 import { buildBadgePayload, writeBadgeFile } from './core/badge.js';
+import { DEFAULT_RUN_MODE, RUN_MODE_SUMMARY, RUN_MODES, type RunMode } from './core/run-modes.js';
 import {
   buildJsonAuditReportPayload,
   formatFixDossier,
@@ -41,6 +42,7 @@ interface RunCommandOptions {
   readonly only: readonly string[];
   readonly allowRemoteLoad?: boolean;
   readonly online?: boolean;
+  readonly mode: RunMode;
   readonly json?: boolean;
   readonly plain?: boolean;
   readonly report: ReportStyle;
@@ -225,6 +227,14 @@ export function createCli(): Command {
       '--allow-remote-load',
       'Allow load, concurrency, and large-payload checks against non-loopback URLs',
     )
+    .addOption(
+      new Option(
+        '--mode <mode>',
+        `How hard to test: ${RUN_MODES.map((name) => `${name} (${RUN_MODE_SUMMARY[name]})`).join('; ')}`,
+      )
+        .choices(RUN_MODES)
+        .default(DEFAULT_RUN_MODE),
+    )
     .option(
       '--online',
       'Allow internet lookups: sends package names and versions (nothing else) to osv.dev to find known-vulnerable dependencies',
@@ -276,6 +286,11 @@ export function createCli(): Command {
     .action(async (typedTarget: string | undefined, options: RunCommandOptions) => {
       // On stderr so --json output on stdout stays machine-readable.
       process.stderr.write(OWNERSHIP_NOTICE);
+      if (options.mode === 'crazy') {
+        process.stderr.write(
+          'Crazy mode: heavy load and races. Use a throwaway copy, and close other programs first.\n',
+        );
+      }
 
       let target = typedTarget ?? '.';
       const canAsk =
@@ -334,6 +349,7 @@ export function createCli(): Command {
             ...(options.only.length > 0 ? { onlyChecks: options.only } : {}),
             ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
             ...(options.online === true ? { allowOnlineLookups: true } : {}),
+            mode: options.mode,
             ...(auth !== undefined ? { auth } : {}),
             onWarn: (message: string) => {
               const safeMsg = message
@@ -372,6 +388,7 @@ export function createCli(): Command {
             ...(options.port !== undefined ? { port: options.port } : {}),
             ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
             ...(options.online === true ? { online: true } : {}),
+            mode: options.mode,
             noServer: !options.server,
             noBrowser: !options.browser,
             noCage: !options.cage,

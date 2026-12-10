@@ -21,6 +21,7 @@ import { formatDiscoveryOneLiner, formatDiscoverySummary } from './format-discov
 import { shouldFailCiGate } from './format-report.js';
 import type { AuditProgressEvent, AuditProgressListener } from './progress-events.js';
 import { loadProjectRules } from '../rules/project-rules.js';
+import { applyRunMode, DEFAULT_RUN_MODE, type RunMode } from './run-modes.js';
 import { CheckRegistry } from './registry.js';
 import { runDiscoverySafely } from './run-discovery.js';
 import { startGenericServer } from './start-generic-server.js';
@@ -39,6 +40,8 @@ export interface AuditRunOptions {
   readonly ignoreRoutes?: readonly string[];
   readonly onlyChecks?: readonly string[];
   readonly allowRemoteLoad?: boolean;
+  /** quick, standard (default) or crazy. See run-modes.ts. */
+  readonly mode?: RunMode;
   /** Lets checks send package names and versions to osv.dev. Off by default. */
   readonly allowOnlineLookups?: boolean;
   readonly auth?: AuthConfig;
@@ -227,7 +230,10 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     parseHttpBaseUrl(options.url.trim());
   }
 
-  const cageEnabled = options.noCage !== true;
+  const mode = options.mode ?? DEFAULT_RUN_MODE;
+  // Asking for checks by id wins over quick mode, so a quick run can still re-check one slow check.
+  const quickLimited = mode === 'quick' && (options.onlyChecks ?? []).length === 0;
+  const cageEnabled = options.noCage !== true && !quickLimited;
   const cageMemoryLimitMb =
     options.cageMemoryMb !== undefined
       ? validateCageMemoryLimitMb(options.cageMemoryMb)
@@ -269,7 +275,8 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     warn(`Warning: ${problem}\n`);
   }
   const allPlugins = options.plugins ?? [...DEFAULT_CHECK_PLUGINS, ...projectRules.plugins];
-  const selectedPlugins = selectCheckPlugins(allPlugins, options.onlyChecks);
+  const modePlugins = applyRunMode(allPlugins, quickLimited || mode !== 'quick' ? mode : 'standard');
+  const selectedPlugins = selectCheckPlugins(modePlugins, options.onlyChecks);
   const registry = new CheckRegistry();
   for (const plugin of selectedPlugins) {
     registry.register(plugin);
@@ -318,7 +325,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
     discovery.isNextJs && options.server !== false && options.url === undefined;
   const startOtherServer =
     !discovery.isNextJs && options.server !== false && options.url === undefined;
-  const browserEnabled = options.browser !== false;
+  const browserEnabled = options.browser !== false && !quickLimited;
   const needsBrowserSession =
     browserEnabled && selectedPlugins.some((plugin) => plugin.category === 'browser');
 
