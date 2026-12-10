@@ -367,6 +367,7 @@ export function createDoubleSpendRaceCheck(options: DoubleSpendRaceOptions = {})
     name: 'Double-Spend & Single-Use Race Condition',
     category: 'concurrency',
     requiresServer: true,
+    needsApiRoutes: true,
     async run(ctx: CheckContext): Promise<CheckResult> {
       const startedAt = performance.now();
       const req = requireLoadTargetUrl(ctx, CHECK_ID, startedAt);

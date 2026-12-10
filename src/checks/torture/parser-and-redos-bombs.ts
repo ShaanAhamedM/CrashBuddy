@@ -245,6 +245,7 @@ export const parserAndRedosBombsCheck: CheckPlugin = {
   name: 'Null-Byte, Deep-JSON, Proto Pollution & ReDoS Bombs',
   category: 'chaos',
   requiresServer: true,
+  needsApiRoutes: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLoadTargetUrl(ctx, CHECK_ID, startedAt);

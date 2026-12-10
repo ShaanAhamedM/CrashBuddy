@@ -87,6 +87,22 @@ export class CheckRegistry {
     signal?: AbortSignal,
   ): Promise<CheckResult> {
     const startedAt = performance.now();
+    if (
+      plugin.needsApiRoutes === true &&
+      !ctx.discovery.isNextJs &&
+      ctx.discovery.apiRoutes.length === 0
+    ) {
+      return {
+        id: plugin.id,
+        passed: true,
+        skipped: true,
+        severity: 'info',
+        summary:
+          'Skipped: no API routes were found in your code, so there is nothing to attack. CrashBuddy reads Express, NestJS, Flask, FastAPI, Django, Laravel, Rails, Go and Spring routes.',
+        evidence: '',
+        durationMs: 0,
+      };
+    }
     try {
       return await plugin.run(ctx);
     } catch (error: unknown) {

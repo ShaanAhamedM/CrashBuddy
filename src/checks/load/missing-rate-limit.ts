@@ -93,6 +93,7 @@ export function createMissingRateLimitCheck(
     name: 'Missing Auth & Brute-Force Rate Limiting',
     category: 'concurrency',
     requiresServer: true,
+    needsApiRoutes: true,
     async run(ctx: CheckContext): Promise<CheckResult> {
       const startedAt = performance.now();
       const req = requireLoadTargetUrl(ctx, CHECK_ID, startedAt);

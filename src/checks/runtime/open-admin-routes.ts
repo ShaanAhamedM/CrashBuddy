@@ -176,6 +176,7 @@ export const openAdminRoutesCheck: CheckPlugin = {
   name: 'Unauthenticated Admin Routes',
   category: 'auth',
   requiresServer: true,
+  needsApiRoutes: true,
   async run(ctx: CheckContext): Promise<CheckResult> {
     const startedAt = performance.now();
     const req = requireLocalUrl(ctx, CHECK_ID, startedAt);
