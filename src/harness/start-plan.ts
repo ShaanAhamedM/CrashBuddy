@@ -17,6 +17,16 @@ export interface StartPlan {
   /** Extra environment variables (PORT and friends). */
   readonly env: Readonly<Record<string, string>>;
   readonly port: number;
+  /** A command to finish before the app starts, such as a production build. */
+  readonly prepare?: StepPlan;
+  /** What to start instead when `prepare` fails, so the audit still has an app to test. */
+  readonly fallback?: { readonly label: string; readonly args: readonly string[] };
+}
+
+export interface StepPlan {
+  readonly label: string;
+  readonly command: string;
+  readonly args: readonly string[];
 }
 
 export type StartPlanResult =
@@ -64,6 +74,13 @@ const PORT_FLAG_STACKS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const NODE_SCRIPT_ORDER = ['start', 'dev', 'serve'] as const;
+
+/**
+ * Front-end tools whose dev server is not what gets deployed. They are tested the way they are
+ * deployed (build, then preview) when the project has both scripts, because the dev server shows
+ * developer-only pages and serves the whole project folder.
+ */
+const BUILD_THEN_PREVIEW_STACKS: ReadonlySet<string> = new Set(['vite', 'astro', 'sveltekit', 'nuxt']);
 
 const NEEDS_OWN_START =
   'Add a crashbuddy.json next to your project files with a "start" command, for example {"start": "npm run dev"}.';
@@ -197,6 +214,30 @@ async function planNode(inputs: StartPlanInputs, stack: DetectedStack): Promise<
   const env = baseEnv(inputs.port);
   if (stack.id === 'create-react-app') {
     env['BROWSER'] = 'none';
+  }
+  if (
+    flags !== undefined &&
+    BUILD_THEN_PREVIEW_STACKS.has(stack.id) &&
+    script === 'dev' &&
+    typeof scripts['build'] === 'string' &&
+    typeof scripts['preview'] === 'string'
+  ) {
+    const build = npmInvocation(inputs, ['run', 'build']);
+    const preview = npmInvocation(inputs, ['run', 'preview', '--', ...withPort(flags, inputs.port)]);
+    if (build !== undefined && preview !== undefined) {
+      return ok({
+        kind: 'process',
+        source: 'adapter',
+        label: `${stack.name}: npm run build, then preview`,
+        command: preview.command,
+        args: preview.args,
+        cwdRel: dir,
+        env,
+        port: inputs.port,
+        prepare: { label: 'npm run build', command: build.command, args: build.args },
+        fallback: { label: `${stack.name}: npm run dev`, args: npm.args },
+      });
+    }
   }
   return ok({
     kind: 'process',

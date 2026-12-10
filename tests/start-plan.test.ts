@@ -101,6 +101,45 @@ describe('planStart', () => {
     ]);
   });
 
+  it('tests a Vite, Astro, SvelteKit or Nuxt site the way it is deployed: build, then preview', async () => {
+    const scripts = '"scripts":{"dev":"vite","build":"vite build","preview":"vite preview"}';
+    const vite = expectPlan(
+      await plan(
+        { 'package.json': `{"devDependencies":{"vite":"5"},${scripts}}` },
+        { folders: ['node_modules'] },
+      ),
+    );
+    expect(vite.label).toContain('build, then preview');
+    expect(vite.prepare?.args).toEqual(['run', 'build']);
+    expect(vite.args.slice(0, 3)).toEqual(['run', 'preview', '--']);
+    expect(vite.args).toContain('--strictPort');
+    expect(vite.fallback?.args.slice(0, 2)).toEqual(['run', 'dev']);
+  });
+
+  it('keeps the dev server when there is no build or no preview script, or a start script exists', async () => {
+    const noPreview = expectPlan(
+      await plan(
+        {
+          'package.json':
+            '{"devDependencies":{"vite":"5"},"scripts":{"dev":"vite","build":"vite build"}}',
+        },
+        { folders: ['node_modules'] },
+      ),
+    );
+    expect(noPreview.prepare).toBeUndefined();
+    const hasStart = expectPlan(
+      await plan(
+        {
+          'package.json':
+            '{"devDependencies":{"vite":"5"},"scripts":{"start":"vite","dev":"vite","build":"b","preview":"p"}}',
+        },
+        { folders: ['node_modules'] },
+      ),
+    );
+    expect(hasStart.prepare).toBeUndefined();
+    expect(hasStart.args.slice(0, 2)).toEqual(['run', 'start']);
+  });
+
   it('asks for npm install when node_modules is missing and for a script when there is none', async () => {
     const noModules = await plan({
       'package.json': '{"dependencies":{"express":"4"},"scripts":{"start":"node a.js"}}',

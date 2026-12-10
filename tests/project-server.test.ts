@@ -289,3 +289,85 @@ describe('static file server', () => {
     }
   });
 });
+
+describe('a build step before the app starts', () => {
+  const BUILD_WRITES_FILE =
+    "require('fs').writeFileSync(require('path').join(process.env.MARKER_DIR, 'built'), '1')";
+  // Answers only when the build step left its file behind, like a preview server needing dist/.
+  const SERVER_NEEDS_BUILD = `
+    const fs = require('fs'), path = require('path');
+    if (!fs.existsSync(path.join(process.env.MARKER_DIR, 'built'))) { console.error('no dist folder'); process.exit(1); }
+    require('http').createServer((q, s) => s.end('built app')).listen(process.env.PORT, '127.0.0.1');
+  `;
+
+  function planWithBuild(
+    port: number,
+    markerDir: string,
+    buildScript: string,
+    withFallback: boolean,
+  ): StartPlan {
+    return {
+      ...processPlan(port, SERVER_NEEDS_BUILD),
+      label: 'built app',
+      env: { PORT: String(port), MARKER_DIR: markerDir },
+      prepare: { label: 'npm run build', command: process.execPath, args: ['-e', buildScript] },
+      ...(withFallback ? { fallback: { label: 'dev app', args: ['-e', HELLO_SERVER] } } : {}),
+    };
+  }
+
+  it('runs the build first and then starts the app', async () => {
+    const rootDir = await createTempDir();
+    const marker = await createTempDir();
+    const port = await findFreePort();
+    const server = await startProjectServer({
+      rootDir,
+      plan: planWithBuild(port, marker, BUILD_WRITES_FILE, true),
+      startupTimeoutMs: 15_000,
+    });
+    running.push(server);
+    expect(server.label).toBe('built app');
+    expect((await rawGet(port, '/')).body).toBe('built app');
+  });
+
+  it('starts the fallback, and says so, when the build fails', async () => {
+    const rootDir = await createTempDir();
+    const marker = await createTempDir();
+    const port = await findFreePort();
+    const server = await startProjectServer({
+      rootDir,
+      plan: planWithBuild(port, marker, 'process.exit(2)', true),
+      startupTimeoutMs: 15_000,
+    });
+    running.push(server);
+    expect(server.label).toBe('dev app');
+    expect((await rawGet(port, '/')).body).toBe('hello from app');
+  });
+
+  it('fails with a clear message when the build fails and there is no fallback', async () => {
+    const rootDir = await createTempDir();
+    const marker = await createTempDir();
+    const port = await findFreePort();
+    await expect(
+      startProjectServer({
+        rootDir,
+        plan: planWithBuild(port, marker, 'process.exit(2)', false),
+        startupTimeoutMs: 5_000,
+      }),
+    ).rejects.toThrow(/"npm run build" failed \(exit code 2\)/);
+  });
+
+  it('stops waiting for the build when the audit is cancelled', async () => {
+    const rootDir = await createTempDir();
+    const marker = await createTempDir();
+    const port = await findFreePort();
+    const controller = new AbortController();
+    const started = startProjectServer({
+      rootDir,
+      plan: planWithBuild(port, marker, 'setTimeout(() => {}, 60000)', true),
+      startupTimeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 300);
+    await expect(started).rejects.toThrow();
+  });
+});
