@@ -104,6 +104,23 @@ Write the important flows (sign up, add to cart) in a small `crashbuddy.journeys
 
 List the outside services and databases your app depends on in `crashbuddy.json`. CrashBuddy stands in for them on your own machine, then makes them fail on purpose (errors, silence, a database that disappears) and checks your app copes. It also stops your app and starts it again. See [`docs/services.md`](docs/services.md).
 
+## What CrashBuddy Can and Cannot Test
+
+**It can test** any project it can start on your computer: it starts the app, attacks it from outside, clicks through it in a real browser, and reads your code and git history. For Vite, Astro, SvelteKit and Nuxt sites it runs your `build` script first (this makes the usual `dist/` folder) and tests the built site, like a real deployment.
+
+**It cannot (yet) test:**
+- **Projects it cannot start**: anything that only starts through Docker, or needs a database or service that is not running. Put a `start` command in `crashbuddy.json`, or start the app yourself and use `--url`.
+- **Pages behind a login** unless you give it two test accounts (`--auth-config`). Social login, captchas, two-step codes and email links cannot be automated.
+- **Routes it cannot see in your code**: routes built in loops, added from config files, or mounted under a prefix elsewhere (`app.use('/api', router)`). GraphQL, WebSockets and gRPC are not attacked specially.
+- **How smooth an animation is**: it finds crashes, errors, broken images, dead links and phone-layout overflow on animated pages, but it does not measure frame rate, jank, accessibility or search ranking (use Lighthouse for those).
+- **Headers your host adds**: if Netlify, Vercel or nginx adds security headers in front of your site, the "missing headers" warning may not apply.
+- **Live websites**: by design it only attacks your own copy running on your own computer.
+- **Mobile apps, desktop apps and games.**
+
+Stacks tested live while building it: Next.js, Express, Vite + React, Flask, and plain HTML. PHP/Laravel, Rails, Go, ASP.NET and Spring are supported by reading routes and starting the app, but have so far only been tested with sample files, so please report problems.
+
+---
+
 ## Only Test Projects You Own
 
 CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input, and attack-style probes. Run it only on projects you own or have written permission to test. By default it runs your app on your own computer, and it refuses to send heavy load to a non-local address unless you add `--allow-remote-load`.
@@ -136,7 +153,7 @@ Asking for one check with `--only` always runs it, whatever the mode.
 npx playwright install chromium
 ```
 
-2. Run CrashBuddy inside your project folder and save your Fix File. The live attack checks are for Next.js apps today; six file checks (committed `.env` files, hard-coded secrets, risky Docker settings, debug mode left on, missing `.gitignore`, loose dependencies) work on Django, Laravel, Express, Rails, Go, Spring, plain HTML and more:
+2. Run CrashBuddy inside your project folder and save your Fix File. It starts your app and attacks it, and it reads your files and git history too, on Next.js, Express and other Node servers, Vite and React sites, Flask, Django, FastAPI, Laravel, Rails, Go, Spring and plain HTML:
 
 ```bash
 npx crashbuddy run . --dossier ./FIX_DOSSIER.md
