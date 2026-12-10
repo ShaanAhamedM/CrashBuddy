@@ -367,4 +367,30 @@ export const PYTHON_RULES: readonly Rule[] = [
       good: ['def add(item, bucket=None):'],
     },
   },
+  {
+    id: 'py-secret-key-in-code',
+    area: 'security',
+    title: 'Flask or Django secret key is written in the code',
+    description:
+      'Finds SECRET_KEY or secret_key set to a fixed text. Anyone who reads the code can forge login sessions and signed data.',
+    severity: 'high',
+    files: PY,
+    pattern:
+      '\\b(?:app\\.secret_key|SECRET_KEY|app\\.config\\[\\s*[\'"]SECRET_KEY[\'"]\\s*\\])\\s*=\\s*[rb]?[\'"][^\'"]+[\'"]',
+    message: 'the secret key is a fixed text in the code',
+    fix: 'Read it from an environment variable, use a long random value, and change it now, because everyone who has seen the code knows it.',
+    examples: {
+      bad: [
+        'app.secret_key = "super-secret-key-123"',
+        "SECRET_KEY = 'django-insecure-abc123'",
+        "app.config['SECRET_KEY'] = 'dev'",
+      ],
+      good: [
+        'app.secret_key = os.environ["SECRET_KEY"]',
+        "SECRET_KEY = os.environ.get('SECRET_KEY', '')",
+        "SECRET_KEY = config('SECRET_KEY')",
+        'secret_key = load()',
+      ],
+    },
+  },
 ];
