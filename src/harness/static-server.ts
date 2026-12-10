@@ -1,6 +1,8 @@
 import { createServer, type Server } from 'node:http';
-import { open, realpath, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream';
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -88,12 +90,11 @@ export async function startStaticServer(options: StaticServerOptions): Promise<S
           response.end();
           return;
         }
-        const handle = await open(real, 'r');
-        const stream = handle.createReadStream();
-        stream.on('error', () => {
-          response.destroy();
+        // pipeline closes the file when the browser gives up mid-download, which animated pages
+        // do often. A bare pipe would leave the file open until garbage collection.
+        pipeline(createReadStream(real), response, () => {
+          // An aborted or failed download is normal here: pipeline has already closed both sides.
         });
-        stream.pipe(response);
       } catch {
         if (!response.headersSent) {
           response.writeHead(404).end('Not found');
