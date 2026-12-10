@@ -114,6 +114,20 @@ CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input
 
 CrashBuddy detects your stack from your files and starts your project on your own computer: Node (Express, Fastify, Koa, Hono, NestJS, Nuxt, Remix, SvelteKit, Astro, Vite, Angular, Create React App), Python (Django, Flask, FastAPI), PHP (Laravel, Symfony), Ruby on Rails, Go, ASP.NET, Spring Boot, and plain HTML sites. Next.js gets a few extra checks (the "Cage" memory and filesystem checks and Server Action checks). If your project needs a special start command, put it in a small `crashbuddy.json` file. If it cannot be started, the file checks still run.
 
+## How Hard to Test (`--mode`)
+
+| Mode | What it does |
+| --- | --- |
+| `quick` | File checks and fast probes only. No browser, no Cage, no fault tests. A couple of minutes. |
+| `standard` | Every check at normal strength. The default. |
+| `crazy` | Every check, with much heavier load and races. Use a throwaway copy and close other programs first. |
+
+```bash
+npx crashbuddy run . --mode quick
+```
+
+Asking for one check with `--only` always runs it, whatever the mode.
+
 ## Quick Start
 
 1. Install the test browser once (needs **Node 20.11+**):

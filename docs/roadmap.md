@@ -18,7 +18,7 @@ A person opens a terminal and types one command with the path to their own proje
 | Feature testing | Hybrid: automatic exploring plus an optional file of key user journeys |
 | Logins | 1 or 2 test accounts in a config file |
 | Outside services | Payments, email and other third-party APIs are faked. A real local or Docker test database is used |
-| Modes | Quick (about 2 min), standard (about 10 min), crazy (30+ min). The user picks |
+| Modes | Quick (about 2 min), standard (about 10 min), crazy (heavier load and races). The user picks with `--mode` (built 2026-12-10) |
 | Reports | Friendly summary on top, technical detail below, a flag to switch |
 | Fixing | The CLI never edits the user's code. Each issue has a fix prompt. Fixes are applied through the MCP |
 | Check count | 250 to 500 over time. The report shows a coverage line so the score stays honest |
