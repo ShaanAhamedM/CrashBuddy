@@ -74,6 +74,27 @@ describe('stack detection on sample projects', () => {
     ]);
   });
 
+  it('serves the top-level index.html even when a page folder like about/ sorts before it', async () => {
+    const dir = await createTempDir();
+    await writeFixtureFiles(dir, {
+      'about/index.html': '<html>about</html>',
+      'blog/index.html': '<html>blog</html>',
+      'index.html': '<html>home</html>',
+    });
+    const discovery = await discoverProject(dir);
+    expect(discovery.stacks[0]).toMatchObject({ id: 'static-html', evidenceFile: 'index.html' });
+  });
+
+  it('falls back to a site kept one folder down when there is no top-level index.html', async () => {
+    const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'site/index.html': '<html></html>', 'README.md': '# hi' });
+    const discovery = await discoverProject(dir);
+    expect(discovery.stacks[0]).toMatchObject({
+      id: 'static-html',
+      evidenceFile: 'site/index.html',
+    });
+  });
+
   it('keeps a bare language entry only when no framework of that language exists', async () => {
     expect(await stackIdsOf({ 'requirements.txt': 'requests\n' })).toEqual(['python']);
     expect(await stackIdsOf({ 'package.json': '{"name":"x"}' })).toEqual(['node']);

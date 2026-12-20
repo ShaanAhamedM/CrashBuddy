@@ -293,9 +293,13 @@ export async function detectStacks(
 
   const hasRealStack = candidates.some((entry) => entry.rank !== RANK_DOCKER);
   if (!hasRealStack) {
-    const html = projectFiles.find(
-      (file) => depthOf(file) <= 1 && baseName(file).toLowerCase() === 'index.html',
-    );
+    // The top-level index.html is the site. Only when there is none, try one folder down (a site
+    // kept in public/ or site/). Without this, about/index.html sorts first and CrashBuddy served
+    // just the about/ folder, so the real home page and its scripts were missing.
+    const isIndex = (file: string): boolean => baseName(file).toLowerCase() === 'index.html';
+    const html =
+      projectFiles.find((file) => depthOf(file) === 0 && isIndex(file)) ??
+      projectFiles.find((file) => depthOf(file) === 1 && isIndex(file));
     if (html !== undefined) {
       candidates.push(
         candidate(
