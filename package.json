@@ -28,7 +28,7 @@
   ],
   "type": "module",
   "bin": {
-    "crashbuddy": "./dist/cli.js"
+    "crashbuddy": "dist/cli.js"
   },
   "files": [
     "dist",
