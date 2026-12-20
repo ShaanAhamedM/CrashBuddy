@@ -9,6 +9,7 @@ import { getFsErrorCode, isFsMissingError } from '../discovery/fs-utils.js';
 import { DEFAULT_CAGE_MEMORY_MB, validateCageMemoryLimitMb } from '../harness/cage-controller.js';
 import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-server.js';
 import { crawlSite } from '../harness/crawl.js';
+import { crawlRenderedLinks } from '../harness/rendered-crawl.js';
 import type { ProjectServerHandle } from '../harness/project-server.js';
 import type { ServiceHarness } from '../services/service-harness.js';
 import type { AuthConfig } from '../types/auth.js';
@@ -530,6 +531,20 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       });
       checkRoutes = Array.from(new Set([...discoveredRoutes, ...crawled]));
       throwIfAuditAborted(signal);
+
+      // React, Vue and Svelte apps draw their links with JavaScript, so the raw HTML above shows
+      // only `/`. Read the links the app actually shows in the browser the checks will use anyway.
+      if (browserSession !== undefined) {
+        const session = browserSession;
+        const rendered = await crawlRenderedLinks({
+          baseUrl: effectiveUrl,
+          openPage: (use) => session.withPage(use, undefined, signal),
+          ...(normalizedIgnoreRoutes.length > 0 ? { ignoredRoutes: normalizedIgnoreRoutes } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+        });
+        checkRoutes = Array.from(new Set([...checkRoutes, ...rendered]));
+        throwIfAuditAborted(signal);
+      }
     }
 
     const ctx: CheckContext = {
