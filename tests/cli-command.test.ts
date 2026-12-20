@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
 import { CRASHBUDDY_VERSION } from '../src/core/version.js';
-import { cleanupTempDirs, createTempDir } from './helpers/fixtures.js';
+import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 
 // The vitest global setup rebuilds dist when it is stale, so this is the real shipped CLI.
 const CLI_ENTRY = resolve(import.meta.dirname, '..', 'dist', 'cli.js');
@@ -60,6 +60,7 @@ describe('crashbuddy CLI commands (real process, no server or browser)', () => {
 
   it('run prints the minimalist screen, the score and the launch gate, with no colour codes in a pipe', async () => {
     const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'index.html': '<h1>hi</h1>' });
     const result = runCli([
       'run',
       dir,
@@ -81,6 +82,7 @@ describe('crashbuddy CLI commands (real process, no server or browser)', () => {
 
   it('run --plain keeps the full plain-text report', async () => {
     const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'index.html': '<h1>hi</h1>' });
     const result = runCli([
       'run',
       dir,
@@ -97,6 +99,7 @@ describe('crashbuddy CLI commands (real process, no server or browser)', () => {
 
   it('run --json prints only JSON on stdout, with the v1 fields', async () => {
     const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'index.html': '<h1>hi</h1>' });
     const result = runCli([
       'run',
       dir,
@@ -116,6 +119,7 @@ describe('crashbuddy CLI commands (real process, no server or browser)', () => {
 
   it('run --report technical lists findings with their check ids', async () => {
     const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'index.html': '<h1>hi</h1>' });
     const result = runCli([
       'run',
       dir,

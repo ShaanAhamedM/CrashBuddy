@@ -1,5 +1,5 @@
-import { stat } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { readdir, stat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { createBrowserSession, type BrowserSession } from '../checks/browser/launcher.js';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
 import { parseHttpBaseUrl } from '../checks/http-probe.js';
@@ -109,6 +109,40 @@ export async function validateTargetDirectory(rawTargetDir: string): Promise<str
   }
 
   return resolvedPath;
+}
+
+/** Stop looking after this many folder entries; a real project has a file well before that. */
+const MAX_EMPTY_CHECK_ENTRIES = 5_000;
+
+/**
+ * True when the folder (or any folder inside it) holds at least one file. An empty folder would
+ * otherwise skip nearly every check and still score 100/100, which would mislead the user.
+ */
+export async function folderHasAnyFile(rootDir: string): Promise<boolean> {
+  const pending = [rootDir];
+  let seen = 0;
+  while (seen < MAX_EMPTY_CHECK_ENTRIES) {
+    const dir = pending.pop();
+    if (dir === undefined) {
+      return false;
+    }
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      // A folder we cannot read is not proof the project is empty; let discovery report it.
+      return true;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (!entry.isDirectory()) {
+        return true;
+      }
+      pending.push(join(dir, entry.name));
+    }
+  }
+  // Thousands of nested empty folders: too odd to call empty, let the audit run.
+  return true;
 }
 
 /**
@@ -266,6 +300,14 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
   };
 
   const targetPath = await validateTargetDirectory(options.targetDir);
+  // With --url the folder may legitimately be empty; tests that pass their own plugins opt out too.
+  if (options.url === undefined && options.plugins === undefined && !(await folderHasAnyFile(targetPath))) {
+    const safePath = redactAuthSecretsFromText(redactSecretsInText(targetPath));
+    throw new Error(
+      `The folder "${safePath}" has no files in it, so there is nothing to test. ` +
+        'Point CrashBuddy at your project folder (the one with package.json, requirements.txt or index.html).',
+    );
+  }
 
   // A project can add its own checks in crashbuddy.rules.json. Tests that pass their own plugin
   // list get exactly that list.

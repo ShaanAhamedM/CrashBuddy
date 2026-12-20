@@ -3,7 +3,7 @@ import { DEFAULT_CHECK_PLUGINS } from '../src/checks/index.js';
 import { runAudit } from '../src/core/audit-runner.js';
 import { formatTargetedRerunCommand } from '../src/core/format-dossier.js';
 import { applyRunMode } from '../src/core/run-modes.js';
-import { cleanupTempDirs, createTempDir } from './helpers/fixtures.js';
+import { cleanupTempDirs, createTempDir, writeFixtureFiles } from './helpers/fixtures.js';
 
 afterEach(async () => {
   await cleanupTempDirs();
@@ -52,6 +52,7 @@ describe('applyRunMode', () => {
 describe('modes in an audit', () => {
   it('quick runs fewer checks than standard on the same project', async () => {
     const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'index.html': '<h1>hi</h1>' });
     const common = { targetDir: dir, server: false, browser: false } as const;
     const quick = await runAudit({ ...common, mode: 'quick' });
     const standard = await runAudit({ ...common });
@@ -60,6 +61,7 @@ describe('modes in an audit', () => {
 
   it('asking for one check by id works in quick mode too', async () => {
     const dir = await createTempDir();
+    await writeFixtureFiles(dir, { 'index.html': '<h1>hi</h1>' });
     const audit = await runAudit({
       targetDir: dir,
       server: false,
