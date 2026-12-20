@@ -14,7 +14,8 @@ import type { CheckContext, CheckResult } from '../../types/check.js';
 import { elapsedMs, requireLocalUrl } from '../http-probe.js';
 import { isRouteIgnored } from '../route-filter.js';
 
-const BROWSER_CLOSE_TIMEOUT_MS = 5_000;
+// Slow or busy laptops can take well over 5 s to shut Chromium down cleanly.
+const BROWSER_CLOSE_TIMEOUT_MS = 15_000;
 const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_PAGE_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PUBLIC_ROUTES = 15;
