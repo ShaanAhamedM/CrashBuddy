@@ -35,7 +35,9 @@ import { CRASHBUDDY_VERSION } from '../core/version.js';
 import { hasControlChar } from '../core/text-guards.js';
 import { discoverProject } from '../discovery/project.js';
 import { waitWithTimeout } from '../harness/process-tree.js';
+import { loadProjectRules } from '../rules/project-rules.js';
 import type { AuthConfig } from '../types/auth.js';
+import type { CheckPlugin } from '../types/check.js';
 import type { DiscoveredProject } from '../types/discovery.js';
 import { IssueStore, rerunContextOf, type AuditSettings, type IssueSnapshot } from './issue-store.js';
 import {
@@ -566,7 +568,6 @@ function parseAuditArgs(rawArgs: unknown): ParsedAuditArgs {
       );
     }
     onlyChecks = parseOnlyCheckIds(rawOnlyChecks);
-    selectCheckPlugins(DEFAULT_CHECK_PLUGINS, onlyChecks);
   }
   const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashbuddy_audit');
   const ignoreRoutes =
@@ -627,7 +628,6 @@ function parseVerifyCheckArgs(rawArgs: unknown): ParsedVerifyArgs {
       'Argument "checkId" for tool "crashbuddy_verify_check" must be a single exact check ID without commas or whitespace.',
     );
   }
-  selectCheckPlugins(DEFAULT_CHECK_PLUGINS, [rawCheckId]);
 
   const rawIgnoreRoutes = readOptionalStringArray(rawArgs, 'ignoreRoutes', 'crashbuddy_verify_check');
   const ignoreRoutes =
@@ -791,6 +791,16 @@ interface McpAuditRun {
   readonly rerunContext: FixDossierRerunContext;
 }
 
+/**
+ * The built-in checks plus the project's own crashbuddy.rules.json rules, so the tools accept
+ * custom check ids the same way a full audit does. Rule file problems are reported by the audit.
+ */
+async function projectCheckPlugins(targetDir: string): Promise<readonly CheckPlugin[]> {
+  const resolvedDir = await validateTargetDirectory(targetDir);
+  const { plugins } = await loadProjectRules(resolvedDir);
+  return [...DEFAULT_CHECK_PLUGINS, ...plugins];
+}
+
 /** Runs one audit through the queue and remembers its results for the issue tools. */
 async function runMcpAudit(
   invocation: McpAuditToolInvocation,
@@ -887,7 +897,8 @@ async function verifyIssueFix(
 ): Promise<CallToolResult> {
   const { snapshot: before } = await requireSnapshot(args.targetDir, execCtx);
   requireIssue(before, args.issueId);
-  selectCheckPlugins(DEFAULT_CHECK_PLUGINS, [args.issueId]);
+  const plugins = await projectCheckPlugins(args.targetDir);
+  selectCheckPlugins(plugins, [args.issueId]);
 
   const { settings } = before;
   // A rebuild only means something for Next.js projects that are started from source.
@@ -896,7 +907,7 @@ async function verifyIssueFix(
     (before.isNextJs &&
       !settings.noServer &&
       settings.url === undefined &&
-      checkRequiresServer(args.issueId));
+      checkRequiresServer(args.issueId, plugins));
   const run = await runMcpAudit(
     {
       targetDir: settings.targetInput,
@@ -946,13 +957,18 @@ async function handleToolCall(
 
   if (name === 'crashbuddy_audit') {
     const args = parseAuditArgs(rawArgs);
+    if (args.onlyChecks !== undefined) {
+      selectCheckPlugins(await projectCheckPlugins(args.targetDir), args.onlyChecks);
+    }
     return executeMcpAuditTool(args, execCtx);
   }
 
   if (name === 'crashbuddy_verify_check') {
     const args = parseVerifyCheckArgs(rawArgs);
+    const plugins = await projectCheckPlugins(args.targetDir);
+    selectCheckPlugins(plugins, [args.checkId]);
     const effectiveForceBuild =
-      args.forceBuild ?? (args.noServer !== true && checkRequiresServer(args.checkId));
+      args.forceBuild ?? (args.noServer !== true && checkRequiresServer(args.checkId, plugins));
     return executeMcpAuditTool(
       {
         targetDir: args.targetDir,

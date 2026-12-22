@@ -433,3 +433,72 @@ describe('crashbuddy_discover on other stacks', () => {
     expect(discovery['projectFiles']).toEqual([]);
   });
 });
+
+describe('custom rules from crashbuddy.rules.json', () => {
+  const CUSTOM_ID = 'quality/custom-no-console-log';
+
+  async function projectWithCustomRule(): Promise<string> {
+    const dir = await createTempDir();
+    await writeFixtureFiles(dir, {
+      'crashbuddy.rules.json': JSON.stringify({
+        rules: [
+          {
+            id: 'no-console-log',
+            title: 'console.log left in code',
+            severity: 'low',
+            files: ['.js'],
+            pattern: '\\bconsole\\.log\\(',
+            message: 'console.log should not ship',
+            fix: 'Remove it.',
+          },
+        ],
+      }),
+      'app.js': "console.log('hi');\n",
+    });
+    return dir;
+  }
+
+  it('verify_fix accepts an issue that came from a project rule', async () => {
+    const dir = await projectWithCustomRule();
+    const project = new FakeProject();
+    project.answers.set(CUSTOM_ID, failing(CUSTOM_ID, 'low'));
+    const client = await connect(project);
+    await call(client, 'crashbuddy_audit', { targetDir: dir });
+
+    project.answers.set(CUSTOM_ID, passing(CUSTOM_ID));
+    const res = await call(client, 'crashbuddy_verify_fix', { targetDir: dir, issueId: CUSTOM_ID });
+    expect(res.isError).toBe(false);
+    expect(parseJsonRecord(res.text)['status']).toBe('fixed');
+    expect(project.calls.at(-1)?.onlyChecks).toEqual([CUSTOM_ID]);
+  });
+
+  it('verify_check and audit onlyChecks accept project rule ids', async () => {
+    const dir = await projectWithCustomRule();
+    const project = new FakeProject();
+    project.answers.set(CUSTOM_ID, failing(CUSTOM_ID, 'low'));
+    const client = await connect(project);
+
+    const audit = await call(client, 'crashbuddy_audit', {
+      targetDir: dir,
+      onlyChecks: [CUSTOM_ID],
+    });
+    expect(audit.isError).toBe(false);
+    const verify = await call(client, 'crashbuddy_verify_check', {
+      targetDir: dir,
+      checkId: CUSTOM_ID,
+    });
+    expect(verify.isError).toBe(false);
+    expect(project.calls.map((options) => options.onlyChecks)).toEqual([[CUSTOM_ID], [CUSTOM_ID]]);
+  });
+
+  it('still rejects a custom id the project does not define', async () => {
+    const dir = await projectWithCustomRule();
+    const client = await connect(new FakeProject());
+    const res = await call(client, 'crashbuddy_verify_check', {
+      targetDir: dir,
+      checkId: 'quality/custom-not-a-rule',
+    });
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain('Unknown check ID(s)');
+  });
+});
