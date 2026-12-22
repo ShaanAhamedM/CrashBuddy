@@ -82,6 +82,20 @@ const NODE_SCRIPT_ORDER = ['start', 'dev', 'serve'] as const;
  */
 const BUILD_THEN_PREVIEW_STACKS: ReadonlySet<string> = new Set(['vite', 'astro', 'sveltekit', 'nuxt']);
 
+/** Where FastAPI projects usually create their app, most common first. */
+const FASTAPI_ENTRY_FILES = [
+  'main.py',
+  'app/main.py',
+  'app.py',
+  'api/main.py',
+  'src/main.py',
+  'backend/main.py',
+  'server/main.py',
+] as const;
+
+/** `app = FastAPI(` at the start of a line, capturing the variable name. */
+const FASTAPI_APP_RE = /^([A-Za-z_]\w*)\s*(?::\s*FastAPI\s*)?=\s*FastAPI\s*\(/m;
+
 const NEEDS_OWN_START =
   'Add a crashbuddy.json next to your project files with a "start" command, for example {"start": "npm run dev"}.';
 
@@ -317,19 +331,22 @@ async function planPython(inputs: StartPlanInputs, stack: DetectedStack): Promis
   }
 
   if (stack.id === 'fastapi') {
-    for (const candidate of [joinRel(dir, 'main.py'), joinRel(dir, 'app/main.py')]) {
+    for (const name of FASTAPI_ENTRY_FILES) {
+      const candidate = joinRel(dir, name);
       if (!files.has(candidate)) {
         continue;
       }
       const source = await inputs.readText(candidate);
-      if (source !== undefined && /\bFastAPI\s*\(/.test(source)) {
+      // The app variable is not always called `app`, and its arguments often span several lines.
+      const appName = source !== undefined ? FASTAPI_APP_RE.exec(source)?.[1] : undefined;
+      if (appName !== undefined) {
         const moduleName = candidate
           .slice(dir === '' ? 0 : dir.length + 1, -'.py'.length)
           .replaceAll('/', '.');
         return make('FastAPI: uvicorn', [
           '-m',
           'uvicorn',
-          `${moduleName}:app`,
+          `${moduleName}:${appName}`,
           '--host',
           HOST,
           '--port',
@@ -337,7 +354,9 @@ async function planPython(inputs: StartPlanInputs, stack: DetectedStack): Promis
         ]);
       }
     }
-    return fail(`FastAPI was found but no main.py defines "app = FastAPI()". ${NEEDS_OWN_START}`);
+    return fail(
+      `FastAPI was found but none of ${FASTAPI_ENTRY_FILES.join(', ')} creates the app with "app = FastAPI()". ${NEEDS_OWN_START}`,
+    );
   }
 
   return fail(`CrashBuddy does not know how to start a plain Python project. ${NEEDS_OWN_START}`);

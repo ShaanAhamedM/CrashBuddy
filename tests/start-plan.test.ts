@@ -196,6 +196,22 @@ describe('planStart', () => {
     );
     expect(fastapi.args.slice(0, 3)).toEqual(['-m', 'uvicorn', 'app.main:app']);
 
+    // A folder such as api/, an app variable with another name, and arguments over several lines.
+    const nested = expectPlan(
+      await plan({
+        'requirements.txt': 'fastapi\n',
+        'api/main.py': 'from fastapi import FastAPI\n\napi = FastAPI(\n    title="Demo",\n)\n',
+      }),
+    );
+    expect(nested.args.slice(0, 3)).toEqual(['-m', 'uvicorn', 'api.main:api']);
+
+    // A mention in a comment or a string is not an app.
+    const mention = await plan({
+      'requirements.txt': 'fastapi\n',
+      'main.py': '# app = FastAPI() lives elsewhere\nprint("FastAPI()")\n',
+    });
+    expect(JSON.stringify(mention)).toContain('FastAPI()');
+
     expect(JSON.stringify(await plan({ 'requirements.txt': 'flask\n' }))).toContain('no app.py');
     expect(JSON.stringify(await plan({ 'requirements.txt': 'fastapi\n' }))).toContain('FastAPI()');
   });

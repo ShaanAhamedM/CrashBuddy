@@ -13,6 +13,9 @@ Fixes:
 - When the Chromium test browser is not installed (or cannot start), CrashBuddy now says so once, with the command to
   fix it, and skips the browser checks. Before, every browser check was reported as a critical crash, which wrongly
   pulled the score down.
+- FastAPI apps are now found in `api/main.py`, `app.py`, `src/main.py`, `backend/main.py` and `server/main.py` too, with
+  any variable name (`api = FastAPI(...)`) and arguments over several lines. Before, CrashBuddy only looked in `main.py`
+  and `app/main.py`.
 
 ## 0.2.0 (2026-12-22)
 
