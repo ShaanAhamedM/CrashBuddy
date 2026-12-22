@@ -3,6 +3,7 @@ import type { ClientRequest, IncomingMessage } from 'node:http';
 import { isIPv4, isIPv6 } from 'node:net';
 import { Readable, Writable } from 'node:stream';
 import { hasControlChar } from '../core/text-guards.js';
+import { FAKE_AI_HOST_ENV } from '../services/fake-ai.js';
 import type { CageChaosMode, CageControlState, CageTelemetryRecord } from '../types/cage.js';
 
 export type TelemetryEmitter = (record: CageTelemetryRecord) => void;
@@ -84,6 +85,15 @@ function stripUserinfoFromHost(rawHost: string): string {
   const atIdx = rawHost.lastIndexOf('@');
   const withoutUserinfo = atIdx >= 0 ? rawHost.slice(atIdx + 1) : rawHost;
   return stripControlChars(withoutUserinfo).trim();
+}
+
+/**
+ * True for the AI stand-in CrashBuddy points the app at. It runs on this machine, but for the app
+ * it replaces a real outside service, so its calls are tracked and broken like any outside call.
+ */
+export function isFakeAiHost(hostWithPort: string): boolean {
+  const fakeHost = process.env[FAKE_AI_HOST_ENV];
+  return fakeHost !== undefined && fakeHost !== '' && hostWithPort.toLowerCase() === fakeHost;
 }
 
 /** Returns true strictly for loopback/local-bind hosts so local Next.js requests are never intercepted. */
@@ -335,7 +345,7 @@ function parseHttpTarget(rawUrl: string): { readonly host: string; readonly path
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return undefined;
   }
-  if (isCageLoopbackHost(parsed.hostname)) {
+  if (isCageLoopbackHost(parsed.hostname) && !isFakeAiHost(parsed.host)) {
     return undefined;
   }
 
@@ -540,12 +550,14 @@ function normalizeNodeRequestOptions(
       : undefined) ??
     parsedUrl?.hostname;
 
-  if (rawHostname === undefined || isCageLoopbackHost(rawHostname)) {
+  if (rawHostname === undefined) {
     return undefined;
   }
-
   const portValue = optionsObj?.['port'] ?? (parsedUrl?.port !== '' ? parsedUrl?.port : undefined);
   const host = formatHostForTelemetry(rawHostname, portValue);
+  if (isCageLoopbackHost(rawHostname) && !isFakeAiHost(host)) {
+    return undefined;
+  }
 
   const rawPath =
     (optionsObj !== undefined && typeof optionsObj['path'] === 'string'

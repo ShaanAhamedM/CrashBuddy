@@ -6,6 +6,8 @@ calmly? CrashBuddy can answer that by standing in for those things and then brea
 
 Everything happens on your own machine. Your app never talks to the real service during the test.
 
+AI APIs (OpenAI, Anthropic, Groq) need no setting: CrashBuddy always points the app it starts at its own AI stand-in, so tests never make paid AI calls. See the README section "No surprise AI bills".
+
 ## 1. Tell CrashBuddy what your app depends on
 
 Add a `services` list to `crashbuddy.json`, next to your project files:

@@ -38,6 +38,8 @@ export interface NextJsServerOptions {
   readonly maxLogLines?: number;
   readonly signal?: AbortSignal;
   readonly cage?: CageServerOptions;
+  /** Extra variables for `next build` and `next start`, such as the AI stand-in's address. */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
 export interface NextJsServerHandle {
@@ -312,6 +314,7 @@ async function launchServerAttempt(options: {
   readonly signal?: AbortSignal;
   readonly cageEnabled: boolean;
   readonly cageMemoryLimitMb: number;
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }): Promise<{ readonly handle: NextJsServerHandle } | { readonly retryablePortConflict: true; readonly error: Error }> {
   throwIfServerAborted(options.signal);
 
@@ -347,6 +350,7 @@ async function launchServerAttempt(options: {
   try {
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
+      ...options.extraEnv,
       NODE_ENV: 'production',
       NEXT_TELEMETRY_DISABLED: '1',
       ...(cageController !== undefined ? cageController.getEnvVars() : {}),
@@ -472,6 +476,7 @@ export async function startNextJsServer(
     nextCommand,
     forceBuild: options.forceBuild === true,
     logs: buildLogs,
+    ...(options.extraEnv !== undefined ? { extraEnv: options.extraEnv } : {}),
     ...(options.buildTimeoutMs !== undefined ? { buildTimeoutMs: options.buildTimeoutMs } : {}),
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
   });
@@ -490,6 +495,7 @@ export async function startNextJsServer(
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       cageEnabled,
       cageMemoryLimitMb,
+      ...(options.extraEnv !== undefined ? { extraEnv: options.extraEnv } : {}),
     });
     if ('handle' in attempt) {
       return attempt.handle;
@@ -513,6 +519,7 @@ export async function startNextJsServer(
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       cageEnabled,
       cageMemoryLimitMb,
+      ...(options.extraEnv !== undefined ? { extraEnv: options.extraEnv } : {}),
     });
     if ('handle' in attempt) {
       return attempt.handle;

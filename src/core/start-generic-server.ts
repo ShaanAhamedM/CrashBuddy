@@ -37,6 +37,11 @@ export interface GenericServerOptions {
   /** Port from `--port`. A `port` in crashbuddy.json wins over it; otherwise a free one is picked. */
   readonly port?: number;
   readonly signal?: AbortSignal;
+  /**
+   * Variables added under the project's own `env` setting, such as the AI stand-in's address.
+   * The `env` setting in crashbuddy.json wins, because the user wrote it on purpose.
+   */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -112,10 +117,11 @@ export async function startGenericServer(
   if (services !== undefined) {
     warnings.push(...services.notes);
   }
-  const plan =
-    services !== undefined
-      ? { ...planned.plan, env: { ...planned.plan.env, ...services.env } }
-      : planned.plan;
+  const plan = {
+    ...planned.plan,
+    // The `env` setting applies to every start plan, not only to a `start` command of its own.
+    env: { ...options.extraEnv, ...planned.plan.env, ...config.env, ...services?.env },
+  };
 
   try {
     const handle = await startProjectServer({

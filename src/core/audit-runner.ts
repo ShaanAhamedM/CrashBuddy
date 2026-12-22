@@ -15,6 +15,7 @@ import { startNextJsServer, type NextJsServerHandle } from '../harness/nextjs-se
 import { crawlSite } from '../harness/crawl.js';
 import { crawlRenderedLinks } from '../harness/rendered-crawl.js';
 import type { ProjectServerHandle } from '../harness/project-server.js';
+import { startFakeAi, type FakeAiHandle } from '../services/fake-ai.js';
 import type { ServiceHarness } from '../services/service-harness.js';
 import type { AuthConfig } from '../types/auth.js';
 import type { CageTelemetrySummary } from '../types/cage.js';
@@ -27,6 +28,7 @@ import { shouldFailCiGate } from './format-report.js';
 import type { AuditProgressEvent, AuditProgressListener } from './progress-events.js';
 import { loadProjectRules } from '../rules/project-rules.js';
 import { applyRunMode, DEFAULT_RUN_MODE, type RunMode } from './run-modes.js';
+import { loadProjectConfig } from './project-config.js';
 import { CheckRegistry } from './registry.js';
 import { runDiscoverySafely } from './run-discovery.js';
 import { startGenericServer } from './start-generic-server.js';
@@ -257,6 +259,20 @@ function formatAuthContextBanner(auth: AuthConfig): string {
 }
 
 /**
+ * True when crashbuddy.json sets `"realAiCalls": true`. A broken file counts as false here: the
+ * server start reports it, and a run must never fall back to paid calls because of a typo.
+ */
+async function allowsRealAiCalls(targetPath: string): Promise<boolean> {
+  try {
+    const { config } = await loadProjectConfig(targetPath);
+    return config.realAiCalls === true;
+  } catch {
+    // Reported by the server start that reads the same file.
+    return false;
+  }
+}
+
+/**
  * Executes the complete CrashBuddy audit lifecycle (discovery -> server harness -> browser session -> checks -> cleanup).
  */
 export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult> {
@@ -380,6 +396,8 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
   let projectServer: ProjectServerHandle | undefined;
   let serviceHarness: ServiceHarness | undefined;
   let browserSession: BrowserSession | undefined;
+  // Paid AI APIs are answered by a local stand-in, so testing the app never costs money.
+  let fakeAi: FakeAiHandle | undefined;
   let cleanupFailed = false;
   let effectiveUrl: string | undefined = options.url?.trim();
   let scrubbedResults: CheckResult[];
@@ -406,6 +424,15 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    if (startLocalServer || startOtherServer) {
+      if (await allowsRealAiCalls(targetPath)) {
+        log?.('AI APIs:          real calls allowed by crashbuddy.json (they cost money)\n');
+      } else {
+        fakeAi = await startFakeAi();
+      }
+    }
+    const extraEnv = fakeAi !== undefined ? { extraEnv: fakeAi.env } : {};
+
     if (startLocalServer) {
       throwIfAuditAborted(signal);
       log?.('Starting local Next.js production server...\n');
@@ -414,6 +441,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         rootDir: targetPath,
         ...(options.port !== undefined ? { port: options.port } : {}),
         ...(options.forceBuild !== undefined ? { forceBuild: options.forceBuild } : {}),
+        ...extraEnv,
         ...(signal !== undefined ? { signal } : {}),
         cage: {
           enabled: cageEnabled,
@@ -446,6 +474,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         outcome = await startGenericServer({
           targetPath,
           discovery,
+          ...extraEnv,
           ...(options.port !== undefined ? { port: options.port } : {}),
           ...(signal !== undefined ? { signal } : {}),
         });
@@ -661,6 +690,15 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
         const safeDetail = redactAuthSecretsFromText(redactSecretsInText(detail), options.auth);
         warn(`Warning: failed to stop local ${serverName} cleanly: ${safeDetail}\n`);
         cleanupFailed = true;
+      }
+    }
+    if (fakeAi !== undefined) {
+      const calls = fakeAi.requestCount();
+      await fakeAi.stop();
+      if (calls > 0) {
+        log?.(
+          `AI stand-in answered ${String(calls)} AI API call(s), so no real (paid) AI was called.\n`,
+        );
       }
     }
     if (serviceHarness !== undefined) {

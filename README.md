@@ -129,6 +129,8 @@ List the outside services and databases your app depends on in `crashbuddy.json`
 
 CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input, and attack-style probes. Run it only on projects you own or have written permission to test. By default it runs your app on your own computer, and it refuses to send heavy load to a non-local address unless you add `--allow-remote-load`.
 
+**No surprise AI bills.** When CrashBuddy starts your app, calls to OpenAI, Anthropic and Groq go to a small stand-in on your computer that answers with a fixed reply, and every AI key variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and others) is swapped for a fake one. So even an AI library that ignores the stand-in is turned away by the provider instead of billing you. To let your app make real AI calls during the test, add `"realAiCalls": true` to `crashbuddy.json`. Not covered: keys your code writes in directly, or `.env` loaders told to override the environment (such as Python `load_dotenv(override=True)`).
+
 ---
 
 ## Works With

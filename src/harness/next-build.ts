@@ -25,6 +25,8 @@ export interface EnsureNextBuildOptions {
   readonly logs: ServerLogSpy;
   readonly buildTimeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Extra variables for `next build`, such as the AI stand-in's address. */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
 function createBuildAbortError(signal: AbortSignal): Error {
@@ -261,6 +263,7 @@ export async function ensureNextProductionBuild(options: EnsureNextBuildOptions)
       cwd: options.rootDir,
       env: {
         ...process.env,
+        ...options.extraEnv,
         NODE_ENV: 'production',
         NEXT_TELEMETRY_DISABLED: '1',
       },

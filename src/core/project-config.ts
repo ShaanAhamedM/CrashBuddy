@@ -18,6 +18,7 @@ const KNOWN_KEYS: ReadonlySet<string> = new Set([
   'startTimeoutSeconds',
   'env',
   'services',
+  'realAiCalls',
 ]);
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_ENV_ENTRIES = 50;
@@ -36,6 +37,11 @@ export interface ProjectConfig {
   readonly env?: Readonly<Record<string, string>>;
   /** Outside services and dependencies CrashBuddy stands in for, and breaks on purpose. */
   readonly services?: readonly ServiceConfig[];
+  /**
+   * Lets the app call the real AI APIs during the run, which costs money. Off by default: the app
+   * is pointed at CrashBuddy's AI stand-in instead.
+   */
+  readonly realAiCalls?: boolean;
 }
 
 export interface LoadedProjectConfig {
@@ -171,6 +177,11 @@ export function parseProjectConfig(raw: unknown): LoadedProjectConfig {
     }
   }
 
+  const realAiCalls = raw['realAiCalls'];
+  if (realAiCalls !== undefined && typeof realAiCalls !== 'boolean') {
+    return fail('"realAiCalls" must be true or false.');
+  }
+
   const config: ProjectConfig = {
     ...(start !== undefined ? { start } : {}),
     ...(port !== undefined ? { port } : {}),
@@ -178,6 +189,7 @@ export function parseProjectConfig(raw: unknown): LoadedProjectConfig {
     ...(startTimeoutSeconds !== undefined ? { startTimeoutSeconds } : {}),
     ...(env !== undefined ? { env } : {}),
     ...(services !== undefined ? { services } : {}),
+    ...(realAiCalls !== undefined ? { realAiCalls } : {}),
   };
   return { config, warnings, found: true };
 }

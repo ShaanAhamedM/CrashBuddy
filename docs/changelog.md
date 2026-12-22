@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Safety:
+
+- **No surprise AI bills.** When CrashBuddy starts your app, OpenAI, Anthropic and Groq calls go to a stand-in on
+  your computer, and every AI key variable is swapped for a fake one, so the attacks and the explorer never make paid
+  AI calls. Add `"realAiCalls": true` to `crashbuddy.json` to allow real calls.
+
 New check:
 
 - **AI endpoint open to anyone** (`auth/ai-endpoint-without-limits`): API routes and server actions that call a paid AI
@@ -10,6 +16,8 @@ New check:
 
 Fixes:
 
+- The `env` setting in `crashbuddy.json` now reaches the app on every stack. Before, it was only used together with
+  a `start` command of your own.
 - When the Chromium test browser is not installed (or cannot start), CrashBuddy now says so once, with the command to
   fix it, and skips the browser checks. Before, every browser check was reported as a critical crash, which wrongly
   pulled the score down.
