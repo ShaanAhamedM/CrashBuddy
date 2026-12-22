@@ -1,12 +1,12 @@
 import { throwIfAborted } from '../../core/abort.js';
 import { compareOrdinal } from '../../discovery/fs-utils.js';
+import { resolveLocalModule } from '../../discovery/local-imports.js';
 import { IGNORE_MARKER, isCommentLine, isLiveCode, isSkippedRulePath } from '../../rules/scan.js';
 import type { CheckContext, CheckPlugin, CheckResult } from '../../types/check.js';
 import { buildFailResult, type ProjectFinding } from '../project/findings.js';
 import {
   forEachBoundedFile,
   getBaseName,
-  getDirName,
   makePassResult,
   makeSkippedResult,
   splitLines,
@@ -107,10 +107,6 @@ const MANIFEST_NAMES = new Set([
   'pipfile',
   'gemfile',
 ]);
-
-const JS_SOURCE_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i;
-const JS_RESOLVE_ENDINGS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
-const JS_INDEX_ENDINGS = ['/index.ts', '/index.tsx', '/index.js', '/index.jsx'];
 
 const JS_IMPORT_RE =
   /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|^\s*import\s+)(['"])([^'"\n]+)\1/g;
@@ -227,84 +223,19 @@ export function hasRateLimitSignal(relPath: string, content: string): boolean {
   return codeLines(relPath, content).some(({ text }) => RATE_LIMIT_SIGNAL_RE.test(text));
 }
 
-function joinPosix(dir: string, relative: string): string | undefined {
-  const parts = dir === '' ? [] : dir.split('/');
-  for (const segment of relative.split('/')) {
-    if (segment === '' || segment === '.') {
-      continue;
-    }
-    if (segment === '..') {
-      if (parts.length === 0) {
-        return undefined;
-      }
-      parts.pop();
-    } else {
-      parts.push(segment);
-    }
-  }
-  return parts.join('/');
-}
-
-function firstExisting(
-  bases: readonly string[],
-  endings: readonly string[],
-  files: ReadonlySet<string>,
-): string | undefined {
-  for (const base of bases) {
-    for (const ending of endings) {
-      if (files.has(`${base}${ending}`)) {
-        return `${base}${ending}`;
-      }
-    }
-  }
-  return undefined;
-}
-
 /**
- * The project files a handler imports: relative imports, the `@/` and `~/` aliases most starters
- * set up, and Python modules. Package imports are not project files and are left out.
+ * The project files a handler imports, each with the line of the import. Package imports are not
+ * project files and are left out.
  */
 export function resolveLocalImports(
   relPath: string,
   content: string,
   files: ReadonlySet<string>,
 ): LocalImport[] {
-  const dir = getDirName(relPath);
   const resolved = new Map<string, number>();
   for (const { specifier, line } of importsOf(relPath, content)) {
-    let target: string | undefined;
-    if (isPython(relPath)) {
-      const dots = /^\.*/.exec(specifier)?.[0].length ?? 0;
-      let baseDir: string | undefined = '';
-      if (dots > 0) {
-        baseDir = dir;
-        for (let level = 1; level < dots && baseDir !== undefined; level += 1) {
-          baseDir = baseDir === '' ? undefined : getDirName(baseDir);
-        }
-      }
-      const modulePath = specifier.slice(dots).split('.').join('/');
-      if (baseDir !== undefined && modulePath !== '') {
-        const base = baseDir === '' ? modulePath : `${baseDir}/${modulePath}`;
-        target = firstExisting([base], ['.py', '/__init__.py'], files);
-      }
-    } else {
-      const bases: string[] = [];
-      if (specifier.startsWith('.')) {
-        const joined = joinPosix(dir, specifier);
-        if (joined !== undefined) {
-          bases.push(joined);
-        }
-      } else if (specifier.startsWith('@/') || specifier.startsWith('~/')) {
-        bases.push(`src/${specifier.slice(2)}`, specifier.slice(2));
-      }
-      target =
-        firstExisting(bases, JS_RESOLVE_ENDINGS, files) ??
-        firstExisting(bases, JS_INDEX_ENDINGS, files);
-      if (target !== undefined && !JS_SOURCE_RE.test(target)) {
-        target = undefined;
-      }
-    }
-    if (target !== undefined && target !== relPath && !resolved.has(target)) {
+    const target = resolveLocalModule(relPath, specifier, files);
+    if (target !== undefined && !resolved.has(target)) {
       resolved.set(target, line);
     }
   }

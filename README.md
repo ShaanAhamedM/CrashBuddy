@@ -114,7 +114,7 @@ List the outside services and databases your app depends on in `crashbuddy.json`
 **It cannot (yet) test:**
 - **Projects it cannot start**: anything that only starts through Docker, or needs a database or service that is not running. Put a `start` command in `crashbuddy.json`, or start the app yourself and use `--url`.
 - **Pages behind a login** unless you give it two test accounts (`--auth-config`). Social login, captchas, two-step codes and email links cannot be automated.
-- **Routes it cannot see in your code**: routes built in loops, added from config files, or mounted under a prefix elsewhere (`app.use('/api', router)`). GraphQL, WebSockets and gRPC are not attacked specially.
+- **Routes it cannot see in your code**: routes built in loops, added from config files, or a router created and mounted in the same file. Routers mounted from another file (`app.use('/api', require('./routes/users'))`, FastAPI `include_router`, Flask `register_blueprint`) do get their prefix. GraphQL, WebSockets and gRPC are not attacked specially.
 - **Real-world speed and full accessibility**: it measures load time, layout jumps, freezes and scroll or animation stutter on your own computer with no network delay, and runs an automatic accessibility scan. Real phones on mobile data will be slower, and automatic scans catch only about a third of accessibility problems, so also try your site with a keyboard and a screen reader. It does not judge search ranking.
 - **Headers your host adds**: if Netlify, Vercel or nginx adds security headers in front of your site, the "missing headers" warning may not apply.
 - **Live websites**: by design it only attacks your own copy running on your own computer.

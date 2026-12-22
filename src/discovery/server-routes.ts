@@ -1,11 +1,15 @@
 import type { DiscoveredApiRoute, HttpMethod } from '../types/discovery.js';
+import { localImportBindings, resolveLocalModule } from './local-imports.js';
 
 /**
  * Finds the web addresses a project answers by reading its route code, for stacks other than
  * Next.js: Express and friends, NestJS, Flask, FastAPI, Django, Laravel, Rails, Go and Spring.
  *
- * This is reading code, not running it, so routes built at run time (loops, config files, route
- * prefixes added somewhere else) can be missed, and the checks that need routes say so when they
+ * A router mounted from another file (`app.use('/api', router)`, FastAPI `include_router` and
+ * Flask `register_blueprint` with a prefix) gets that prefix when the mount names an imported file.
+ *
+ * This is reading code, not running it, so routes built at run time (loops, config files, a
+ * router defined and mounted in the same file) can be missed, and the checks that need routes say so when they
  * find none. Dynamic parts are written the Next.js way (`/users/[id]`) so every check handles
  * them in one way.
  */
@@ -255,6 +259,134 @@ function fromSpring(content: string, add: Add): void {
   );
 }
 
+// --- Prefixes from the file that mounts a router -------------------------------------------
+
+/** Most levels of routers mounted inside routers that are followed. */
+const MAX_MOUNT_DEPTH = 5;
+
+interface Mount {
+  readonly parent: string;
+  readonly path: string;
+}
+
+/** `app.use('/api', ...)`, `router.use("/v1", ...)`: the arguments start right after the comma. */
+const JS_MOUNT_RE = /\b[A-Za-z_$][\w$]*\s*\.\s*use\s*\(\s*(['"`])(\/[^'"`\s]*)\1\s*,/g;
+const PY_MOUNT_RE =
+  /\.(include_router|register_blueprint)\(\s*([\w.]+)\s*((?:,[^()]*(?:\([^()]*\))?)*)\)/g;
+
+/** The text up to the bracket that closes the call, split into top-level arguments. */
+function argumentsUntilClose(text: string, start: number): string[] {
+  const args: string[] = [];
+  let depth = 0;
+  let quote: string | undefined;
+  let current = '';
+  for (let index = start; index < text.length; index += 1) {
+    const char = text.charAt(index);
+    if (quote !== undefined) {
+      current += char;
+      if (char === '\\') {
+        current += text.charAt(index + 1);
+        index += 1;
+      } else if (char === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char;
+    } else if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+    } else if (char === ')' || char === ']' || char === '}') {
+      if (depth === 0) {
+        args.push(current.trim());
+        return args;
+      }
+      depth -= 1;
+    } else if (char === ',' && depth === 0) {
+      args.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  return [];
+}
+
+function mountedFileJs(
+  relPath: string,
+  lastArgument: string,
+  bindings: ReadonlyMap<string, string>,
+  files: ReadonlySet<string>,
+): string | undefined {
+  const required = /^require\s*\(\s*(['"])([^'"]+)\1\s*\)$/.exec(lastArgument);
+  if (required !== null) {
+    return resolveLocalModule(relPath, required[2] ?? '', files);
+  }
+  return /^[A-Za-z_$][\w$]*$/.test(lastArgument) ? bindings.get(lastArgument) : undefined;
+}
+
+/** For each file mounted by another file, where it is mounted and under which path. */
+function findMounts(files: ReadonlyMap<string, string>): Map<string, Mount[]> {
+  const names = new Set(files.keys());
+  const mounts = new Map<string, Mount[]>();
+  const record = (child: string | undefined, mount: Mount): void => {
+    if (child === undefined || child === mount.parent) {
+      return;
+    }
+    const list = mounts.get(child) ?? [];
+    list.push(mount);
+    mounts.set(child, list);
+  };
+  for (const [relPath, content] of files) {
+    const lower = relPath.toLowerCase();
+    const isJs = /\.(?:js|mjs|cjs|ts)$/.test(lower);
+    const isPy = lower.endsWith('.py');
+    if ((!isJs && !isPy) || !/\.(?:use|include_router|register_blueprint)\s*\(/.test(content)) {
+      continue;
+    }
+    const bindings = localImportBindings(relPath, content, names);
+    if (isJs) {
+      eachMatch(JS_MOUNT_RE, content, (match) => {
+        const args = argumentsUntilClose(content, match.index + match[0].length);
+        const last = args[args.length - 1];
+        if (last !== undefined) {
+          record(mountedFileJs(relPath, last, bindings, names), {
+            parent: relPath,
+            path: match[2] ?? '',
+          });
+        }
+      });
+    } else {
+      eachMatch(PY_MOUNT_RE, content, (match) => {
+        const keyword = match[1] === 'register_blueprint' ? 'url_prefix' : 'prefix';
+        const prefix = new RegExp(`\\b${keyword}\\s*=\\s*(['"])([^'"]*)\\1`).exec(match[3] ?? '');
+        const head = (match[2] ?? '').split('.')[0] ?? '';
+        record(bindings.get(head), { parent: relPath, path: prefix?.[2] ?? '' });
+      });
+    }
+  }
+  return mounts;
+}
+
+/** Every full prefix a file's routes live under: '' when nothing mounts it. */
+function prefixesFor(
+  relPath: string,
+  mounts: ReadonlyMap<string, readonly Mount[]>,
+  depth = 0,
+): string[] {
+  const direct = mounts.get(relPath);
+  if (direct === undefined || depth >= MAX_MOUNT_DEPTH) {
+    return [''];
+  }
+  const all = new Set<string>();
+  for (const mount of direct) {
+    for (const parentPrefix of prefixesFor(mount.parent, mounts, depth + 1)) {
+      all.add(`${parentPrefix}/${mount.path}`.replace(/\/+/g, '/').replace(/\/$/, ''));
+    }
+  }
+  return Array.from(all);
+}
+
 /**
  * Reads the given files (path to content) and returns the routes found, merged by address.
  * The caller decides which files to read; `mayDeclareRoutes` is the filter to use.
@@ -262,12 +394,13 @@ function fromSpring(content: string, add: Add): void {
 export function extractServerRoutes(files: ReadonlyMap<string, string>): ServerRoute[] {
   const merged = new Map<string, { methods: Set<HttpMethod>; filePath: string }>();
   const prefixes = djangoPrefixes(files);
+  const mounts = findMounts(files);
   for (const [relPath, content] of files) {
     if (merged.size >= MAX_ROUTES) {
       break;
     }
-    const add: Add = (path, methods) => {
-      if (path === undefined || methods.length === 0 || merged.size >= MAX_ROUTES) {
+    const addOne = (path: string, methods: readonly HttpMethod[]): void => {
+      if (merged.size >= MAX_ROUTES) {
         return;
       }
       const entry = merged.get(path) ?? { methods: new Set<HttpMethod>(), filePath: relPath };
@@ -275,6 +408,18 @@ export function extractServerRoutes(files: ReadonlyMap<string, string>): ServerR
         entry.methods.add(method);
       }
       merged.set(path, entry);
+    };
+    const mountPrefixes = prefixesFor(relPath, mounts);
+    const add: Add = (path, methods) => {
+      if (path === undefined || methods.length === 0) {
+        return;
+      }
+      for (const mountPrefix of mountPrefixes) {
+        const full = mountPrefix === '' ? path : toRoutePath(path, mountPrefix);
+        if (full !== undefined) {
+          addOne(full, methods);
+        }
+      }
     };
     const lower = relPath.toLowerCase();
     if (/\.(?:js|mjs|cjs|ts)$/.test(lower)) {

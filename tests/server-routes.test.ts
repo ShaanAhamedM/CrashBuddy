@@ -114,6 +114,70 @@ describe('extractServerRoutes', () => {
     });
   });
 
+  it('adds the prefix an Express app mounts a router file under', () => {
+    const found = routesOf({
+      'server/index.js': [
+        "const express = require('express');",
+        "const users = require('./routes/users');",
+        "import admin from './routes/admin.js';",
+        'const app = express();',
+        "app.use('/api/ai', auth, rateLimit({ windowMs: 60_000 }), require('./routes/ai'));",
+        "app.use('/api/users', users);",
+        "app.use('/admin', admin);",
+        "app.get('/health', (req, res) => res.send('ok'));",
+      ].join('\n'),
+      'server/routes/ai.js': "router.post('/stylist', handler);\nrouter.post('/tryon', handler);",
+      'server/routes/users.js': [
+        "const posts = require('./posts');",
+        "router.get('/:id', show);",
+        "router.use('/:id/posts', posts);",
+      ].join('\n'),
+      'server/routes/posts.js': "router.get('/', list);",
+      'server/routes/admin.js': "router.delete('/cache', clear);",
+    });
+    expect(found).toEqual({
+      '/admin/cache': 'DELETE',
+      '/api/ai/stylist': 'POST',
+      '/api/ai/tryon': 'POST',
+      '/api/users/[id]': 'GET',
+      '/api/users/[id]/posts': 'GET',
+      '/health': 'GET',
+    });
+  });
+
+  it('adds FastAPI include_router and Flask register_blueprint prefixes', () => {
+    const found = routesOf({
+      'app/main.py': [
+        'from fastapi import FastAPI',
+        'from app.routers import items',
+        'from .routers.chat import router as chat_router',
+        'app = FastAPI()',
+        'app.include_router(items.router, prefix="/api/items", tags=["items"])',
+        "app.include_router(chat_router, prefix='/api')",
+      ].join('\n'),
+      'app/routers/items.py': '@router.get("/{item_id}")\ndef read(item_id: int): ...',
+      'app/routers/chat.py': 'router = APIRouter(prefix="/chat")\n@router.post("/send")',
+      'web/app.py': [
+        'from web.shop import shop_bp',
+        "app.register_blueprint(shop_bp, url_prefix='/shop')",
+      ].join('\n'),
+      'web/shop.py': "@shop_bp.route('/cart', methods=['POST'])",
+    });
+    expect(found).toEqual({
+      '/api/chat/send': 'POST',
+      '/api/items/[item_id]': 'GET',
+      '/shop/cart': 'POST',
+    });
+  });
+
+  it('keeps a router as it is when the file that mounts it cannot be followed', () => {
+    const found = routesOf({
+      'index.js': "app.use('/api', require('express-router-pkg'));\napp.use('/v2', makeRouter());",
+      'routes.js': "router.get('/ping', pong);",
+    });
+    expect(found).toEqual({ '/ping': 'GET' });
+  });
+
   it('finds Django urls, including a prefix added by include()', () => {
     const found = routesOf({
       'project/urls.py': [
