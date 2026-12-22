@@ -3,6 +3,7 @@ import { compileRules } from './compile.js';
 import { COMPILED_LANGUAGE_RULES } from './packs/compiled-languages.js';
 import { INFRASTRUCTURE_RULES } from './packs/infrastructure.js';
 import { JAVASCRIPT_RULES } from './packs/javascript.js';
+import { LAUNCH_LEFTOVER_RULES } from './packs/launch-leftovers.js';
 import { PHP_RULES } from './packs/php.js';
 import { PYTHON_RULES } from './packs/python.js';
 import { RUBY_RULES } from './packs/ruby.js';
@@ -19,6 +20,7 @@ export const ALL_RULES: readonly Rule[] = [
   ...COMPILED_LANGUAGE_RULES,
   ...INFRASTRUCTURE_RULES,
   ...WEB_FRAMEWORK_RULES,
+  ...LAUNCH_LEFTOVER_RULES,
 ];
 
 /** All rules, checked and ready. A broken rule throws here, so tests and the first run catch it. */

@@ -87,6 +87,7 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 - 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
 - 🐢 **Slow & Choppy Pages** — Main content that takes too long to show up, layouts that jump while loading, pages that freeze, stuttering scroll and animations, giant images, and too much JavaScript.
 - ♿ **Accessibility Basics** — Images with no description, form fields with no label, buttons with no name, and text too faint to read (an automatic WCAG 2.1 AA scan).
+- 🧹 **Launch Leftovers** — Starter template titles like "Vite + React", requests still pointing at `localhost`, and settings that hide the whole site from Google.
 
 > ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashBuddy sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
 

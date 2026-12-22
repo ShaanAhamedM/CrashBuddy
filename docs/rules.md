@@ -15,6 +15,8 @@ Rules live in `src/rules/packs/`:
 | `ruby.ts` | Ruby, Rails |
 | `compiled-languages.ts` | Java (Spring), Go, C# (ASP.NET) |
 | `infrastructure.ts` | GitHub Actions, Terraform, Kubernetes, nginx, SQL scripts, HTML |
+| `web-frameworks.ts` | Express, Next.js, Vite, Firebase |
+| `launch-leftovers.ts` | Things a starter or a laptop leaves behind: template page titles, requests to localhost |
 
 A new language gets a new pack file, added to the list in `src/rules/index.ts`.
 

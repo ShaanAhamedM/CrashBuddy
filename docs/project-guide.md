@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a web app befo
 
 1. **Reads your code** (without running it) to detect your stack and, for Next.js, find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Starts your app** locally. Next.js is built and started in production mode (`next build` and `next start`) inside a protective "Cage" (see section 7). Other stacks are started with their usual command, or the one in `crashbuddy.json`.
-3. **Attacks your running app** with 183 checks: 131 cheap file checks written as data (see `docs/rules.md`) and 52 hand-written ones (8 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, slow or stuttering pages, and basic accessibility problems.
+3. **Attacks your running app** with 187 checks: 134 cheap file checks written as data (see `docs/rules.md`) and 53 hand-written ones (9 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, slow or stuttering pages, and basic accessibility problems.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -133,6 +133,7 @@ These run on any project folder. They use the stack list and file list built by 
 | --- | --- | --- |
 | `config/committed-env-files` | Real `.env` files not ignored by `.gitignore` (a small built-in `.gitignore` matcher handles nested files, `!` and `**`) | critical if a real-looking secret is inside, otherwise high |
 | `config/missing-gitignore` | No root `.gitignore`, or one that does not ignore `.env` or the stack's dependency folder | medium / low |
+| `quality/hidden-from-search-engines` | robots.txt (or a Next.js `robots.ts`) with `Disallow: /` for every crawler, or a `noindex` in the root page or layout. Blocks for one named bot are fine | medium |
 | `config/hardcoded-secrets` | API keys, tokens, database URLs and private-key blocks written into source and config files (test and example folders ignored, and counted in the evidence) | critical |
 | `config/dockerfile-risks` | Root user, unpinned base images, `curl \| sh`, `chmod 777`, secrets in `ENV`/`ARG`, privileged or host-network compose services, database ports open to every interface | high / medium / low |
 | `config/debug-mode-on` | Django `DEBUG = True`, Flask debug, Laravel `APP_DEBUG=true`, Rails local error pages in production, `NODE_ENV=development`, open Spring actuator, ASP.NET Development mode (dev-only file names are ignored) | high / medium |
@@ -334,7 +335,7 @@ src/
                          auth config, abort helpers, warning scrubber, version
   discovery/             static project reading: routes, tokenizer, env parser, fs helpers
   harness/               build + start the app, process-tree killer, the Cage, log spy
-  rules/                 the rule engine and the rule packs (131 file checks written as data)
+  rules/                 the rule engine and the rule packs (134 file checks written as data)
   checks/                the 48 hand-written plugins (static, any-stack project, auth, runtime, load, torture, cage, browser, explorer, underneath)
   mcp/server.ts          the MCP server
   types/                 CheckPlugin, CheckContext, auth, cage, discovery types
