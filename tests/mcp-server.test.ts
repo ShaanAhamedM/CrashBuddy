@@ -1637,5 +1637,6 @@ describe('Step 6 CrashBuddy CLI MCP stdio end-to-end tests', () => {
     expect(extensionless.exitCode).toBe(0);
     expect(extensionless.stdout.trim()).toBe(expectedVersion);
     expect(extensionless.stderr).toBe('');
-  });
+    // Two Node start-ups; a busy laptop can take more than the default 5 s.
+  }, 20_000);
 });

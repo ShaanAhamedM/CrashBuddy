@@ -130,7 +130,8 @@ describe('stack detection on sample projects', () => {
     const discovery = await discoverProject(dir);
     expect(discovery.projectFiles).toHaveLength(MAX_PROJECT_FILES);
     expect(discovery.projectFilesTruncated).toBe(true);
-  });
+    // Writing thousands of files is slow on some Windows disks.
+  }, 30_000);
 });
 
 describe('detectStacks', () => {
