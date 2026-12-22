@@ -450,14 +450,30 @@ async function main(): Promise<void> {
   await program.parseAsync(process.argv);
 }
 
+/**
+ * Turns an error that stopped the run into the text printed on stderr.
+ * People see only the message; the code stack is shown when CRASHBUDDY_DEBUG=1 is set,
+ * because a stack trace looks like CrashBuddy itself crashed.
+ */
+export function formatFatalError(error: unknown, env: NodeJS.ProcessEnv): string {
+  const showStack = env.CRASHBUDDY_DEBUG === '1';
+  let detail: string;
+  if (error instanceof Error) {
+    detail = showStack ? (error.stack ?? error.message) : error.message;
+  } else {
+    detail = String(error);
+  }
+  const safeDetail = detail
+    .split('\n')
+    .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
+    .join('\n');
+  const hint = showStack ? '' : '(Set CRASHBUDDY_DEBUG=1 to see the full error details.)\n';
+  return `crashbuddy: fatal error: ${safeDetail}\n${hint}`;
+}
+
 if (isEntryPoint(import.meta.url, process.argv[1])) {
   main().catch((error: unknown) => {
-    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
-    const safeDetail = detail
-      .split('\n')
-      .map((line) => redactAuthSecretsFromText(redactSecretsInText(line)))
-      .join('\n');
-    process.stderr.write(`crashbuddy: fatal error: ${safeDetail}\n`);
+    process.stderr.write(formatFatalError(error, process.env));
     process.exitCode = 1;
   });
 }

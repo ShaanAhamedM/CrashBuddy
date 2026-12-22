@@ -86,7 +86,7 @@ Options for `run`:
 | `--user-a-header` / `--user-b-header` | Repeatable `"Name: Value"` headers for user A / user B |
 | `--owned-route <path>` | Repeatable private route owned by user A (used by the IDOR and cache checks) |
 
-**Exit codes.** `0` means the Launch Gate passed. `1` means one of: the gate failed, a fatal error happened, or cleanup failed (Chromium or the server did not stop cleanly). CI cannot yet tell these apart by exit code alone; the printed message says which.
+**Exit codes.** `0` means the Launch Gate passed. `1` means one of: the gate failed, a fatal error happened, or cleanup failed (Chromium or the server did not stop cleanly). CI cannot yet tell these apart by exit code alone; the printed message says which. When a run stops with an error, only the message is printed; set `CRASHBUDDY_DEBUG=1` to also see the code stack.
 
 With `--json`, only the JSON goes to stdout. Everything else goes to stderr.
 

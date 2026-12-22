@@ -50,6 +50,9 @@ describe('crashbuddy CLI commands (real process, no server or browser)', () => {
     const result = runCli(['run', './definitely-not-here-crashbuddy', '--no-server']);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain('does not exist');
+    // A plain user mistake shows the message only, not a code stack that looks like a crash.
+    expect(result.stderr).not.toMatch(/\n\s+at /);
+    expect(result.stderr).toContain('CRASHBUDDY_DEBUG=1');
   });
 
   it('run with an invalid port is rejected before anything starts', () => {
