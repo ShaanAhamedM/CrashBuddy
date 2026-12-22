@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a web app befo
 
 1. **Reads your code** (without running it) to detect your stack and, for Next.js, find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Starts your app** locally. Next.js is built and started in production mode (`next build` and `next start`) inside a protective "Cage" (see section 7). Other stacks are started with their usual command, or the one in `crashbuddy.json`.
-3. **Attacks your running app** with 189 checks: 135 cheap file checks written as data (see `docs/rules.md`) and 54 hand-written ones (10 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, slow or stuttering pages, and basic accessibility problems.
+3. **Attacks your running app** with 190 checks: 135 cheap file checks written as data (see `docs/rules.md`) and 55 hand-written ones (10 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, slow or stuttering pages, and basic accessibility problems.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -113,7 +113,7 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 
 ## 5. The checks
 
-There are two kinds. The **125 rule checks** (JavaScript, Python, PHP, Ruby, Java, Go, C#, GitHub Actions, Terraform, Kubernetes, nginx, SQL and HTML) are each one rule in `src/rules/packs/`. They share one read of your files, skip test and example folders, and are left out of a run when your project has no files of that type. How the engine works and how to add a rule: `docs/rules.md` and `docs/phase7-design.md`. Their ids start with `config/`, `reliability/` or `quality/` and `crashbuddy list` shows them all. The **48 hand-written checks** are described below.
+There are two kinds. The **135 rule checks** (JavaScript, Python, PHP, Ruby, Java, Go, C#, GitHub Actions, Terraform, Kubernetes, nginx, SQL and HTML) are each one rule in `src/rules/packs/`. They share one read of your files, skip test and example folders, and are left out of a run when your project has no files of that type. How the engine works and how to add a rule: `docs/rules.md` and `docs/phase7-design.md`. Their ids start with `config/`, `reliability/` or `quality/` and `crashbuddy list` shows them all. The **55 hand-written checks** are described below.
 
 Every check implements the `CheckPlugin` interface in `src/types/check.ts` and lives under `src/checks/<group>/`. "Server" means it needs a running app. "Cage" means it needs the Cage telemetry.
 
@@ -124,6 +124,7 @@ Every check implements the `CheckPlugin` interface in `src/types/check.ts` and l
 | `config/workspace-sanity` | The target folder is missing or not a folder; reports router type | high / info |
 | `config/leaked-client-secrets` | `NEXT_PUBLIC_*` variable **names** in `.env*` files that look like secrets (SECRET, TOKEN, PRIVATE, SERVICE_ROLE, DATABASE_URL...). Values are never read. | critical |
 | `auth/unprotected-server-actions` | `"use server"` functions that never call a recognised auth/session function | high |
+| `auth/ai-endpoint-without-limits` | API routes and server actions (any stack) that call a paid AI API such as OpenAI, Anthropic or Gemini, directly or through a file they import, with no login check and no rate limit. Passes when a rate-limit library is installed or a Next.js middleware checks logins. A `crashbuddy-ignore` comment in the route file silences it | medium |
 
 ### Any stack (read the folder, no server needed)
 
@@ -337,7 +338,7 @@ src/
   discovery/             static project reading: routes, tokenizer, env parser, fs helpers
   harness/               build + start the app, process-tree killer, the Cage, log spy
   rules/                 the rule engine and the rule packs (135 file checks written as data)
-  checks/                the 48 hand-written plugins (static, any-stack project, auth, runtime, load, torture, cage, browser, explorer, underneath)
+  checks/                the 55 hand-written plugins (static, any-stack project, auth, runtime, load, torture, cage, browser, explorer, underneath)
   mcp/server.ts          the MCP server
   types/                 CheckPlugin, CheckContext, auth, cage, discovery types
 tests/                   vitest tests (+ helpers/ with temp dirs and mock servers)
@@ -407,6 +408,7 @@ None of these break correctness of what is reported as a pass or fail in normal 
 - `auth/idor-cross-account`: only GET routes are tested. Data that both users legitimately share (plans, tenants, settings) is ignored unless an email, owner id or name of user A shows up in user B's answer, so a leak made only of such shared-looking fields can still be missed.
 - `auth/open-admin-routes`: non-login 2xx responses (such as a soft "access denied" JSON body or an SPA shell that checks auth only in client JS) still count as exposed; a short list of public admin segments (`login`, ...) and admin APIs with no GET/HEAD handler are skipped (CrashBuddy never sends POST/PUT/PATCH/DELETE to admin routes). A 200 page that looks like a sign-in page (password field or a sign-in heading, no data table) is not reported, so a real dashboard with a "Login activity" heading and no table could be mistaken for one.
 - `auth/unprotected-server-actions`: detection is name-based within each file—calling any function named `getUser` or `auth` (or wrapping an action with an auth-named helper) counts as an auth check without verifying its implementation across imports.
+- `auth/ai-endpoint-without-limits`: reads the route file and the project files it imports directly (one level, `@/` and `~/` aliases, Python modules). A login or limit applied in a file further away, such as `app.use('/api', requireAuth, router)` in the main server file, is not seen and can give a false alarm. Any installed rate-limit library counts as protection, so a limiter that covers only other routes hides the finding.
 - `config/leaked-client-secrets`: name-only matching (values are never read). Common public client keys are allowlisted and major secret-only vendor `API_KEY` names are flagged, so custom or unfamiliar key names outside those lists can still be missed or over-flagged.
 - `chaos/parser-and-redos-bombs`: a route that already answers 5xx to a clean request is skipped and listed as "not judged"; a ReDoS bomb that freezes the server is reported and stops the remaining routes. The prototype-pollution proof only works if the app reads inherited keys.
 - Race checks (`double-spend-race`, `single-packet-race`) and `missing-rate-limit` now report "not exercised" (skipped, not scored) when no request got past login or validation. They still send no credentials, so routes that need a signed-in user are not covered. A counter that is always the same number can look like a lost update; that is also what a real lost update looks like, so it is kept.

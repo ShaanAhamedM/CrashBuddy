@@ -43,6 +43,7 @@ import { supabaseRowLevelSecurityCheck } from './project/supabase-rls.js';
 import { vulnerableDependenciesCheck } from './project/vulnerable-dependencies.js';
 import { missingGitignoreCheck } from './project/missing-gitignore.js';
 import { leakedClientSecretsCheck } from './static/leaked-client-secrets.js';
+import { aiEndpointWithoutLimitsCheck } from './static/ai-endpoint-without-limits.js';
 import { unprotectedServerActionsCheck } from './static/unprotected-server-actions.js';
 import { abruptTcpDisconnectCheck } from './torture/abrupt-tcp-disconnect.js';
 import { parserAndRedosBombsCheck } from './torture/parser-and-redos-bombs.js';
@@ -74,6 +75,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   // Cheap checks written as data (src/rules). They only read files, so they run with the other file checks.
   ...RULE_CHECK_PLUGINS,
   unprotectedServerActionsCheck,
+  aiEndpointWithoutLimitsCheck,
   openAdminRoutesCheck,
   unverifiedWebhooksCheck,
   failOpenProxyBypassCheck,

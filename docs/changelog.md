@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+New check:
+
+- **AI endpoint open to anyone** (`auth/ai-endpoint-without-limits`): API routes and server actions that call a paid AI
+  API (OpenAI, Anthropic, Gemini, Groq, Mistral and others) with no login check and no rate limit, so anyone could run
+  up the bill. Works on Next.js, Express, Flask, FastAPI and the other stacks CrashBuddy reads routes from.
+
 Fixes:
 
 - When the Chromium test browser is not installed (or cannot start), CrashBuddy now says so once, with the command to

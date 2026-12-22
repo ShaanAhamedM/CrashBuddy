@@ -79,7 +79,7 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 
 ## What Kind of Issues Does It Find?
 
-- 🕵️ **Leaked Keys & Unlocked Doors** — Secret API keys sent to the browser, admin pages left wide open, hidden password fields sent to pages, User B seeing User A's private data, or Supabase tables and Firebase rules open to everyone.
+- 🕵️ **Leaked Keys & Unlocked Doors** — Secret API keys sent to the browser, admin pages left wide open, hidden password fields sent to pages, User B seeing User A's private data, Supabase tables and Firebase rules open to everyone, or an AI chat route that anyone can call to run up your OpenAI bill.
 - ⚡ **Button Mashing & Double-Spending** — 15 people clicking "Buy" or "Redeem" at the exact same instant to get free stuff, or login pages with no spam limit.
 - 🗑️ **Weird Inputs & Server Crashes** — Broken data, huge file uploads, or someone closing their tab halfway through an upload crashing your app.
 - 📦 **Memory Leaks & Outside Outages** — Your app freezing up when lots of people visit, writing files where cloud hosts block them, or crashing when an outside API (like Stripe or OpenAI) is slow or down.
