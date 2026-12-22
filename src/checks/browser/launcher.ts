@@ -36,6 +36,11 @@ export interface BrowserSession {
     auth?: AuthConfig,
   ): Promise<T>;
   /**
+   * Starts Chromium now instead of at the first page, so a missing browser is found once, up front.
+   * Rejects with a {@link BrowserLaunchError} when Chromium cannot start.
+   */
+  start(signal?: AbortSignal): Promise<void>;
+  /**
    * Records that `checkId` saw the uncaught page error `errorKey`. Returns the id of the EARLIER check
    * that already reported the same error (the caller should then not report it again), or undefined
    * when this check is the first (or the same check) to report it.
@@ -59,15 +64,41 @@ export function parseUrlOrUndefined(raw: string): URL | undefined {
   return new URL(raw);
 }
 
-function buildMissingChromiumError(error: unknown): Error {
-  const detail = error instanceof Error ? error.message : String(error);
-  if (/executable doesn't exist|playwright install|please run the following command|failed to launch/i.test(detail)) {
-    return new Error(
-      `Playwright Chromium browser could not be launched. Run "npx playwright install chromium" and retry. Cause: ${detail}`,
-      { cause: error },
-    );
+/** The command that downloads the browser CrashBuddy drives. */
+const BROWSER_INSTALL_COMMAND = 'npx playwright install chromium';
+
+const MAX_LAUNCH_DETAIL_CHARS = 200;
+
+/** Chromium could not start on this computer. This is never a problem with the app being tested. */
+export class BrowserLaunchError extends Error {
+  /** One plain sentence saying why, with the command that fixes it when there is one. */
+  readonly reason: string;
+
+  constructor(reason: string, cause: unknown) {
+    super(`Headless Chromium could not be launched: ${reason}`, { cause });
+    this.name = 'BrowserLaunchError';
+    this.reason = reason;
   }
-  return new Error(`Failed to launch headless Chromium: ${detail}`, { cause: error });
+}
+
+/** Turns Playwright's long launch error into one sentence a first-time user can act on. */
+export function explainBrowserLaunchFailure(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  // Checked first: this message also says "playwright install", but the fix is different.
+  if (/missing dependencies|install-deps/i.test(detail)) {
+    return 'Chromium is installed, but this computer is missing system libraries it needs. Run "npx playwright install-deps chromium", then run CrashBuddy again.';
+  }
+  if (/executable doesn't exist|playwright install|download new browsers/i.test(detail)) {
+    return `the Chromium test browser is not installed. Run "${BROWSER_INSTALL_COMMAND}" once, then run CrashBuddy again.`;
+  }
+  const firstLine = (
+    detail.split(/\r?\n/).find((line) => line.trim() !== '') ?? 'unknown error'
+  ).trim();
+  const shortLine =
+    firstLine.length > MAX_LAUNCH_DETAIL_CHARS
+      ? `${firstLine.slice(0, MAX_LAUNCH_DETAIL_CHARS)}...`
+      : firstLine;
+  return `Chromium could not start (${shortLine}). If this keeps happening, run "${BROWSER_INSTALL_COMMAND}" again.`;
 }
 
 function attachDialogAutoDismiss(page: Page, auth?: AuthConfig): void {
@@ -258,7 +289,7 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
         .catch((error: unknown) => {
           browserPromise = undefined;
           detachShutdownHook();
-          throw buildMissingChromiumError(error);
+          throw new BrowserLaunchError(explainBrowserLaunchFailure(error), error);
         });
     }
     return browserPromise;
@@ -429,6 +460,10 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
     );
   }
 
+  async function start(signal?: AbortSignal): Promise<void> {
+    await raceWithSignal(getBrowser(), signal, BROWSER_ABORT_MESSAGE);
+  }
+
   function claimPageError(errorKey: string, checkId: string): string | undefined {
     const owner = pageErrorOwners.get(errorKey);
     if (owner === undefined) {
@@ -458,6 +493,7 @@ export function createBrowserSession(sessionAuth?: AuthConfig): BrowserSession {
 
   return {
     withPage,
+    start,
     claimPageError,
     takeAlreadyReportedNote,
     close,
@@ -489,8 +525,8 @@ export async function withIsolatedPage<T>(
 }
 
 /**
- * Verifies that browser checks are enabled (`--no-browser` not passed) and that
- * a target URL exists (`--no-server` not passed without `--url`).
+ * Verifies that browser checks are enabled (`--no-browser` not passed), that Chromium could start,
+ * and that a target URL exists (`--no-server` not passed without `--url`).
  */
 export function requireBrowserTarget(
   ctx: CheckContext,
@@ -507,6 +543,21 @@ export function requireBrowserTarget(
         severity: 'info',
         summary: 'Skipped: browser checks disabled via --no-browser.',
         evidence: 'ctx.skipBrowser is true (--no-browser).',
+        durationMs: elapsedMs(startedAt),
+      },
+    };
+  }
+
+  if (ctx.browserUnavailable !== undefined) {
+    return {
+      ok: false,
+      skippedResult: {
+        id: checkId,
+        passed: true,
+        skipped: true,
+        severity: 'info',
+        summary: `Skipped: ${ctx.browserUnavailable}`,
+        evidence: 'Chromium failed to start before the checks ran, so no browser check could run.',
         durationMs: elapsedMs(startedAt),
       },
     };

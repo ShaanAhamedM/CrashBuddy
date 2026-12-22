@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Fixes:
+
+- When the Chromium test browser is not installed (or cannot start), CrashBuddy now says so once, with the command to
+  fix it, and skips the browser checks. Before, every browser check was reported as a critical crash, which wrongly
+  pulled the score down.
+
 ## 0.2.0 (2026-12-22)
 
 New checks:

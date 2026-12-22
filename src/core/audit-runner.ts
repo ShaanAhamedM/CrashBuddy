@@ -1,6 +1,10 @@
 import { readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { createBrowserSession, type BrowserSession } from '../checks/browser/launcher.js';
+import {
+  BrowserLaunchError,
+  createBrowserSession,
+  type BrowserSession,
+} from '../checks/browser/launcher.js';
 import { redactSecretsInText } from '../checks/browser/secret-scanner.js';
 import { parseHttpBaseUrl } from '../checks/http-probe.js';
 import { DEFAULT_CHECK_PLUGINS } from '../checks/index.js';
@@ -514,8 +518,27 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
 
     throwIfAuditAborted(signal);
 
+    // Start Chromium before any check runs: when it is missing, every browser check is skipped
+    // with one clear message instead of each one failing as a crash the app did not cause.
+    let browserUnavailable: string | undefined;
     if (needsBrowserSession && effectiveUrl !== undefined) {
-      browserSession = createBrowserSession(options.auth);
+      const session = createBrowserSession(options.auth);
+      browserSession = session;
+      try {
+        await session.start(signal);
+      } catch (launchError: unknown) {
+        throwIfAuditAborted(signal);
+        if (!(launchError instanceof BrowserLaunchError)) {
+          throw launchError;
+        }
+        browserSession = undefined;
+        await session.close();
+        browserUnavailable = sanitizeForTerminal(
+          redactAuthSecretsFromText(redactSecretsInText(launchError.reason), options.auth),
+        );
+        warn(`Browser checks skipped: ${browserUnavailable}\n\n`);
+        log?.('Browser Checks:   skipped (Chromium could not start)\n\n');
+      }
     }
 
     // Where the routes cannot be read from the code, follow the running site's own links so the
@@ -563,6 +586,7 @@ export async function runAudit(options: AuditRunOptions): Promise<AuditRunResult
       ...(options.allowRemoteLoad === true ? { allowRemoteLoad: true } : {}),
       ...(options.allowOnlineLookups === true ? { allowOnlineLookups: true } : {}),
       ...(!browserEnabled ? { skipBrowser: true } : {}),
+      ...(browserUnavailable !== undefined ? { browserUnavailable } : {}),
       ...(browserSession !== undefined ? { browserSession } : {}),
       ...(options.auth !== undefined ? { auth: options.auth } : {}),
       ...(serviceHarness !== undefined ? { services: serviceHarness } : {}),

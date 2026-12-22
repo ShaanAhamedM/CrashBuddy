@@ -39,6 +39,8 @@ export interface CheckContext {
   readonly allowOnlineLookups?: boolean;
   /** Skips headless Chromium browser and frontend chaos checks when true. */
   readonly skipBrowser?: boolean;
+  /** Why Chromium could not start on this computer, when it could not. Browser checks then skip. */
+  readonly browserUnavailable?: string;
   /** Optional shared Chromium browser session reused across browser checks. */
   readonly browserSession?: BrowserSession;
   /** Optional authenticated user identities for cross-account IDOR and private cache checks. */
