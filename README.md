@@ -115,12 +115,13 @@ List the outside services and databases your app depends on in `crashbuddy.json`
 - **Projects it cannot start**: anything that only starts through Docker, or needs a database or service that is not running. Put a `start` command in `crashbuddy.json`, or start the app yourself and use `--url`.
 - **Pages behind a login** unless you give it two test accounts (`--auth-config`). Social login, captchas, two-step codes and email links cannot be automated.
 - **Routes it cannot see in your code**: routes built in loops, added from config files, or mounted under a prefix elsewhere (`app.use('/api', router)`). GraphQL, WebSockets and gRPC are not attacked specially.
-- **How smooth an animation is**: it finds crashes, errors, broken images, dead links and phone-layout overflow on animated pages, but it does not measure frame rate, jank, accessibility or search ranking (use Lighthouse for those).
+- **Real-world speed and full accessibility**: it measures load time, layout jumps, freezes and scroll or animation stutter on your own computer with no network delay, and runs an automatic accessibility scan. Real phones on mobile data will be slower, and automatic scans catch only about a third of accessibility problems, so also try your site with a keyboard and a screen reader. It does not judge search ranking.
 - **Headers your host adds**: if Netlify, Vercel or nginx adds security headers in front of your site, the "missing headers" warning may not apply.
 - **Live websites**: by design it only attacks your own copy running on your own computer.
 - **Mobile apps, desktop apps and games.**
 
-Stacks tested live while building it: Next.js, Express, Vite + React, Flask, and plain HTML. PHP/Laravel, Rails, Go, ASP.NET and Spring are supported by reading routes and starting the app, but have so far only been tested with sample files, so please report problems.
+**Tested live** while building it: Next.js, Express, Vite + React, Flask, and plain HTML.<br />
+**Beta**: PHP/Laravel, Rails, Go, ASP.NET and Spring. CrashBuddy reads their routes and starts them, but they have only been tested with sample projects so far, so please [report problems](https://github.com/ShaanAhamedM/CrashBuddy/issues).
 
 ---
 
@@ -132,7 +133,7 @@ CrashBuddy sends hostile traffic on purpose: floods of requests, malformed input
 
 ## Works With
 
-CrashBuddy detects your stack from your files and starts your project on your own computer: Node (Express, Fastify, Koa, Hono, NestJS, Nuxt, Remix, SvelteKit, Astro, Vite, Angular, Create React App), Python (Django, Flask, FastAPI), PHP (Laravel, Symfony), Ruby on Rails, Go, ASP.NET, Spring Boot, and plain HTML sites. Next.js gets a few extra checks (the "Cage" memory and filesystem checks and Server Action checks). If your project needs a special start command, put it in a small `crashbuddy.json` file. If it cannot be started, the file checks still run.
+CrashBuddy detects your stack from your files and starts your project on your own computer: Node (Express, Fastify, Koa, Hono, NestJS, Nuxt, Remix, SvelteKit, Astro, Vite, Angular, Create React App), Python (Django, Flask, FastAPI), plain HTML sites, and in beta PHP (Laravel, Symfony), Ruby on Rails, Go, ASP.NET and Spring Boot. Next.js gets a few extra checks (the "Cage" memory and filesystem checks and Server Action checks). If your project needs a special start command, put it in a small `crashbuddy.json` file. If it cannot be started, the file checks still run.
 
 ## How Hard to Test (`--mode`)
 
