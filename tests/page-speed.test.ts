@@ -42,6 +42,25 @@ function ctxFor(url: string, session: BrowserSession, routes: readonly string[])
   };
 }
 
+/** A real, uncompressed 32-bit picture, so its size on the wire is exactly what we ask for. */
+function makeBmp(width: number, height: number): Buffer {
+  const pixelBytes = width * height * 4;
+  const file = Buffer.alloc(54 + pixelBytes, 0x80);
+  file.write('BM', 0, 'latin1');
+  file.writeUInt32LE(file.length, 2);
+  file.writeUInt32LE(0, 6);
+  file.writeUInt32LE(54, 10);
+  file.writeUInt32LE(40, 14);
+  file.writeInt32LE(width, 18);
+  file.writeInt32LE(height, 22);
+  file.writeUInt16LE(1, 26);
+  file.writeUInt16LE(32, 28);
+  file.writeUInt32LE(0, 30);
+  file.writeUInt32LE(pixelBytes, 34);
+  file.fill(0, 38, 54);
+  return file;
+}
+
 describe('judgePageSpeed', () => {
   it('finds nothing on a fast, steady page', () => {
     expect(judgePageSpeed(CLEAN)).toEqual([]);
@@ -103,7 +122,7 @@ describe('judgePageSpeed', () => {
 
 describe('pageSpeedCheck in a real browser', () => {
   it('passes a light page and catches layout jumps, a freeze and a heavy image', async () => {
-    const heavyImage = Buffer.alloc(1_500_000, 7);
+    const heavyImage = makeBmp(750, 500);
     const { url } = await startMockServer((req, res) => {
       if (req.url === '/') {
         res.writeHead(200, { 'content-type': 'text/html' });
@@ -117,7 +136,7 @@ describe('pageSpeedCheck in a real browser', () => {
             '<!doctype html><html><body style="margin:0">',
             '<div id="top"></div>',
             '<div style="height:600px;background:#eee"><h1>Shop</h1><p>Products below.</p></div>',
-            '<img src="/big.png" width="200" height="100" alt="banner">',
+            '<img src="/big.bmp" width="200" height="100" alt="banner">',
             '<script>',
             'window.addEventListener("load", function () {',
             // A banner pushed in after load moves everything down: a layout shift.
@@ -130,8 +149,8 @@ describe('pageSpeedCheck in a real browser', () => {
         );
         return;
       }
-      if (req.url === '/big.png') {
-        res.writeHead(200, { 'content-type': 'image/png' });
+      if (req.url === '/big.bmp') {
+        res.writeHead(200, { 'content-type': 'image/bmp' });
         res.end(heavyImage);
         return;
       }
@@ -152,8 +171,7 @@ describe('pageSpeedCheck in a real browser', () => {
     expect(heavy.affectedTarget).toBe('/heavy');
     expect(heavy.evidence).toContain('the layout jumps around while loading');
     expect(heavy.evidence).toContain('the page froze for');
-    // Chromium may stop reading a broken picture early, so only the size format is checked.
-    expect(heavy.evidence).toMatch(/image \/big\.png is \d\.\d MB/);
+    expect(heavy.evidence).toContain('image /big.bmp is 1.5 MB');
   }, 90_000);
 
   it('is skipped when browser checks are turned off', async () => {
