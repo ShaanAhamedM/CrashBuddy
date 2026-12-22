@@ -7,6 +7,7 @@ import { clientStateTortureCheck } from './browser/client-state-torture.js';
 import { interactiveUiChaosCheck } from './browser/interactive-ui-chaos.js';
 import { mobileAndNetworkChaosCheck } from './browser/mobile-and-network-chaos.js';
 import { pageHealthAndHydrationCheck } from './browser/page-health-and-hydration.js';
+import { pageSpeedCheck } from './browser/page-speed.js';
 import { memoryAndEventLoopCheck } from './cage/memory-and-event-loop.js';
 import { nPlusOneWaterfallCheck } from './cage/n-plus-one-waterfall.js';
 import { outboundApiChaosCheck } from './cage/outbound-api-chaos.js';
@@ -92,6 +93,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   nPlusOneWaterfallCheck,
   memoryAndEventLoopCheck,
   pageHealthAndHydrationCheck,
+  pageSpeedCheck,
   clientBundleLeaksCheck,
   interactiveUiChaosCheck,
   mobileAndNetworkChaosCheck,

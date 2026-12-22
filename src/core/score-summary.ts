@@ -28,6 +28,7 @@ const AREA_BY_CATEGORY: Readonly<Record<string, ScoreAreaId>> = {
   chaos: 'reliability',
   concurrency: 'reliability',
   cage: 'performance',
+  speed: 'performance',
   browser: 'quality',
   explorer: 'quality',
   underneath: 'reliability',

@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a web app befo
 
 1. **Reads your code** (without running it) to detect your stack and, for Next.js, find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Starts your app** locally. Next.js is built and started in production mode (`next build` and `next start`) inside a protective "Cage" (see section 7). Other stacks are started with their usual command, or the one in `crashbuddy.json`.
-3. **Attacks your running app** with 181 checks: 131 cheap file checks written as data (see `docs/rules.md`) and 50 hand-written ones (8 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, and browser problems such as hydration errors.
+3. **Attacks your running app** with 182 checks: 131 cheap file checks written as data (see `docs/rules.md`) and 51 hand-written ones (8 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, and slow or stuttering pages.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -103,7 +103,7 @@ Code: `src/core/survival-score.ts` and `src/core/format-report.ts`.
 - The score starts at 100. Each **failed, non-skipped** check subtracts points by severity: critical 45, high 15, medium 6, low 2. Info costs nothing. The score never goes below 0.
 - Tiers: **90 or more = SHIP READY**, **60 to 89 = RISKY**, **below 60 = DO NOT SHIP**.
 - The report also lists up to five "killers" (the worst failures).
-- **Area scores.** The same rules are applied to each area's own checks: **Security** (`auth/*`, `config/*`), **Reliability** (`chaos/*`, `concurrency/*`), **Performance** (`cage/*`) and **Quality** (`browser/*`). An area where nothing ran shows `n/a`. Code: `src/core/score-summary.ts`.
+- **Area scores.** The same rules are applied to each area's own checks: **Security** (`auth/*`, `config/*`), **Reliability** (`chaos/*`, `concurrency/*`), **Performance** (`cage/*`, `speed/*`) and **Quality** (`browser/*`). An area where nothing ran shows `n/a`. Code: `src/core/score-summary.ts`.
 - **Coverage.** The report says how many checks ran and how many were skipped, so a high score with many skipped checks is not mistaken for "safe".
 - The JSON report has `schemaVersion` (currently 1), `areaScores` and `coverage` in addition to the older fields.
 - **Launch Gate fails** if there is any critical or high failure, **or** the verdict is DO NOT SHIP. For example, seven medium failures give 58 points (DO NOT SHIP) and fail the gate even though none is high.
@@ -192,6 +192,7 @@ Not done yet (see `docs/phase2-design.md`): known-vulnerable dependency lookup a
 | Check | What it finds | Severity |
 | --- | --- | --- |
 | `browser/page-health-and-hydration` | Hydration mismatches, uncaught errors, console errors, 5xx on same-origin calls, broken images, blank pages | high / medium |
+| `speed/page-load-and-smoothness` | Main content slower than 2.5 s, layout jumping (CLS above 0.1), page freezes while loading, stutter while scrolling or animating, images over 1 MB or far wider than shown, more than 2 MB of JavaScript (production builds only). Measured on this computer with no network delay, so limits are loose | medium / low |
 | `browser/client-bundle-leaks` | Secret-looking values in the JavaScript, HTML/RSC payloads, local storage, session storage and cookies the browser receives | critical |
 | `browser/interactive-ui-chaos` | Double-clicking safe buttons (never ones labelled delete, remove, sign out, etc.) causing errors, 5xx or duplicate POST/PUT/PATCH/DELETE calls | high / medium |
 | `browser/mobile-and-network-chaos` | Horizontal overflow on a 390x844 phone, and blank or broken pages when API calls return 503 | high / medium |

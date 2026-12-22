@@ -85,6 +85,7 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 - 📦 **Memory Leaks & Outside Outages** — Your app freezing up when lots of people visit, writing files where cloud hosts block them, or crashing when an outside API (like Stripe or OpenAI) is slow or down.
 - 🗝️ **Secrets You Thought Were Gone** — Keys written in your code, and keys you deleted but that are still readable in your git history (rotate them!).
 - 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
+- 🐢 **Slow & Choppy Pages** — Main content that takes too long to show up, layouts that jump while loading, pages that freeze, stuttering scroll and animations, giant images, and too much JavaScript.
 
 > ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashBuddy sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
 
