@@ -2,6 +2,7 @@ import type { CheckRegistry } from '../core/registry.js';
 import type { CheckPlugin } from '../types/check.js';
 import { idorCrossAccountCheck } from './auth/idor-cross-account.js';
 import { privateCacheHeadersCheck } from './auth/private-cache-headers.js';
+import { accessibilityCheck } from './browser/accessibility.js';
 import { clientBundleLeaksCheck } from './browser/client-bundle-leaks.js';
 import { clientStateTortureCheck } from './browser/client-state-torture.js';
 import { interactiveUiChaosCheck } from './browser/interactive-ui-chaos.js';
@@ -94,6 +95,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   memoryAndEventLoopCheck,
   pageHealthAndHydrationCheck,
   pageSpeedCheck,
+  accessibilityCheck,
   clientBundleLeaksCheck,
   interactiveUiChaosCheck,
   mobileAndNetworkChaosCheck,

@@ -51,6 +51,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "autocannon": "^9.0.0",
+    "axe-core": "^4.14.1",
     "commander": "^15.1.0",
     "playwright": "^1.65.1"
   },

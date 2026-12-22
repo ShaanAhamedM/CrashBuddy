@@ -86,6 +86,7 @@ Your AI runs CrashBuddy, reads the full list of issues, edits your code, and re-
 - 🗝️ **Secrets You Thought Were Gone** — Keys written in your code, and keys you deleted but that are still readable in your git history (rotate them!).
 - 📱 **Phones, Broken Pages & Slow Wi-Fi** — Blank white screens, broken images, buttons submitting twice, squished phone layouts, full browser storage, weird timezones, and super slow mobile internet.
 - 🐢 **Slow & Choppy Pages** — Main content that takes too long to show up, layouts that jump while loading, pages that freeze, stuttering scroll and animations, giant images, and too much JavaScript.
+- ♿ **Accessibility Basics** — Images with no description, form fields with no label, buttons with no name, and text too faint to read (an automatic WCAG 2.1 AA scan).
 
 > ⚠️ **Run it on a local or staging copy with throwaway data, never on production.** CrashBuddy sends real attack-style requests (bursts of purchases, bad data, big uploads). See [`docs/project-guide.md`](docs/project-guide.md) section 11.
 

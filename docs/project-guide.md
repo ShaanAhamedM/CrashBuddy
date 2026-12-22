@@ -12,7 +12,7 @@ CrashBuddy is a command-line tool and an MCP server that **audits a web app befo
 
 1. **Reads your code** (without running it) to detect your stack and, for Next.js, find routes, Server Actions, env var names and your proxy/middleware file.
 2. **Starts your app** locally. Next.js is built and started in production mode (`next build` and `next start`) inside a protective "Cage" (see section 7). Other stacks are started with their usual command, or the one in `crashbuddy.json`.
-3. **Attacks your running app** with 182 checks: 131 cheap file checks written as data (see `docs/rules.md`) and 51 hand-written ones (8 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, and slow or stuttering pages.
+3. **Attacks your running app** with 183 checks: 131 cheap file checks written as data (see `docs/rules.md`) and 52 hand-written ones (8 of them read any project folder, including the git history and an opt-in online dependency lookup, 3 attack any running site, 5 explore it like a visitor and 7 break the things underneath it, not only Next.js): it probes for open admin pages, forged webhooks, one user reading another user's data, race conditions, crashes on bad input, memory leaks, browser problems such as hydration errors, slow or stuttering pages, and basic accessibility problems.
 4. **Reports** what it found as a terminal report, a JSON document, and a Markdown "Fix Dossier" that an AI coding tool can follow to fix each problem and re-check it.
 
 It gives you a **Survival Score** from 0 to 100 and a **Launch Gate** (pass or fail) that CI can use.
@@ -193,6 +193,7 @@ Not done yet (see `docs/phase2-design.md`): known-vulnerable dependency lookup a
 | --- | --- | --- |
 | `browser/page-health-and-hydration` | Hydration mismatches, uncaught errors, console errors, 5xx on same-origin calls, broken images, blank pages | high / medium |
 | `speed/page-load-and-smoothness` | Main content slower than 2.5 s, layout jumping (CLS above 0.1), page freezes while loading, stutter while scrolling or animating, images over 1 MB or far wider than shown, more than 2 MB of JavaScript (production builds only). Measured on this computer with no network delay, so limits are loose | medium / low |
+| `browser/accessibility-basics` | Automatic WCAG 2.1 A/AA scan with axe-core: missing image alt text, form fields with no label, buttons with no name, low contrast, missing `<html lang>`. Never high, so it does not block a launch alone; automatic scans find about a third of problems | medium / low |
 | `browser/client-bundle-leaks` | Secret-looking values in the JavaScript, HTML/RSC payloads, local storage, session storage and cookies the browser receives | critical |
 | `browser/interactive-ui-chaos` | Double-clicking safe buttons (never ones labelled delete, remove, sign out, etc.) causing errors, 5xx or duplicate POST/PUT/PATCH/DELETE calls | high / medium |
 | `browser/mobile-and-network-chaos` | Horizontal overflow on a 390x844 phone, and blank or broken pages when API calls return 503 | high / medium |
