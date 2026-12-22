@@ -104,18 +104,37 @@ export const WEB_FRAMEWORK_RULES: readonly Rule[] = [
     area: 'security',
     title: 'Firebase rules let anyone read or write',
     description:
-      'Finds Firestore or Storage rules with "allow ...: if true", which open that data to the whole internet.',
+      'Finds Firestore or Storage rules with "allow ...: if true" or an "allow" with no condition, which open that data to the whole internet.',
     severity: 'critical',
     files: ['.rules'],
-    pattern: '\\ballow\\s+[\\w\\s,]+:\\s*if\\s+true\\s*;',
+    pattern: '\\ballow\\s+[\\w\\s,]+(?::\\s*if\\s+true\\s*)?;',
     message: 'anyone on the internet can use this data',
     fix: 'Require a signed-in user, for example "allow read, write: if request.auth != null;", and limit each user to their own documents.',
     examples: {
-      bad: ['    allow read, write: if true;', 'allow write: if true;'],
+      bad: ['    allow read, write: if true;', 'allow write: if true;', '      allow read, write;'],
       good: [
         'allow read, write: if request.auth != null;',
         'allow read: if request.auth.uid == userId;',
         'allow create: if request.auth != null && true == isValid();',
+      ],
+    },
+  },
+  {
+    id: 'firebase-test-mode-rules',
+    area: 'security',
+    title: 'Firebase is still in test mode',
+    description:
+      'Finds the "test mode" rules Firebase writes for a new project, which let anyone read and write everything until a date, then lock everyone out.',
+    severity: 'high',
+    files: ['.rules'],
+    pattern: '\\ballow\\s+[\\w\\s,]+:\\s*if\\s+request\\.time\\s*<\\s*timestamp\\.date\\s*\\(',
+    message: 'test mode rules let anyone read and write until a date, then the app stops working',
+    fix: 'Replace the test mode rule with real rules, for example "allow read, write: if request.auth != null && request.auth.uid == userId;".',
+    examples: {
+      bad: ['      allow read, write: if request.time < timestamp.date(2025, 8, 1);'],
+      good: [
+        'allow read, write: if request.auth != null;',
+        'allow read: if resource.data.publishAt < request.time;',
       ],
     },
   },

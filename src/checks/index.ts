@@ -39,6 +39,7 @@ import { dockerfileRisksCheck } from './project/dockerfile-risks.js';
 import { hardcodedSecretsCheck } from './project/hardcoded-secrets.js';
 import { hiddenFromSearchEnginesCheck } from './project/hidden-from-search.js';
 import { secretsInGitHistoryCheck } from './project/secrets-in-git-history.js';
+import { supabaseRowLevelSecurityCheck } from './project/supabase-rls.js';
 import { vulnerableDependenciesCheck } from './project/vulnerable-dependencies.js';
 import { missingGitignoreCheck } from './project/missing-gitignore.js';
 import { leakedClientSecretsCheck } from './static/leaked-client-secrets.js';
@@ -69,6 +70,7 @@ export const DEFAULT_CHECK_PLUGINS: readonly CheckPlugin[] = [
   debugModeOnCheck,
   dependencyHygieneCheck,
   hiddenFromSearchEnginesCheck,
+  supabaseRowLevelSecurityCheck,
   // Cheap checks written as data (src/rules). They only read files, so they run with the other file checks.
   ...RULE_CHECK_PLUGINS,
   unprotectedServerActionsCheck,
