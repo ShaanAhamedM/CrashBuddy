@@ -1,0 +1,36 @@
+# Changelog
+
+## 0.2.0 (2026-12-22)
+
+New checks:
+
+- **Page speed and smoothness** (`speed/page-load-and-smoothness`, counts towards Performance): how long the main content
+  takes to appear, how much the layout jumps while loading, page freezes, stutter while scrolling or animating, images
+  over 1 MB or far wider than they are shown, and more than 2 MB of JavaScript in production builds.
+- **Accessibility basics** (`browser/accessibility-basics`): an automatic WCAG 2.1 A/AA scan with axe-core for missing
+  image descriptions, form fields with no label, buttons with no name, low contrast and a missing page language.
+- **Supabase row level security** (`config/supabase-row-level-security`): public tables in `supabase/` migrations that
+  never turn on row level security, and policies that let anyone insert, change or delete rows.
+- **Firebase test mode** (`config/firebase-test-mode-rules`): the "open until a date" rules Firebase writes for a new
+  project. The open-rules check now also catches an `allow` with no condition.
+- **Launch leftovers**: starter page titles such as "Vite + React" (`quality/starter-template-title`), requests to
+  `localhost` (`reliability/frontend-calls-localhost`), and robots.txt or `noindex` settings that hide the whole site
+  from Google (`quality/hidden-from-search-engines`).
+
+Improvements:
+
+- The AI assistant tools (`crashbuddy_verify_fix`, `crashbuddy_verify_check`, `onlyChecks`) accept checks from the
+  project's own `crashbuddy.rules.json`.
+- A run that stops with an error prints only the message. Set `CRASHBUDDY_DEBUG=1` to see the code stack.
+- README marks PHP, Rails, Go, ASP.NET and Spring as beta.
+
+## 0.1.1 (2026-12-22)
+
+- Browser checks now test every page of React and Vite apps, not only the home page: CrashBuddy reads the links the
+  app draws in the browser.
+- Plain HTML sites are served from the top-level `index.html`, not from a page folder such as `about/`.
+- An empty folder stops with a clear message instead of scoring 100.
+
+## 0.1.0 (2026-12-20)
+
+- First public release.
