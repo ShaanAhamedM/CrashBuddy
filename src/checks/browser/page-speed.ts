@@ -200,10 +200,12 @@ export function judgePageSpeed(sample: PageSpeedSample): readonly SpeedIssue[] {
     );
   }
 
-  if (sample.cls > SPEED_LIMITS.jumpyCls) {
+  // Judged on the score as shown (two decimals), so "0.10" is never reported as too high.
+  const cls = Math.round(sample.cls * 100) / 100;
+  if (cls > SPEED_LIMITS.jumpyCls) {
     add(
-      sample.cls > SPEED_LIMITS.veryJumpyCls ? 'medium' : 'low',
-      `the layout jumps around while loading (layout shift score ${sample.cls.toFixed(2)}, aim for under 0.1)`,
+      cls > SPEED_LIMITS.veryJumpyCls ? 'medium' : 'low',
+      `the layout jumps around while loading (layout shift score ${cls.toFixed(2)}, aim for 0.1 or less)`,
     );
   }
 

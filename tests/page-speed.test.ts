@@ -66,6 +66,11 @@ describe('judgePageSpeed', () => {
     expect(judgePageSpeed(CLEAN)).toEqual([]);
   });
 
+  it('does not report a layout shift score that shows as 0.10', () => {
+    expect(judgePageSpeed({ ...CLEAN, cls: 0.1004 })).toEqual([]);
+    expect(judgePageSpeed({ ...CLEAN, cls: 0.106 })).toHaveLength(1);
+  });
+
   it('grades slow main content and layout jumps like Google does', () => {
     const slow = judgePageSpeed({ ...CLEAN, lcpMs: 3_000, cls: 0.15 });
     expect(slow.map((issue) => issue.severity)).toEqual(['low', 'low']);
